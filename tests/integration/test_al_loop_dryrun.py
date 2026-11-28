@@ -1469,6 +1469,56 @@ def test_resumed_iteration_reuses_saved_dft_labels(
     } == set(calls)
 
 
+@pytest.mark.parametrize(
+    ("has_kpoints", "change_kpoints", "expected_reused"),
+    [(False, False, 2), (False, True, 1), (True, True, 1)],
+)
+def test_vasp_kspacing_attempt_cache_tracks_kpoints_presence(
+    tmp_path, monkeypatch, has_kpoints, change_kpoints, expected_reused
+):
+    import matsim_agents.workflows.active_learning.loop as loop_mod
+
+    cfg = _make_cfg(tmp_path)
+    cfg.loop.resume = True
+    _patch_runtime(loop_mod, monkeypatch)
+
+    class KspacingBackend(_FakeDFTBackend):
+        def run_one(self, spec):
+            result = super().run_one(spec)
+            work = Path(spec.work_dir)
+            (work / "INCAR").write_text("KSPACING = 0.3\n")
+            if not has_kpoints:
+                (work / "KPOINTS").unlink()
+            return result
+
+    monkeypatch.setattr(al_labelling, "make_backend", lambda _: KspacingBackend())
+    append = loop_mod._append_labelled_frames
+
+    def interrupt(*args, **kwargs):
+        raise RuntimeError("interrupted after DFT")
+
+    monkeypatch.setattr(loop_mod, "_append_labelled_frames", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted after DFT"):
+        loop_mod.run_active_learning(cfg)
+    attempts = list((cfg.loop.out_dir / "dft_attempts").iterdir())
+    assert len(attempts) == 2
+    record = json.loads((attempts[0] / "attempt.json").read_text())
+    assert record["status"] == "converged"
+    assert ("KPOINTS" in record["artifact_sha256"]) == has_kpoints
+    if change_kpoints:
+        kpoints = attempts[0] / record["identity"] / "KPOINTS"
+        if has_kpoints:
+            kpoints.unlink()
+        else:
+            kpoints.write_text("changed sampling")
+
+    monkeypatch.setattr(loop_mod, "_append_labelled_frames", append)
+    loop_mod.run_active_learning(cfg)
+    state = json.loads((cfg.loop.out_dir / "iteration_0000" / "state.json").read_text())
+    assert state["n_dft_reused"] == expected_reused
+    assert len(list((cfg.loop.out_dir / "dft_attempts").iterdir())) == 4 - expected_reused
+
+
 def test_failed_attempt_is_retained_and_retry_gets_new_id(tmp_path, monkeypatch):
     import matsim_agents.workflows.active_learning.loop as loop_mod
 

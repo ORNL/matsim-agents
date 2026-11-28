@@ -250,7 +250,9 @@ def _artifact_hashes(work_dir: Path, backend: str) -> dict[str, str]:
     if backend == "qe":
         names = ("pw.in", "pw.out")
     elif backend == "vasp":
-        names = ("POSCAR", "INCAR", "KPOINTS", "POTCAR", "vasprun.xml")
+        names = ("POSCAR", "INCAR", "POTCAR", "vasprun.xml")
+        if (work_dir / "KPOINTS").exists():
+            names += ("KPOINTS",)
     else:
         raise ValueError(f"unsupported DFT backend {backend!r} for attempt archive")
     return {name: sha256_file(work_dir / name) for name in names}
