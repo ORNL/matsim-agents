@@ -147,7 +147,10 @@ def generate(spec: MatrixSpec, out_dir: str | Path) -> dict[str, Any]:
             _midpoint_interstitial(base, species, spec.lattice_A),
         )
     if spec.divacancy:
-        for label, partner in zip(("1nn", "2nn"), _neighbour_shells(base, 2), strict=False):
+        partners = _neighbour_shells(base, 2)
+        if len(partners) != 2:
+            raise ValueError("divacancy qualification requires two distinct neighbour shells")
+        for label, partner in zip(("1nn", "2nn"), partners, strict=True):
             pair = base.copy()
             del pair[[0, partner]]
             cells[f"divacancy_{label}"] = ("divacancy", pair)

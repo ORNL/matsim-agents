@@ -239,6 +239,7 @@ def test_cluster_kinetics_uses_neb_without_inventing_pair_sources(ready_paths, m
     )
     spec = ClusterKineticsSpec(
         states=(vacancy, pair_nm, pair_afm, recombined),
+        source_round=0,
         source_observables=("vacancies",),
         initial_populations={pair_nm.key: 10, pair_afm.key: 10},
         duration_s=1,

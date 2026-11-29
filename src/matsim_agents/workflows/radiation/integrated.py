@@ -53,7 +53,11 @@ from matsim_agents.workflows.radiation.cluster_kinetics import (
     validate_source_mappings,
 )
 from matsim_agents.workflows.radiation.neb_execution import NebExecutionSpec
-from matsim_agents.workflows.radiation.source_terms import CascadeSourceSpec, build_cascade_sources
+from matsim_agents.workflows.radiation.source_terms import (
+    CascadeSourceSpec,
+    InsufficientSourceCoverage,
+    build_cascade_sources,
+)
 
 Z_95 = 1.959963984540054
 Classification = Literal["production", "exploratory"]
@@ -533,7 +537,7 @@ def _run_investigation(
     approved_by: str | None,
     neb_approved_by: str | None = None,
     mlip_calculator: Calculator | None = None,
-    evaluate_pair_sources: bool = True,
+    feedback_round: bool = False,
 ) -> dict[str, Any]:
     out = Path(out_dir)
     tasks_dir = out / "tasks"
@@ -618,6 +622,8 @@ def _run_investigation(
     config_identity = cfg.model_dump(
         mode="json", exclude={"pka": {"spectrum_file"}} if spectrum is None else None
     )
+    if spectrum is not None:
+        config_identity["spectrum_pka_placement"] = "central-40-percent-v1"
     mlip_file_sha256 = None
     if cfg.potential.mlip is not None:
         mlip_file_sha256 = {
@@ -935,6 +941,7 @@ def _run_investigation(
 
     report = {
         "campaign_id": cfg.campaign_id,
+        "execution_fingerprint": fingerprint,
         "classification": label,
         "gate": gate,
         "potential": {
@@ -984,23 +991,19 @@ def _run_investigation(
         }
     if cfg.cascade_sources is not None:
         assert spectrum is not None
-        source_spec = cfg.cascade_sources
-        if not evaluate_pair_sources and source_spec.pair_source is not None:
-            if cfg.cluster_kinetics is not None:
-                raise ValueError("pair-source evaluation is required for cluster kinetics")
-            source_spec = source_spec.model_copy(update={"pair_source": None})
-        report["cascade_sources"] = build_cascade_sources(
-            spectrum,
-            [*records, *coverage_records],
-            source_spec,
-            temperature_K=cfg.pka.temperature_K,
-            cascade_provenance=f"cascade execution fingerprint {fingerprint}",
-            tasks_dir=tasks_dir,
-        )
-        if source_spec is not cfg.cascade_sources:
-            report["cascade_sources"]["caveats"].append(
-                "pair sources are not evaluated for feedback-only cascade rounds"
+        try:
+            report["cascade_sources"] = build_cascade_sources(
+                spectrum,
+                [*records, *coverage_records],
+                cfg.cascade_sources,
+                temperature_K=cfg.pka.temperature_K,
+                cascade_provenance=f"cascade execution fingerprint {fingerprint}",
+                tasks_dir=tasks_dir,
             )
+        except InsufficientSourceCoverage as error:
+            if cfg.cluster_kinetics is None and not feedback_round:
+                raise
+            report["cascade_sources"] = {"status": "unavailable", "reason": str(error)}
     if cfg.defect_discovery is not None:
         from matsim_agents.workflows.radiation.defect_discovery import run_discovery
 
@@ -1048,7 +1051,7 @@ def _run_investigation(
                     if potential.mlip is not None and potential.mlip == current.mlip
                     else None
                 ),
-                evaluate_pair_sources=False,
+                feedback_round=True,
             )
             round_tasks = round_path / "tasks"
             task_ids = [
@@ -1081,18 +1084,139 @@ def _run_investigation(
             neb_approved_by=neb_approved_by,
             round_sampler=sample_round,
         )
+    if cfg.cascade_sources is not None:
+        assert spectrum is not None
+        source_rounds = [
+            {
+                "round": 0,
+                "potential": report["potential"],
+                "execution_fingerprint": fingerprint,
+                "source": report["cascade_sources"],
+            }
+        ]
+        for item in report.get("defect_discovery", {}).get("rounds", []):
+            iteration = item["iteration"]
+            if iteration == 0:
+                continue
+            round_path = out / "defect_discovery" / "cascades" / f"round-{iteration:04d}"
+            round_report_path = round_path / "report.json"
+            if not round_report_path.is_file():
+                source_rounds.append(
+                    {
+                        "round": iteration,
+                        "source": {"status": "unavailable", "reason": "cascade report is missing"},
+                    }
+                )
+                continue
+            round_report = json.loads(round_report_path.read_text())
+            if round_report["pka_source"]["sha256"] != spectrum_sha256:
+                raise ValueError(f"cascade round {iteration} has a different PKA spectrum")
+            round_fingerprint = round_report["execution_fingerprint"]
+            task_ids = [
+                *range(round_report["statistics"]["n_run"]),
+                *round_report["spectrum_coverage"]["supplementary_tasks"],
+            ]
+            round_tasks = round_path / "tasks"
+            task_paths = [round_tasks / f"task-{task_id:05d}.json" for task_id in task_ids]
+            if not all(path.is_file() for path in task_paths):
+                source_rounds.append(
+                    {
+                        "round": iteration,
+                        "potential": round_report["potential"],
+                        "execution_fingerprint": round_fingerprint,
+                        "source": {
+                            "status": "unavailable",
+                            "reason": "cascade task records are missing",
+                        },
+                    }
+                )
+                continue
+            round_records = [json.loads(path.read_text()) for path in task_paths]
+            if any(
+                record.get("id") != task_id
+                or record.get("execution_fingerprint") != round_fingerprint
+                or record.get("spectrum_sha256") != spectrum_sha256
+                for task_id, record in zip(task_ids, round_records, strict=True)
+            ):
+                raise ValueError(f"cascade round {iteration} task provenance does not match")
+            model_files = round_report["potential"].get("mlip_file_sha256", {})
+            if any(
+                not Path(path).is_file() or sha256_file(path) != digest
+                for path, digest in model_files.items()
+            ):
+                source_rounds.append(
+                    {
+                        "round": iteration,
+                        "potential": round_report["potential"],
+                        "execution_fingerprint": round_fingerprint,
+                        "source": {
+                            "status": "unavailable",
+                            "reason": "cascade model files are missing or changed",
+                        },
+                    }
+                )
+                continue
+            try:
+                source = build_cascade_sources(
+                    spectrum,
+                    round_records,
+                    cfg.cascade_sources,
+                    temperature_K=cfg.pka.temperature_K,
+                    cascade_provenance=f"cascade execution fingerprint {round_fingerprint}",
+                    tasks_dir=round_tasks,
+                )
+            except InsufficientSourceCoverage as error:
+                source = {"status": "unavailable", "reason": str(error)}
+            if json.loads(json.dumps(source)) != round_report["cascade_sources"]:
+                raise ValueError(
+                    f"cascade round {iteration} source report does not match its tasks"
+                )
+            source_rounds.append(
+                {
+                    "round": iteration,
+                    "potential": round_report["potential"],
+                    "execution_fingerprint": round_fingerprint,
+                    "source": source,
+                }
+            )
+        report["cascade_source_rounds"] = source_rounds
     if cfg.cluster_kinetics is not None:
         assert cfg.cascade_sources is not None
         discovery = report.get("defect_discovery", {})
-        report["cluster_kinetics"] = run_cluster_kinetics(
-            cfg.cluster_kinetics,
-            cfg.cascade_sources,
-            report["cascade_sources"],
-            temperature_K=cfg.pka.temperature_K,
-            neb_root=out / "defect_discovery" / "neb_execution",
-            neb_report=discovery.get("neb_execution"),
-            discovery_rounds=discovery.get("rounds"),
+        selected = next(
+            (
+                entry
+                for entry in source_rounds
+                if entry["round"] == cfg.cluster_kinetics.source_round
+            ),
+            None,
         )
+        if selected is None or selected["source"]["status"] == "unavailable":
+            reason = (
+                "selected cascade round has not completed"
+                if selected is None
+                else selected["source"]["reason"]
+            )
+            report["cluster_kinetics"] = {
+                "state": "partial",
+                "qualification": EXPLORATORY_LABEL,
+                "source_round": cfg.cluster_kinetics.source_round,
+                "reason": reason,
+            }
+        else:
+            report["cluster_kinetics"] = run_cluster_kinetics(
+                cfg.cluster_kinetics,
+                cfg.cascade_sources,
+                selected["source"],
+                temperature_K=cfg.pka.temperature_K,
+                neb_root=out / "defect_discovery" / "neb_execution",
+                neb_report=discovery.get("neb_execution"),
+                discovery_rounds=discovery.get("rounds"),
+            )
+            report["cluster_kinetics"]["source_round"] = selected["round"]
+            report["cluster_kinetics"]["source_execution_fingerprint"] = selected[
+                "execution_fingerprint"
+            ]
     atomic_write_text(out / "report.json", json.dumps(report, indent=2, sort_keys=True))
     return report
 

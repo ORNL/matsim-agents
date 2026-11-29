@@ -898,9 +898,12 @@ def resume(
     roots = [runs_dir] if runs_dir else None
     directory = find_run(reference, roots)
     record = load_record(directory)
+    options = options or RunOptions()
+    handler = HANDLERS.get(record.kind)
+    if options.neb_approved_by and handler is not HANDLERS["cascade"]:
+        raise ValueError("NEB approval applies only to integrated cascade runs")
     if record.state == "complete":
         return directory, record
-    options = options or RunOptions()
     options = RunOptions(
         mlip_config=Path(record.mlip_config) if record.mlip_config else None,
         allow_template=options.allow_template,
@@ -908,7 +911,6 @@ def resume(
         approved_by=options.approved_by,
         neb_approved_by=options.neb_approved_by,
     )
-    handler = HANDLERS.get(record.kind)
     if (
         record.state == "blocked"
         and record.source

@@ -58,8 +58,11 @@ parent and recoil isotope, and the scenario composition must match the simulated
 The global SPECTRA-PKA spectrum currently omits parent and channel information, so it is
 refused rather than automatically labelled elastic. No nuclear calculation is launched.
 The source hash, channel and sampled events are recorded; a changed file prevents task reuse.
-Sampling uses elemental masses and assigns sites by element, not isotope. Excluding unstable
-or boundary-contaminated trajectories may bias spectrum-averaged statistics. This path is
+Sampling uses elemental masses and assigns sites by element, not isotope. Recoils are placed
+on a matching element in the central 40% of each cell axis, outside the thermostatted shell;
+if no such site exists the run fails rather than changing the spectrum. Spectrum-based runs
+created before central-site placement must start in a new directory. Excluding unstable or
+boundary-contaminated trajectories may bias spectrum-averaged statistics. This path is
 exploratory, and its source declaration is not independently validated.
 
 For optional supplementary rare-bin coverage, set
@@ -209,6 +212,7 @@ vacancy source already configured for the `bulk` unit-vacancy state:
 
 ```yaml
 cluster_kinetics:
+  source_round: 0
   states:
     - {n_vacancies: 1, n_interstitials: 0, n_helium: 0, n_hydrogen: 0, environment: bulk}
   source_observables: [vacancies]
@@ -221,9 +225,14 @@ cluster_kinetics:
 The source mapping must use the same state and target-atom count for every selected source.
 Durations, initial populations, sinks, and any `reactions` are user-supplied; the numbers
 above are illustrative, not physical recommendations. Reactions require explicit rate or
-barrier evidence and pass the existing inventory and temperature checks. The source comes
-from the initial cascade ensemble and coverage runs; later active-learning feedback rounds
-are not aggregated into it.
+barrier evidence and pass the existing inventory and temperature checks. `source_round` is
+required: `0` selects the initial cascade ensemble, and a positive value selects that completed
+active-learning feedback round. `cascade_source_rounds` reports each round separately with its
+potential identity and execution fingerprint; rounds are never pooled. A selected round that
+has not completed or lacks the coverage required by `on_uncovered` leaves kinetics partial
+without substituting another round. An explicit `exclude` policy can still omit uncovered bins,
+and its excluded rate fraction is reported. A promotion after the last cascade round does not
+itself create a source for the newly promoted model.
 
 To use checked NEB evidence, add states for a single Frenkel pair and its recombined endpoint,
 then add a mapping for each intended magnetic path:

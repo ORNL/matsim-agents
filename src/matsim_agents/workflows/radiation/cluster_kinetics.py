@@ -71,6 +71,7 @@ class ClusterKineticsSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     states: tuple[ClusterState, ...] = Field(min_length=1)
+    source_round: StrictInt = Field(ge=0)
     source_observables: tuple[Observable, ...]
     pair_source_classes: tuple[str, ...] = ()
     initial_populations: dict[str, float]
@@ -425,7 +426,7 @@ def run_cluster_kinetics(
             "NEB barriers and cascade sources are unqualified",
             "source uncertainty and model-form errors are not propagated",
             "magnetic starting states are not proof of converged magnetic order",
-            "cascade sources do not aggregate later active-learning feedback rounds",
+            "cascade sources from different active-learning rounds are not pooled",
         ],
     }
     if spec.pair_source_classes:

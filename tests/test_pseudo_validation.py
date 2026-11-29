@@ -172,6 +172,41 @@ def test_checksum_mismatch_against_manifest(pseudo_dir):
     assert any("checksum" in p.lower() or "sha256" in p.lower() for p in bad.problems)
 
 
+@pytest.mark.parametrize(
+    ("manifest_wfc", "manifest_rho", "expected_wfc", "expected_rho", "source"),
+    [
+        (60, 480, 60, 480, "manifest"),
+        (30, 480, 50, 480, "upf_header+manifest"),
+        (30, 200, 50, 300, "upf_header"),
+    ],
+)
+def test_manifest_and_header_use_stricter_recommendation(
+    pseudo_dir, manifest_wfc, manifest_rho, expected_wfc, expected_rho, source
+):
+    digest = hashlib.sha256((pseudo_dir / "A.upf").read_bytes()).hexdigest()
+    manifest = {
+        "pseudopotentials": {
+            "A": {
+                "filename": "A.upf",
+                "sha256": digest,
+                "recommended_ecutwfc_ry": manifest_wfc,
+                "recommended_ecutrho_ry": manifest_rho,
+            }
+        }
+    }
+    result = validate_pseudopotentials(
+        {"A": "A.upf"}, pseudo_dir, ecutwfc_ry=50, ecutrho_ry=300, manifest=manifest
+    )
+    assert (result.minimum_ecutwfc_ry, result.minimum_ecutrho_ry) == (expected_wfc, expected_rho)
+    assert result.per_element["A"].source == source
+    assert result.qualified is (expected_wfc == 50 and expected_rho == 300)
+    if not result.qualified:
+        with pytest.raises(PseudopotentialError, match="below the pseudopotential recommendation"):
+            require_valid_pseudopotentials(
+                {"A": "A.upf"}, pseudo_dir, ecutwfc_ry=50, ecutrho_ry=300, manifest=manifest
+            )
+
+
 def test_cli_exit_codes(pseudo_dir, capsys):
     args = [str(pseudo_dir), "--map", "A=A.upf", "--map", "B=B.upf"]
     assert main([*args, "--ecutwfc", "60", "--ecutrho", "700"]) == 0

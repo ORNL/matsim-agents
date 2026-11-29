@@ -125,7 +125,9 @@ CALC_DIR=$PWD/runs/campaigns/wtacrvhfmo-1024-first-test/pristine_nonmagnetic \
 ```
 
 The script refuses a `pw.in` that is not a full-size cell and fails unless `pw.out` has both success
-strings. Repeat for `vacancy`, `interstitial`, `frenkel_pair` and `divacancy`.
+strings. Repeat for the state-qualified vacancy, interstitial, Frenkel-pair and divacancy
+directories listed in `campaign_manifest.json` (for example, `vacancy_nonmagnetic`), not
+unqualified names such as `vacancy`.
 
 ## 6. Defect migration
 

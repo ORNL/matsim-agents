@@ -2,7 +2,8 @@
 
 One function, :func:`validate_pseudopotentials`, is called by the ``pw.x`` and ``neb.x`` input
 writers. The minimum cutoffs are the maximum over the selected pseudopotentials; they are
-read from the UPF header (or the library manifest) and never guessed. A missing recommendation
+read from the UPF header and the library manifest, taking the stricter value, and never guessed.
+A missing recommendation
 is reported as ``unavailable`` and is not replaced by a default.
 
 A configuration below a recommendation is rejected. ``override_reason`` allows it for a
@@ -33,7 +34,7 @@ class PseudoCutoffs:
     filename: str
     ecutwfc_ry: float | None
     ecutrho_ry: float | None
-    source: str  # "upf_header" | "manifest" | "unavailable"
+    source: str  # "upf_header" | "manifest" | "upf_header+manifest" | "unavailable"
 
 
 @dataclass
@@ -120,7 +121,7 @@ def validate_pseudopotentials(
             problems.append(f"{element}: functional {header.functional!r} is not {functional}")
         wfc = _positive_cutoff(header.wfc_cutoff_ry)
         rho = _positive_cutoff(header.rho_cutoff_ry)
-        source = "upf_header"
+        wfc_source = rho_source = "upf_header"
         entry = entries.get(element)
         if manifest is not None:
             if entry is None:
@@ -130,14 +131,19 @@ def validate_pseudopotentials(
                     problems.append(f"{element}: manifest lists {entry.get('filename')!r}")
                 if entry.get("sha256") != header.sha256:
                     problems.append(f"{element}: checksum differs from the manifest")
-                m_wfc, m_rho = _manifest_cutoffs(entry)
-                if wfc is None and m_wfc is not None:
-                    wfc, source = m_wfc, "manifest"
-                if rho is None and m_rho is not None:
-                    rho, source = m_rho, "manifest"
+                if entry.get("filename") == filename and entry.get("sha256") == header.sha256:
+                    m_wfc, m_rho = _manifest_cutoffs(entry)
+                    if m_wfc is not None and (wfc is None or m_wfc > wfc):
+                        wfc, wfc_source = m_wfc, "manifest"
+                    if m_rho is not None and (rho is None or m_rho > rho):
+                        rho, rho_source = m_rho, "manifest"
         if wfc is None or rho is None:
             unavailable.append(element)
             source = "unavailable"
+        elif wfc_source == rho_source:
+            source = wfc_source
+        else:
+            source = "upf_header+manifest"
         per_element[element] = PseudoCutoffs(element, filename, wfc, rho, source)
     known_wfc = [c.ecutwfc_ry for c in per_element.values() if c.ecutwfc_ry is not None]
     known_rho = [c.ecutrho_ry for c in per_element.values() if c.ecutrho_ry is not None]

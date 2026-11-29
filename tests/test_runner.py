@@ -517,6 +517,16 @@ def test_rerun_resumable_kind_resumes_with_its_original_options(tmp_path, monkey
     assert load_record(directory).state == "complete"
 
 
+def test_resume_rejects_neb_approval_for_non_cascade(tmp_path, monkeypatch) -> None:
+    spec, seen = _rerun_resumable_alloy(tmp_path, monkeypatch, [RuntimeError("walltime")])
+    directory, record = runner.run(spec, runs_dir=tmp_path / "runs")
+    assert record.state == "failed"
+    with pytest.raises(ValueError, match="NEB approval applies only"):
+        runner.resume(directory, options=runner.RunOptions(neb_approved_by="reviewer"))
+    assert len(seen) == 1
+    assert load_record(directory).state == "failed"
+
+
 def test_resume_refuses_a_config_edited_since_the_run_started(tmp_path, monkeypatch) -> None:
     spec, seen = _rerun_resumable_alloy(tmp_path, monkeypatch, [RuntimeError("walltime")])
     _, record = runner.run(spec, runs_dir=tmp_path / "runs")

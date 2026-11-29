@@ -23,7 +23,11 @@ from matsim_agents.science.defects.source_terms import (
 )
 from matsim_agents.science.defects.survival import summarize_surviving_defects
 from matsim_agents.science.defects.wigner_seitz import wigner_seitz_analysis
-from matsim_agents.science.irradiation.contracts import PKASpectrum
+from matsim_agents.science.irradiation.contracts import (
+    RATE_BASIS_PER_ATOM_PER_S,
+    ContractError,
+    PKASpectrum,
+)
 from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
 
 Observable = Literal["vacancies", "interstitials", "frenkel_pairs"]
@@ -36,6 +40,10 @@ _CLUSTER_FIELDS = {
     "vacancies": "largest_vacancy_cluster",
     "interstitials": "largest_interstitial_cluster",
 }
+
+
+class InsufficientSourceCoverage(ContractError):
+    """The available cascades cannot produce a source under the configured coverage policy."""
 
 
 class ClusterSourceSpec(BaseModel):
@@ -271,6 +279,11 @@ def build_cascade_sources(
     elements = [entry.species.element for entry in spectrum.spectra]
     if len(set(elements)) != len(elements):
         raise ValueError("source terms cannot combine multiple isotope spectra for one element")
+    if spectrum.rate_basis != RATE_BASIS_PER_ATOM_PER_S:
+        raise ContractError(
+            f"spectrum rate_basis is {spectrum.rate_basis!r}; a source term needs "
+            f"{RATE_BASIS_PER_ATOM_PER_S!r}"
+        )
     bins: dict[tuple[str, float, float], list[dict]] = {}
     for record in records:
         if not record["numerically_stable"] or not record["boundary_ok"]:
@@ -288,6 +301,27 @@ def build_cascade_sources(
         entry = spectrum.spectra[species_index]
         key = (entry.species.element, entry.bin_low_mev[bin_index], entry.bin_high_mev[bin_index])
         bins.setdefault(key, []).append(record)
+
+    positive_bins = [
+        (entry.species.element, low, high)
+        for entry in spectrum.spectra
+        for low, high, rate in zip(entry.bin_low_mev, entry.bin_high_mev, entry.rates, strict=True)
+        if rate > 0
+    ]
+    covered = {
+        key for key in positive_bins if len(bins.get(key, ())) >= spec.minimum_bin_realizations
+    }
+    if not covered:
+        raise InsufficientSourceCoverage(
+            f"no yield bin has {spec.minimum_bin_realizations} usable cascades"
+        )
+    uncovered = [key for key in positive_bins if key not in covered]
+    if uncovered and spec.on_uncovered == "error":
+        element, low, high = uncovered[0]
+        raise InsufficientSourceCoverage(
+            f"no yield covers {element} recoils in [{low:g}, {high:g}] MeV "
+            f"with {spec.minimum_bin_realizations} usable cascades"
+        )
 
     classified: dict[int, dict[str, Any]] = {}
     if spec.pair_source is not None:

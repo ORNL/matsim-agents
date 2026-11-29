@@ -379,6 +379,7 @@ def test_saved_channel_spectrum_runs_through_runner_and_ledger(cfg, tmp_path):
     identity = config.model_dump(
         mode="json", exclude={"spectrum_coverage", "defect_discovery", "cluster_kinetics"}
     )
+    identity["spectrum_pka_placement"] = "central-40-percent-v1"
     assert all(
         t["execution_fingerprint"]
         == sha256_json({"config": identity, "spectrum_sha256": sha256_file(source_path)})
@@ -387,6 +388,19 @@ def test_saved_channel_spectrum_runs_through_runner_and_ledger(cfg, tmp_path):
     evidence = EvidenceLedger(out / "ledger.jsonl").get(report["evidence_id"])
     assert evidence.method.settings["spectrum_sha256"] == sha256_file(source_path)
     assert evidence.input_sha256["pka_spectrum"] == sha256_file(source_path)
+
+    task_path = out / "tasks" / "task-00000.json"
+    original_task = task_path.read_text()
+    legacy_identity = dict(identity)
+    legacy_identity.pop("spectrum_pka_placement")
+    legacy_task = json.loads(original_task)
+    legacy_task["execution_fingerprint"] = sha256_json(
+        {"config": legacy_identity, "spectrum_sha256": sha256_file(source_path)}
+    )
+    task_path.write_text(json.dumps(legacy_task))
+    with pytest.raises(ValueError, match="different settings"):
+        integ.run_investigation(config, out)
+    task_path.write_text(original_task)
 
     source_path.write_text(source.model_dump_json() + "\n")
     with pytest.raises(ValueError, match="different settings"):
@@ -455,6 +469,7 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
     vacancy = source_spec.cluster_sources["vacancies"].state
     kinetics = ClusterKineticsSpec(
         states=(vacancy,),
+        source_round=0,
         source_observables=("vacancies",),
         initial_populations={},
         duration_s=2,
@@ -492,6 +507,7 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
     monkeypatch.setattr(integ.cascade_study, "run_task", fake_task)
     report = integ.run_investigation(config, tmp_path / "cascade")
     identity = config.model_dump(mode="json", exclude={"spectrum_coverage", "defect_discovery"})
+    identity["spectrum_pka_placement"] = "central-40-percent-v1"
     identity["cascade_sources"].pop("pair_source")
     identity["cluster_kinetics"].pop("pair_source_classes")
     assert fingerprints
@@ -544,8 +560,9 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
     strict = config.model_copy(
         update={"cascade_sources": source_spec.model_copy(update={"on_uncovered": "error"})}
     )
-    with pytest.raises(ValueError, match="no yield covers"):
-        integ.run_investigation(strict, tmp_path / "strict")
+    strict_report = integ.run_investigation(strict, tmp_path / "strict")
+    assert strict_report["cluster_kinetics"]["state"] == "partial"
+    assert "no yield covers" in strict_report["cluster_kinetics"]["reason"]
 
     def clustered_task(task, calculators, out_dir, *, spectrum=None):
         record = fake_task(task, calculators, out_dir, spectrum=spectrum)

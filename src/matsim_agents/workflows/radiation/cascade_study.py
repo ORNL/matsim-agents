@@ -161,6 +161,10 @@ def run_task(
         if sample.excluded_rate_fraction > 1e-12:
             raise ValueError(f"spectrum includes unplaceable species: {sample.excluded_species}")
         sampled = sample.events[0]
+        if sampled.site_element is None:
+            raise ValueError("sampled PKA event has no host element")
+        pka = choose_pka(atoms, sampled.site_element, rng)
+        sampled = sampled.model_copy(update={"site_index": pka})
         event = event_from_pka(
             sampled,
             atoms,
@@ -171,7 +175,6 @@ def run_task(
             scenario_id=spectrum.scenario.scenario_id,
             rate_basis="sampled_species_energy_bin_probability",
         )
-        pka = event.site_index
         spectrum_index, bin_index = sample.spectrum_bins[0]
         spectrum_entry = spectrum.spectra[spectrum_index]
         task = {

@@ -22,10 +22,12 @@ from matsim_agents.science.irradiation.contracts import (
     RecoilSpecies,
     SpeciesSpectrum,
 )
+from matsim_agents.science.irradiation.pka_sampling import sample_pka_events
 from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
 from matsim_agents.workflows import runner
+from matsim_agents.workflows.active_learning import loop
+from matsim_agents.workflows.radiation import cascade_study, neb_execution
 from matsim_agents.workflows.radiation import integrated as integ
-from matsim_agents.workflows.radiation import neb_execution
 from matsim_agents.workflows.radiation.cluster_kinetics import (
     ClusterKineticsSpec,
     NebClusterMapping,
@@ -152,6 +154,57 @@ def _sources(pair_data):
     )
 
 
+@pytest.mark.parametrize("target_bin", [None, (0, 0)], ids=["sampled", "targeted"])
+def test_spectrum_recoil_uses_central_matching_site(pair_data, tmp_path, monkeypatch, target_bin):
+    spectrum = pair_data[2]
+    atoms = cascade_study.build_cell("Fe", 2.86, 3, None, 0)
+    symbols = atoms.get_chemical_symbols()
+    seed = next(
+        seed
+        for seed in range(100)
+        if cascade_study.shell_mask(atoms)[
+            sample_pka_events(
+                spectrum, 1, seed=seed, lattice_elements=symbols, target_bin=target_bin
+            )
+            .events[0]
+            .site_index
+        ]
+    )
+    sampled = sample_pka_events(
+        spectrum, 1, seed=seed, lattice_elements=symbols, target_bin=target_bin
+    ).events[0]
+    task = cascade_study.plan_cascades("test", "Fe", 2.86, [3], None, 1, "none", base_seed=1)[0]
+    task.update(seed=seed, spectrum_channel="elastic", spectrum_sha256="synthetic")
+    if target_bin is not None:
+        task["target_spectrum_bin"] = target_bin
+    monkeypatch.setattr(cascade_study, "relax_positions", lambda atoms: 0.0)
+    monkeypatch.setattr(cascade_study, "thermalize", lambda *args: None)
+    captured = []
+
+    def capture(atoms, event, **kwargs):
+        captured.append((atoms, event))
+        raise RuntimeError("event captured")
+
+    monkeypatch.setattr(cascade_study, "run_protocol", capture)
+    with pytest.raises(RuntimeError, match="event captured"):
+        cascade_study.run_task(task, {"none": None}, tmp_path, spectrum=spectrum)
+    actual_atoms, event = captured[0]
+    fractional = actual_atoms.get_scaled_positions(wrap=True)[event.site_index]
+    assert all(abs(value - 0.5) < 0.2 for value in fractional)
+    assert not cascade_study.shell_mask(actual_atoms)[event.site_index]
+    assert actual_atoms[event.site_index].symbol == sampled.site_element
+    assert event.recoil_species == sampled.species
+    assert event.energy_eV == sampled.energy_mev * 1e6
+    assert event.rate_or_probability == sampled.probability
+
+    for atom, position in zip(atoms, atoms.get_scaled_positions(wrap=True), strict=True):
+        if all(abs(value - 0.5) < 0.2 for value in position):
+            atom.symbol = "Cr"
+    monkeypatch.setattr(cascade_study, "build_cell", lambda *args: atoms.copy())
+    with pytest.raises(ValueError, match="no Fe atom in the central region"):
+        cascade_study.run_task(task, {"none": None}, tmp_path, spectrum=spectrum)
+
+
 def test_multiple_pairs_are_classified_and_exclusively_accounted(pair_data):
     report = _sources(pair_data)
     assert [len(item["assignments"]) for item in report["pair_assignments"]] == [1, 1]
@@ -185,6 +238,21 @@ def test_pair_classes_reject_overlapping_intervals(pair_data):
         PairSourceSpec.model_validate(
             {**original.model_dump(), "classes": [original.classes[0], overlap]}
         )
+
+
+def test_cluster_kinetics_requires_a_nonnegative_explicit_source_round(pair_data):
+    vacancy = pair_data[4]
+    data = {
+        "states": (vacancy,),
+        "source_observables": ("vacancies",),
+        "initial_populations": {},
+        "duration_s": 1,
+    }
+    with pytest.raises(ValueError, match="source_round"):
+        ClusterKineticsSpec.model_validate(data)
+    for invalid in (-1, True):
+        with pytest.raises(ValueError, match="source_round"):
+            ClusterKineticsSpec.model_validate({**data, "source_round": invalid})
 
 
 def test_multiple_pair_classes_partition_one_cascade(pair_data):
@@ -324,10 +392,11 @@ def test_integrated_campaign_retains_structures_for_pair_sources(pair_data, tmp_
         tmp_path / "feedback",
         dispatch=False,
         approved_by=None,
-        evaluate_pair_sources=False,
+        feedback_round=True,
     )
-    assert "pair_sources" not in feedback["cascade_sources"]
-    assert "pair sources are not evaluated" in feedback["cascade_sources"]["caveats"][-1]
+    assert feedback["cascade_sources"]["pair_sources"]["near"]["source"][
+        "rate_per_target_atom_per_s"
+    ] == pytest.approx(2)
 
 
 def test_checked_neb_drives_separate_pair_scenarios(pair_data, ready_paths, monkeypatch):
@@ -375,6 +444,7 @@ def test_checked_neb_drives_separate_pair_scenarios(pair_data, ready_paths, monk
     )
     kinetics = ClusterKineticsSpec(
         states=(vacancy, interstitial, *pairs.values(), recombined),
+        source_round=0,
         source_observables=("vacancies", "interstitials"),
         pair_source_classes=("near",),
         initial_populations={},
@@ -477,6 +547,7 @@ def test_pair_source_rejects_extra_species(pair_data, extra, endpoint):
         final = final.model_copy(update=extra)
     spec = ClusterKineticsSpec(
         states=(*pairs, final),
+        source_round=0,
         source_observables=(),
         pair_source_classes=("near",),
         initial_populations={},
@@ -533,6 +604,7 @@ def test_spectrum_campaign_pair_kinetics_restart_after_failed_neb(
     recombined = ClusterState(n_vacancies=0, n_helium=0, n_hydrogen=0, environment="recombined")
     kinetics = ClusterKineticsSpec(
         states=(vacancy, interstitial, *pairs.values(), recombined),
+        source_round=0,
         source_observables=("vacancies", "interstitials"),
         pair_source_classes=("near",),
         initial_populations={},
@@ -702,3 +774,277 @@ def test_spectrum_campaign_pair_kinetics_restart_after_failed_neb(
     assert afm["final_populations"][pairs["antiferromagnetic"].key] + afm["final_populations"][
         recombined.key
     ] == pytest.approx(20)
+
+
+@pytest.mark.parametrize(
+    "source_round,insufficient,paired",
+    [(0, False, False), (1, False, False), (1, True, False), (1, False, True)],
+)
+def test_feedback_sources_are_separate_and_selected_explicitly(
+    pair_data, inputs, tmp_path, monkeypatch, source_round, insufficient, paired
+):
+    _, _, spectrum, original_sources, vacancy, interstitial = pair_data
+    _, _, pseudo, neb, survey = inputs
+    al = _al_config(tmp_path, pseudo)
+    al.loop.n_iterations = 2
+    al.loop.max_dft_calculations = 18
+    al.dft.qe.pw_bin.write_text("synthetic pw")
+    al.dft.qe.pw_wrapper.write_text("synthetic wrapper")
+    promoted = tmp_path / "promoted.pt"
+    promoted.write_text("synthetic promoted model")
+    al_path = tmp_path / "al.yaml"
+    al_data = al.model_dump(mode="json")
+    al_data["resources"] = al.resources.model_dump(mode="json", exclude_unset=True)
+    al_path.write_text(yaml.safe_dump(al_data))
+    spectrum_path = tmp_path / "spectrum.json"
+    spectrum_path.write_text(
+        integ.DisplacementSpectrum(channel="elastic", spectrum=spectrum).model_dump_json()
+    )
+    sources = (
+        original_sources
+        if paired
+        else CascadeSourceSpec(
+            observables=("vacancies",),
+            minimum_bin_realizations=5 if insufficient else 2,
+            on_uncovered="error",
+            spectrum_relative_sigma=0,
+            cluster_sources={"vacancies": original_sources.cluster_sources["vacancies"]},
+        )
+    )
+    modes = ("nonmagnetic", "ferromagnetic", "antiferromagnetic")
+    pairs = {
+        mode: ClusterState(
+            n_vacancies=1, n_interstitials=1, n_helium=0, n_hydrogen=0, environment=mode
+        )
+        for mode in modes
+    }
+    recombined = ClusterState(n_vacancies=0, n_helium=0, n_hydrogen=0, environment="recombined")
+    mappings = (
+        tuple(
+            NebClusterMapping(
+                selection_index=0,
+                magnetic_state=mode,
+                initial_state_key=pairs[mode].key,
+                final_state_key=recombined.key,
+                attempt_frequency_hz=1,
+                prefactor_note="synthetic",
+                pair_class="near",
+                representative_justification="synthetic geometry",
+            )
+            for mode in modes
+        )
+        if paired
+        else ()
+    )
+    kinetics = ClusterKineticsSpec(
+        states=(vacancy, interstitial, *pairs.values(), recombined) if paired else (vacancy,),
+        source_round=source_round,
+        source_observables=("vacancies", "interstitials") if paired else ("vacancies",),
+        pair_source_classes=("near",) if paired else (),
+        initial_populations={},
+        duration_s=1,
+        neb_mappings=mappings,
+    )
+    if paired:
+        executable = tmp_path / "neb.x"
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+        neb = neb.model_copy(update={"neb_executable": str(executable)})
+    base = integ.IntegratedCascadeConfig.from_yaml(
+        Path(__file__).parents[1] / "examples/radiation_damage/integrated_cascade_demo.yaml"
+    )
+    config = integ.IntegratedCascadeConfig.model_validate(
+        {
+            **base.model_dump(),
+            "material": integ.MaterialSpec(element="Fe", lattice_parameter_A=2.86, n_cells=3),
+            "pka": integ.PKASpec(spectrum_file=spectrum_path, temperature_K=10000),
+            "ensemble": integ.EnsembleSpec(
+                initial_realizations=4, max_realizations=4, relative_ci_half_width=0.1
+            ),
+            "spectrum_coverage": integ.SpectrumCoverageSpec(coverage_cascades=1),
+            "cascade_sources": sources,
+            "cluster_kinetics": kinetics,
+            "defect_discovery": integ.DefectDiscoverySpec(
+                active_learning_config_file=al_path,
+                max_dft_candidates=3,
+                rare_bin_quota=1,
+                high_damage_quota=1,
+                max_neb_preparations=18 if paired else 1,
+                neb=neb,
+                magnetic_survey=survey,
+                magnetic_nn_cutoff_A=2.65,
+                promoted_cascade=integ.PromotedCascadeSpec(
+                    native_short_range=False, short_range="none"
+                ),
+                neb_execution=(
+                    neb_execution.NebExecutionSpec(
+                        max_endpoint_checks=36,
+                        max_neb_attempts=18,
+                        mlip_fmax_eV_per_A=0.02,
+                        mlip_max_steps=50,
+                        qe_fmax_eV_per_A=0.05,
+                        neb_timeout_sec=60,
+                    )
+                    if paired
+                    else None
+                ),
+            ),
+        }
+    )
+    config_path = tmp_path / "campaign.yaml"
+    config_path.write_text(yaml.safe_dump(config.model_dump(mode="json")))
+    events = []
+
+    def synthetic_protocol(atoms, event, **kwargs):
+        events.append(event)
+        index = len(events)
+        final = atoms.copy()
+        if insufficient or paired or index != 8:
+            shift = -0.25 if paired and index == 8 else 0.0001 * index
+            final.positions[0] = atoms.positions[1] + [0.513 + shift, -1.055, 1.237]
+        return SimpleNamespace(
+            event=event,
+            final_atoms=final,
+            numerically_stable=not (insufficient and index in (9, 10)),
+            qualification=None,
+            max_force_eV_per_A=0.0,
+            energy_thermostat_eV=0.0,
+            runs=(
+                SimpleNamespace(
+                    energy_drift_eV=0.0, steps=1, dt_min_used_fs=1.0, steps_at_dt_min=0
+                ),
+            ),
+        )
+
+    def promote(cfg, state, iteration, *args, **kwargs):
+        if iteration == 0:
+            cfg.mlip = cfg.mlip.with_checkpoint(promoted)
+            state.model_promoted = True
+            state.new_logdir = str(promoted)
+
+    monkeypatch.setattr(loop, "_compare_and_promote", promote)
+    monkeypatch.setattr(integ.cascade_study, "relax_positions", lambda atoms: 0.0)
+    monkeypatch.setattr(integ.cascade_study, "run_protocol", synthetic_protocol)
+    monkeypatch.setattr(
+        integ.cascade_study,
+        "assess_cascade_boundaries",
+        lambda *args, **kwargs: SimpleNamespace(
+            ok=True, findings=(), damaged_extent_A=0.0, min_cell_length_A=8.58
+        ),
+    )
+    monkeypatch.setattr(runner, "backend_blockers", lambda names: [])
+    dft_calls = _runtime(monkeypatch)
+    endpoint_calls = _mock_calculations(monkeypatch, fail_afm=False) if paired else []
+    run_dir, preview = runner.run(config_path, runs_dir=tmp_path / "runs")
+    assert preview.state == "partial", preview.failure_reason
+    if source_round == 1:
+        assert preview.summary["cluster_kinetics"]["state"] == "partial"
+        assert "has not completed" in preview.summary["cluster_kinetics"]["reason"]
+
+    _, completed = runner.resume(
+        run_dir,
+        options=runner.RunOptions(
+            dispatch=True,
+            approved_by="reviewer",
+            neb_approved_by="reviewer" if paired else None,
+        ),
+    )
+    assert completed.state == ("partial" if insufficient else "complete"), completed.failure_reason
+    report_path = run_dir / "cascade" / "report.json"
+    report = json.loads(report_path.read_text())
+    rounds = report["cascade_source_rounds"]
+    assert [entry["round"] for entry in rounds] == [0, 1]
+    assert rounds[0]["potential"]["backend"] == "emt"
+    assert rounds[1]["potential"]["backend"] == "mlip"
+    assert rounds[1]["potential"]["mlip_file_sha256"] == {str(promoted): sha256_file(promoted)}
+    assert rounds[0]["source"]["observables"]["vacancies"]["source"][
+        "rate_per_target_atom_per_s"
+    ] == pytest.approx(2)
+    if insufficient:
+        assert rounds[1]["source"]["status"] == "unavailable"
+        assert "usable cascades" in report["cluster_kinetics"]["reason"]
+        assert report["cluster_kinetics"]["state"] == "partial"
+    elif paired:
+        initial_pair = rounds[0]["source"]["pair_sources"]["near"]["cluster_source_template"]
+        feedback_pair = rounds[1]["source"]["pair_sources"]["near"]["cluster_source_template"]
+        assert initial_pair["rate_per_s"] == pytest.approx(20)
+        assert feedback_pair["rate_per_s"] == pytest.approx(15)
+        for observable in ("vacancies", "interstitials"):
+            assert rounds[1]["source"]["observables"][observable]["cluster_source"][
+                "rate_per_s"
+            ] == pytest.approx(5)
+        for mode in modes:
+            scenario = report["cluster_kinetics"]["scenarios"][mode]
+            assert scenario["state"] == "complete"
+            assert scenario["sources"][-1]["rate_per_s"] == pytest.approx(15)
+            assert scenario["final_populations"][vacancy.key] == pytest.approx(5)
+            assert scenario["final_populations"][interstitial.key] == pytest.approx(5)
+            assert scenario["final_populations"][pairs[mode].key] + scenario["final_populations"][
+                recombined.key
+            ] == pytest.approx(15)
+        assert report["cluster_kinetics"]["source_round"] == 1
+        assert len(endpoint_calls) == 36
+    else:
+        assert rounds[1]["source"]["observables"]["vacancies"]["cluster_source"][
+            "rate_per_s"
+        ] == pytest.approx(15)
+        assert report["cluster_kinetics"]["source_round"] == source_round
+        assert (
+            report["cluster_kinetics"]["source_execution_fingerprint"]
+            == rounds[source_round]["execution_fingerprint"]
+        )
+        assert report["cluster_kinetics"]["final_populations"][vacancy.key] == pytest.approx(
+            20 if source_round == 0 else 15
+        )
+    assert len(dft_calls) == 18
+    event_count = len(events)
+    _, resumed = runner.resume(
+        run_dir,
+        options=runner.RunOptions(dispatch=True, neb_approved_by="reviewer" if paired else None),
+    )
+    assert resumed.state == completed.state, resumed.failure_reason
+    rebuilt = integ.run_investigation(
+        config,
+        run_dir / "cascade",
+        dispatch=True,
+        neb_approved_by="reviewer" if paired else None,
+    )
+    assert len(events) == event_count and len(dft_calls) == 18
+    if paired:
+        assert len(endpoint_calls) == 36
+    assert json.loads(json.dumps(rebuilt["cascade_source_rounds"])) == rounds
+    if source_round == 1 and not insufficient and not paired:
+        round_path = run_dir / "cascade/defect_discovery/cascades/round-0001"
+        for path, reason in (
+            (round_path / "report.json", "cascade report is missing"),
+            (round_path / "tasks/task-00000.json", "cascade task records are missing"),
+        ):
+            saved_path = path.with_suffix(".saved")
+            path.rename(saved_path)
+            try:
+                unavailable = integ.run_investigation(config, run_dir / "cascade", dispatch=True)
+                assert unavailable["cluster_kinetics"]["state"] == "partial"
+                assert unavailable["cluster_kinetics"]["reason"] == reason
+            finally:
+                saved_path.rename(path)
+        task_path = round_path / "tasks/task-00000.json"
+        original = task_path.read_text()
+        task = json.loads(original)
+        task["execution_fingerprint"] = "changed"
+        task_path.write_text(json.dumps(task))
+        with pytest.raises(ValueError, match="task provenance does not match"):
+            integ.run_investigation(config, run_dir / "cascade", dispatch=True)
+        task = json.loads(original)
+        task["numerically_stable"] = False
+        task_path.write_text(json.dumps(task))
+        with pytest.raises(ValueError, match="source report does not match"):
+            integ.run_investigation(config, run_dir / "cascade", dispatch=True)
+        task_path.write_text(original)
+        promoted.write_text("changed promoted model")
+        unavailable = integ.run_investigation(config, run_dir / "cascade", dispatch=True)
+        assert (
+            unavailable["cluster_kinetics"]["reason"]
+            == "cascade model files are missing or changed"
+        )
+        assert unavailable["cluster_kinetics"]["state"] == "partial"
+        assert len(events) == event_count and len(dft_calls) == 18

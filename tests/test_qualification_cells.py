@@ -138,6 +138,14 @@ def test_divacancy_partners_are_first_and_second_neighbours(tmp_path):
         assert distance == pytest.approx(factor * BCC.lattice_A, abs=1e-6)
 
 
+@pytest.mark.parametrize("spec", [BCC, SPEC], ids=["bcc", "fcc"])
+def test_divacancy_rejects_supercells_without_both_neighbour_shells(spec, tmp_path):
+    small = spec.model_copy(update={"supercell": (1, 1, 1), "divacancy": True})
+    with pytest.raises(ValueError, match="two distinct neighbour shells"):
+        generate(small, tmp_path)
+    assert not (tmp_path / "manifest.json").exists()
+
+
 def test_interstitial_position_does_not_depend_on_supercell_size(tmp_path):
     from ase.io import read
 
