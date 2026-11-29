@@ -74,6 +74,7 @@ class ClusterKineticsSpec(BaseModel):
     source_round: StrictInt = Field(ge=0)
     source_observables: tuple[Observable, ...]
     pair_source_classes: tuple[str, ...] = ()
+    species_source_classes: tuple[str, ...] = ()
     initial_populations: dict[str, float]
     duration_s: float = Field(gt=0, allow_inf_nan=False)
     reactions: tuple[ClusterReaction, ...] = ()
@@ -89,7 +90,13 @@ class ClusterKineticsSpec(BaseModel):
             raise ValueError("cluster kinetics source observables must be unique")
         if len(set(self.pair_source_classes)) != len(self.pair_source_classes):
             raise ValueError("cluster kinetics pair source classes must be unique")
-        if not self.source_observables and not self.pair_source_classes:
+        if len(set(self.species_source_classes)) != len(self.species_source_classes):
+            raise ValueError("cluster kinetics species source classes must be unique")
+        if (
+            not self.source_observables
+            and not self.pair_source_classes
+            and not self.species_source_classes
+        ):
             raise ValueError("cluster kinetics requires at least one source")
         if any(
             value < 0 or not math.isfinite(value) for value in self.initial_populations.values()
@@ -122,6 +129,22 @@ def validate_source_mappings(spec: ClusterKineticsSpec, sources: CascadeSourceSp
         mapping = sources.cluster_sources[observable]
         if mapping.state.key not in known:
             raise ValueError(f"cluster source {observable} references an unknown state")
+        sizes.add(mapping.n_target_atoms)
+    species_mappings = {
+        **{
+            f"interstitial:{key}": value
+            for key, value in sources.species_interstitial_sources.items()
+        },
+        **{
+            f"substitutional:{key}": value
+            for key, value in sources.species_substitutional_sources.items()
+        },
+    }
+    if set(spec.species_source_classes) != set(species_mappings):
+        raise ValueError("cluster kinetics must include every configured species source class")
+    for name, mapping in species_mappings.items():
+        if mapping.state.key not in known:
+            raise ValueError(f"species source {name} references an unknown state")
         sizes.add(mapping.n_target_atoms)
     if sources.pair_source is not None:
         classes = {item.name for item in sources.pair_source.classes}
@@ -313,6 +336,28 @@ def run_cluster_kinetics(
                 raise ValueError(f"cluster source {observable} does not match its configured state")
             network.add_source(term)
             sources.append({"observable": observable, **term.model_dump(mode="json")})
+        for name in spec.species_source_classes:
+            kind, element = name.split(":", 1)
+            mapping = (
+                source_spec.species_interstitial_sources[element]
+                if kind == "interstitial"
+                else source_spec.species_substitutional_sources[element]
+            )
+            entry = source_report["species_sources"][name]
+            term = SourceTerm.model_validate(entry["cluster_source"])
+            if (
+                term.state_key != mapping.state.key
+                or term.reservoir != mapping.reservoir
+                or not math.isclose(
+                    term.rate_per_s,
+                    entry["source"]["rate_per_target_atom_per_s"] * mapping.n_target_atoms,
+                    rel_tol=1e-12,
+                    abs_tol=0,
+                )
+            ):
+                raise ValueError(f"species source {name} does not match its configuration")
+            network.add_source(term)
+            sources.append({"species_class": name, **term.model_dump(mode="json")})
         mappings = [
             mapping
             for mapping in spec.neb_mappings
@@ -445,4 +490,13 @@ def run_cluster_kinetics(
         )
     else:
         result.update(run_scenario(None))
+    if spec.species_source_classes:
+        excluded_fraction = max(
+            source_report["species_sources"][name]["source"]["excluded_rate_fraction"]
+            for name in spec.species_source_classes
+        )
+        result["excluded_rate_fraction"] = excluded_fraction
+        if excluded_fraction > 0:
+            result["state"] = "partial"
+            result["caveats"].append("species sources exclude uncovered recoil-spectrum rates")
     return result

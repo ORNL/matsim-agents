@@ -115,6 +115,53 @@ def test_product_cascade_uses_parent_site_and_retains_pristine_reference(
     assert reference[result["parent_site_index"]].symbol == "Cu"
 
 
+def test_high_energy_product_uses_configured_step_floor(tmp_path, monkeypatch):
+    parent = RecoilSpecies(element="Cu", mass_number=63)
+    spectrum = PKASpectrum(
+        scenario=IrradiationScenario(
+            scenario_id="synthetic",
+            parent_alloy_id="synthetic",
+            composition={"Cu": 1.0},
+            neutron_spectrum_identity="synthetic",
+            flux_normalization="synthetic",
+        ),
+        spectra=(
+            SpeciesSpectrum(
+                species=RecoilSpecies(element="He", mass_number=4),
+                parent=parent,
+                reaction="(n,a)",
+                product_kind="emitted_light_ion",
+                bin_low_mev=(11.2,),
+                bin_high_mev=(11.4,),
+                rates=(1.0,),
+            ),
+        ),
+        rate_unit="synthetic",
+        provenance=PKASourceProvenance(source="synthetic", nuclear_data_identity="synthetic"),
+    )
+    task = cascade_study.plan_cascades("test", "Cu", 3.6, [3], None, 1, "none", base_seed=1)[0]
+    task.update(
+        spectrum_sha256="synthetic",
+        spectrum_channel="reaction_products",
+        phase_durations_fs=[0.0001, 0.0001, 0.0001],
+        emission_offset_A=1.5,
+    )
+    monkeypatch.setattr(cascade_study, "relax_positions", lambda atoms: 0.0)
+    calculator = {"none": LennardJones(sigma=2.2, epsilon=0.1)}
+    original = tmp_path / "default"
+    original.mkdir()
+    assert not cascade_study.run_task(task, calculator, original, spectrum=spectrum)[
+        "numerically_stable"
+    ]
+    control = {"max_displacement_A": 0.02, "dt_min_fs": 1e-6, "dt_max_fs": 0.1, "max_steps": 100}
+    task["step_controls"] = {name: control for name in ("ballistic", "thermal_spike", "cooling")}
+    tuned = tmp_path / "tuned"
+    tuned.mkdir()
+    result = cascade_study.run_task(task, calculator, tuned, spectrum=spectrum)
+    assert result["numerically_stable"]
+    assert result["dt_min_used_fs"] < 1e-3
+
+
 def test_plan_threshold_is_complete_and_has_distinct_seeds():
     tasks = plan_threshold("Fe", 2.87, [20.0, 30.0], ["100", "111"], 3, "zbl", base_seed=1)
     assert len(tasks) == 12

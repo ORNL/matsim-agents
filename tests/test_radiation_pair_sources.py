@@ -2,12 +2,14 @@
 
 import json
 import shutil
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
+from ase import Atom
 from ase.build import bulk
 from ase.io.jsonio import encode
 
@@ -213,6 +215,196 @@ def test_species_blind_interstitial_source_rejects_reaction_products(pair_data, 
         build_cascade_sources(
             spectrum, records, spec, temperature_K=300, cascade_provenance="synthetic"
         )
+
+
+def test_species_sources_feed_kinetics_without_counting_gas_as_host(
+    tmp_path, pair_data, monkeypatch
+):
+    _, _, original, _, _, _ = pair_data
+    parent = bulk("Fe", "bcc", a=2.86, cubic=True).repeat((4, 4, 4))
+    tasks = tmp_path / "species"
+    tasks.mkdir()
+    helium = original.spectra[0].model_copy(
+        update={
+            "species": RecoilSpecies(element="He", mass_number=4),
+            "reaction": "(n,a)",
+            "product_kind": "emitted_light_ion",
+            "rates": (2.0,),
+        }
+    )
+    daughter = original.spectra[0].model_copy(
+        update={
+            "species": RecoilSpecies(element="Cr", mass_number=53),
+            "reaction": "(n,x)",
+            "product_kind": "transmutation_daughter",
+            "rates": (3.0,),
+        }
+    )
+    spectrum = original.model_copy(update={"spectra": (helium, daughter)})
+    records = []
+    for i in range(4):
+        final = parent.copy()
+        if i < 2:
+            final.append(Atom("He", position=parent.positions[0] + [0.2, 0.1, 0.1]))
+        else:
+            final[0].symbol = "Cr"
+        ws = wigner_seitz_analysis(parent, final)
+        assert ws.n_ambiguous == 0
+        summary = summarize_surviving_defects(
+            parent, final, ws, cluster_cutoff=1.05 * 2.86, cluster_justification="test"
+        )
+        artifacts = {}
+        for role, atoms in (("reference", parent), ("final", final)):
+            path = tasks / f"{i}-{role}.json"
+            path.write_text(encode(atoms))
+            artifacts[role] = {"path": path.name, "sha256": sha256_file(path)}
+        records.append(
+            {
+                "id": i,
+                "event_id": f"event-{i}",
+                "numerically_stable": True,
+                "boundary_ok": True,
+                "spectrum_bin": [i // 2, 0],
+                "a": 2.86,
+                "n_vacancies": ws.n_vacancies,
+                "n_frenkel_pairs": ws.n_frenkel_pairs,
+                "n_interstitials": ws.n_interstitials,
+                "largest_interstitial_cluster": max(
+                    map(len, summary.interstitial_clusters), default=0
+                ),
+                "wigner_seitz": json.loads(json.dumps(asdict(ws))),
+                "defect_structures": artifacts,
+            }
+        )
+    host = ClusterState(
+        n_vacancies=0, n_interstitials=1, n_helium=0, n_hydrogen=0, environment="bulk"
+    )
+    he = ClusterState(n_vacancies=0, n_helium=1, n_hydrogen=0, environment="bulk")
+    cr_i = ClusterState(
+        n_vacancies=0,
+        n_interstitials=1,
+        n_helium=0,
+        n_hydrogen=0,
+        solutes=(("Cr", 1),),
+        environment="bulk",
+    )
+    cr_s = ClusterState(
+        n_vacancies=0,
+        n_helium=0,
+        n_hydrogen=0,
+        solutes=(("Cr", 1),),
+        environment="bulk",
+    )
+
+    def mapping(state):
+        return ClusterSourceSpec(state=state, n_target_atoms=10, reservoir="cascade")
+
+    spec = CascadeSourceSpec(
+        observables=("interstitials",),
+        minimum_bin_realizations=2,
+        on_uncovered="error",
+        spectrum_relative_sigma=0,
+        cluster_sources={"interstitials": mapping(host)},
+        species_interstitial_sources={"He": mapping(he), "Cr": mapping(cr_i)},
+        species_substitutional_sources={"Cr": mapping(cr_s)},
+    )
+    source = build_cascade_sources(
+        spectrum, records, spec, temperature_K=300, cascade_provenance="test", tasks_dir=tasks
+    )
+    assert source["observables"]["interstitials"]["cluster_source"]["rate_per_s"] == 0
+    assert source["species_sources"]["interstitial:He"]["cluster_source"]["rate_per_s"] == 20
+    assert source["species_sources"]["substitutional:Cr"]["cluster_source"]["rate_per_s"] == 30
+    assert source["species_sources"]["interstitial:Cr"]["cluster_source"]["rate_per_s"] == 0
+    kinetics = ClusterKineticsSpec(
+        states=(host, he, cr_i, cr_s),
+        source_round=0,
+        source_observables=("interstitials",),
+        species_source_classes=("interstitial:He", "interstitial:Cr", "substitutional:Cr"),
+        initial_populations={},
+        duration_s=2,
+    )
+    result = run_cluster_kinetics(
+        kinetics, spec, source, temperature_K=300, neb_root=None, neb_report=None
+    )
+    assert result["final_populations"][host.key] == 0
+    assert result["final_populations"][he.key] == pytest.approx(40)
+    assert result["final_populations"][cr_s.key] == pytest.approx(60)
+    with pytest.raises(ValueError, match="every configured species"):
+        validate_source_mappings(kinetics.model_copy(update={"species_source_classes": ()}), spec)
+    incomplete = spec.model_copy(update={"species_substitutional_sources": {}})
+    with pytest.raises(UnsupportedProductSource, match="requires both"):
+        build_cascade_sources(
+            spectrum,
+            records,
+            incomplete,
+            temperature_K=300,
+            cascade_provenance="test",
+            tasks_dir=tasks,
+        )
+    corrupted = deepcopy(records)
+    corrupted[0]["wigner_seitz"]["n_ambiguous"] = 1
+    with pytest.raises(UnsupportedProductSource, match="inconsistent site assignments"):
+        build_cascade_sources(
+            spectrum,
+            corrupted,
+            spec,
+            temperature_K=300,
+            cascade_provenance="test",
+            tasks_dir=tasks,
+        )
+    excluded = deepcopy(source)
+    excluded["species_sources"]["interstitial:He"]["source"]["excluded_rate_fraction"] = 0.2
+    partial = run_cluster_kinetics(
+        kinetics, spec, excluded, temperature_K=300, neb_root=None, neb_report=None
+    )
+    assert partial["state"] == "partial"
+    assert partial["excluded_rate_fraction"] == 0.2
+
+    spectrum_path = tmp_path / "species-spectrum.json"
+    spectrum_path.write_text(
+        integ.DisplacementSpectrum(
+            channel="reaction_products",
+            spectrum=spectrum,
+            emission_offset_A=1.5,
+            emission_justification="synthetic test",
+        ).model_dump_json()
+    )
+    config = integ.IntegratedCascadeConfig.from_yaml(
+        "examples/radiation_damage/integrated_cascade_demo.yaml"
+    ).model_copy(
+        update={
+            "material": integ.MaterialSpec(element="Fe", lattice_parameter_A=2.86, n_cells=4),
+            "pka": integ.PKASpec(spectrum_file=spectrum_path, temperature_K=300),
+            "ensemble": integ.EnsembleSpec(
+                initial_realizations=2, max_realizations=2, relative_ci_half_width=0.5
+            ),
+            "spectrum_coverage": integ.SpectrumCoverageSpec(
+                coverage_cascades=2, strategy="rate_first"
+            ),
+            "cascade_sources": spec,
+            "cluster_kinetics": kinetics,
+        }
+    )
+    config_path = tmp_path / "species-config.json"
+    config_path.write_text(config.model_dump_json())
+
+    def fake_task(task, calculators, out_dir, *, spectrum=None):
+        assert task["retain_defect_structures"]
+        record = deepcopy(records[task["id"]])
+        record["execution_fingerprint"] = task["execution_fingerprint"]
+        for artifact in record["defect_structures"].values():
+            shutil.copyfile(tasks / artifact["path"], out_dir / artifact["path"])
+        (out_dir / f"task-{task['id']:05d}.json").write_text(json.dumps(record))
+        return record
+
+    monkeypatch.setattr(cascade_study, "run_task", fake_task)
+    run_dir, outcome = runner.run(config_path, runs_dir=tmp_path / "runs")
+    assert outcome.state == "complete", outcome.failure_reason
+    report = json.loads((run_dir / "cascade" / "report.json").read_text())
+    assert report["cluster_kinetics"]["final_populations"][he.key] == pytest.approx(40)
+    assert report["cluster_kinetics"]["final_populations"][cr_s.key] == pytest.approx(60)
+    _, resumed = runner.resume(run_dir)
+    assert resumed.state == "complete", resumed.failure_reason
 
 
 def _sources(pair_data):

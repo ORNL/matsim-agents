@@ -121,6 +121,8 @@ class CascadeSourceSpec(BaseModel):
     spectrum_relative_sigma: float = Field(ge=0, allow_inf_nan=False)
     cluster_sources: dict[Observable, ClusterSourceSpec] = Field(default_factory=dict)
     pair_source: PairSourceSpec | None = None
+    species_interstitial_sources: dict[str, ClusterSourceSpec] = Field(default_factory=dict)
+    species_substitutional_sources: dict[str, ClusterSourceSpec] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _unique_observables(self) -> CascadeSourceSpec:
@@ -143,6 +145,38 @@ class CascadeSourceSpec(BaseModel):
                 or state.solutes
             ):
                 raise ValueError(f"{observable} source needs a matching unit defect state")
+        species_mappings = (
+            self.species_interstitial_sources,
+            self.species_substitutional_sources,
+        )
+        if any(species_mappings):
+            if "interstitials" not in self.observables:
+                raise ValueError("species sources require the interstitials observable")
+            if self.pair_source is not None:
+                raise ValueError("species sources cannot be combined with geometric pair sources")
+            keys = [
+                mapping.state.key for mappings in species_mappings for mapping in mappings.values()
+            ]
+            if len(set(keys)) != len(keys):
+                raise ValueError("species source classes require distinct cluster states")
+            for interstitial, mappings in zip((True, False), species_mappings, strict=True):
+                for element, mapping in mappings.items():
+                    if element not in chemical_symbols[1:]:
+                        raise ValueError(f"invalid species source element {element!r}")
+                    state = mapping.state
+                    expected = (
+                        {"He": 1}
+                        if element == "He"
+                        else {"H": 1}
+                        if element == "H"
+                        else {element: 1}
+                    )
+                    if interstitial and element not in {"H", "He"}:
+                        expected["I"] = 1
+                    if state.inventory != expected:
+                        raise ValueError(
+                            f"species source {element} has incompatible state inventory"
+                        )
         return self
 
 
@@ -284,19 +318,52 @@ def build_cascade_sources(
     indexed = any(entry.product_kind is not None for entry in spectrum.spectra)
     if indexed and any(entry.product_kind is None for entry in spectrum.spectra):
         raise ValueError("reaction-resolved and legacy spectra cannot be mixed")
-    if "interstitials" in spec.cluster_sources and any(
-        entry.product_kind == "emitted_light_ion"
-        or (
-            entry.product_kind == "transmutation_daughter"
-            and entry.parent is not None
-            and entry.parent.element != entry.species.element
+    species_sources = bool(spec.species_interstitial_sources or spec.species_substitutional_sources)
+    if (
+        "interstitials" in spec.cluster_sources
+        and not species_sources
+        and any(
+            entry.product_kind == "emitted_light_ion"
+            or (
+                entry.product_kind == "transmutation_daughter"
+                and entry.parent is not None
+                and entry.parent.element != entry.species.element
+            )
+            for entry in spectrum.spectra
         )
-        for entry in spectrum.spectra
     ):
         raise UnsupportedProductSource(
             "reaction-product cascades can contain gas or transmutant interstitials; total "
             "interstitial counts cannot be mapped to a species-free lattice-interstitial state"
         )
+    if species_sources:
+        host_elements = set(spectrum.scenario.composition)
+        configured = set(spec.species_interstitial_sources) | set(
+            spec.species_substitutional_sources
+        )
+        if configured & host_elements:
+            raise UnsupportedProductSource(
+                "species source elements must be distinct from the host composition"
+            )
+        for entry in spectrum.spectra:
+            if entry.product_kind == "emitted_light_ion":
+                if entry.species.element not in spec.species_interstitial_sources:
+                    raise UnsupportedProductSource(
+                        f"missing interstitial source for emitted {entry.species.element}"
+                    )
+            elif (
+                entry.product_kind == "transmutation_daughter"
+                and entry.parent is not None
+                and entry.parent.element != entry.species.element
+                and (
+                    entry.species.element not in spec.species_interstitial_sources
+                    or entry.species.element not in spec.species_substitutional_sources
+                )
+            ):
+                raise UnsupportedProductSource(
+                    f"transmutation product {entry.species.element} requires both "
+                    "interstitial and substitutional source mappings"
+                )
     if spec.pair_source is not None and any(
         item.interstitial_element in {"H", "He"} for item in spec.pair_source.classes
     ):
@@ -356,6 +423,58 @@ def build_cascade_sources(
         )
 
     classified: dict[int, dict[str, Any]] = {}
+    species_counts: dict[int, dict[str, dict[str, int]]] = {}
+    if species_sources:
+        if tasks_dir is None:
+            raise ValueError("species sources require retained cascade structures")
+        for group in bins.values():
+            if len(group) < spec.minimum_bin_realizations:
+                continue
+            for record in group:
+                reference, final = _read_pair_structures(tasks_dir, record)
+                ws = wigner_seitz_analysis(reference, final)
+                if ws.n_ambiguous or not _same_evidence(
+                    json.loads(json.dumps(asdict(ws))), record["wigner_seitz"]
+                ):
+                    raise UnsupportedProductSource(
+                        f"cascade {record['id']} has ambiguous or inconsistent site assignments"
+                    )
+                if ws.n_interstitials != record["n_interstitials"]:
+                    raise ValueError(f"cascade {record['id']} interstitial count is inconsistent")
+                summary = summarize_surviving_defects(
+                    reference,
+                    final,
+                    ws,
+                    cluster_cutoff=1.05 * float(record["a"]),
+                    cluster_justification="cascade analysis cutoff",
+                )
+                largest = max(
+                    (len(cluster) for cluster in summary.interstitial_clusters), default=0
+                )
+                if largest != record["largest_interstitial_cluster"]:
+                    raise ValueError(
+                        f"cascade {record['id']} interstitial cluster evidence differs"
+                    )
+                if largest > 1:
+                    raise UnsupportedProductSource(
+                        f"cascade {record['id']} has clustered interstitials"
+                    )
+                counts: dict[str, dict[str, int]] = {"interstitial": {}, "substitutional": {}}
+                for atom in ws.interstitial_atoms:
+                    element = final[atom].symbol
+                    if element in host_elements:
+                        continue
+                    if element not in spec.species_interstitial_sources:
+                        raise UnsupportedProductSource(f"no interstitial mapping for {element}")
+                    counts["interstitial"][element] = counts["interstitial"].get(element, 0) + 1
+                for antisite in ws.antisites:
+                    element = antisite.occupant_species
+                    if element in host_elements:
+                        continue
+                    if element not in spec.species_substitutional_sources:
+                        raise UnsupportedProductSource(f"no substitutional mapping for {element}")
+                    counts["substitutional"][element] = counts["substitutional"].get(element, 0) + 1
+                species_counts[record["id"]] = counts
     if spec.pair_source is not None:
         if tasks_dir is None:
             raise ValueError("pair sources require the retained cascade structures directory")
@@ -438,6 +557,16 @@ def build_cascade_sources(
         }
         if observable in spec.cluster_sources:
             mapping = spec.cluster_sources[observable]
+            if observable == "interstitials" and species_sources:
+                host_yields, source = estimate(
+                    "host_interstitials",
+                    lambda record: (
+                        record["n_interstitials"]
+                        - sum(species_counts[record["id"]]["interstitial"].values())
+                    ),
+                )
+                results[observable]["host_yield_bins"] = [yield_dict(item) for item in host_yields]
+                results[observable]["host_source"] = asdict(source)
             if spec.pair_source is not None:
                 unpaired, source = estimate(
                     f"unpaired_{observable}",
@@ -467,6 +596,34 @@ def build_cascade_sources(
             "cluster assignments use the cascade-analysis cutoff and are not validated",
         ],
     }
+    if species_sources:
+        result["species_sources"] = {}
+        for kind, mappings in (
+            ("interstitial", spec.species_interstitial_sources),
+            ("substitutional", spec.species_substitutional_sources),
+        ):
+            for element, mapping in mappings.items():
+                estimates, source = estimate(
+                    f"{kind}:{element}",
+                    lambda record, k=kind, e=element: species_counts[record["id"]][k].get(e, 0),
+                )
+                name = f"{kind}:{element}"
+                result["species_sources"][name] = {
+                    "yield_bins": [yield_dict(item) for item in estimates],
+                    "source": asdict(source),
+                    "cluster_source": cluster_source_term(
+                        source,
+                        state_key=mapping.state.key,
+                        n_target_atoms=mapping.n_target_atoms,
+                        reservoir=mapping.reservoir,
+                    ).model_dump(mode="json"),
+                }
+        result["caveats"].extend(
+            [
+                "species assignments use Wigner-Seitz site occupancy, not chemical binding",
+                "substitutional sources do not track the displaced host inventory",
+            ]
+        )
     if spec.pair_source is not None:
         pair_sources = {}
         for pair_class in spec.pair_source.classes:

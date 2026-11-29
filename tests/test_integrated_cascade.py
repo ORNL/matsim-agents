@@ -380,6 +380,7 @@ def test_saved_channel_spectrum_runs_through_runner_and_ledger(cfg, tmp_path):
         mode="json", exclude={"spectrum_coverage", "defect_discovery", "cluster_kinetics"}
     )
     identity["pka"].pop("nuclear")
+    identity.pop("step_controls")
     identity["spectrum_pka_placement"] = "central-40-percent-v1"
     assert all(
         t["execution_fingerprint"]
@@ -509,9 +510,13 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
     report = integ.run_investigation(config, tmp_path / "cascade")
     identity = config.model_dump(mode="json", exclude={"spectrum_coverage", "defect_discovery"})
     identity["pka"].pop("nuclear")
+    identity.pop("step_controls")
     identity["spectrum_pka_placement"] = "central-40-percent-v1"
     identity["cascade_sources"].pop("pair_source")
+    identity["cascade_sources"].pop("species_interstitial_sources")
+    identity["cascade_sources"].pop("species_substitutional_sources")
     identity["cluster_kinetics"].pop("pair_source_classes")
+    identity["cluster_kinetics"].pop("species_source_classes")
     assert fingerprints
     assert all(
         fingerprint
@@ -662,3 +667,121 @@ def test_spectrum_coverage_retains_structures_separately(cfg, tmp_path):
     (tasks / targeted["defect_structures"]["final"]["path"]).write_text("changed")
     with pytest.raises(ValueError, match="missing or changed final defect structure"):
         integ.run_investigation(config, out)
+
+
+def test_rate_first_coverage_skips_repeated_failed_bins(cfg, tmp_path, monkeypatch):
+    isotope = RecoilSpecies(element="Cu", mass_number=63)
+    spectrum = PKASpectrum(
+        scenario=IrradiationScenario(
+            scenario_id="synthetic",
+            parent_alloy_id="synthetic",
+            composition={"Cu": 1.0},
+            neutron_spectrum_identity="synthetic",
+            flux_normalization="synthetic",
+        ),
+        spectra=(
+            SpeciesSpectrum(
+                species=isotope,
+                parent=isotope,
+                bin_low_mev=(1e-6, 2e-6, 3e-6),
+                bin_high_mev=(2e-6, 3e-6, 4e-6),
+                rates=(0.6, 0.3, 0.1),
+            ),
+        ),
+        rate_unit="per atom per second",
+        rate_basis=RATE_BASIS_PER_ATOM_PER_S,
+        provenance=PKASourceProvenance(source="synthetic", nuclear_data_identity="synthetic"),
+    )
+    path = tmp_path / "spectrum.json"
+    path.write_text(
+        integ.DisplacementSpectrum(channel="elastic", spectrum=spectrum).model_dump_json()
+    )
+    config = cfg.model_copy(
+        update={
+            "pka": integ.PKASpec(spectrum_file=path, temperature_K=100),
+            "ensemble": integ.EnsembleSpec(
+                initial_realizations=2, max_realizations=2, relative_ci_half_width=0.1
+            ),
+            "spectrum_coverage": integ.SpectrumCoverageSpec(
+                coverage_cascades=4,
+                strategy="rate_first",
+                max_failed_attempts_per_bin=2,
+            ),
+            "cascade_sources": integ.CascadeSourceSpec(
+                observables=("vacancies",),
+                minimum_bin_realizations=2,
+                on_uncovered="exclude",
+                spectrum_relative_sigma=0,
+            ),
+        }
+    )
+    targets = []
+
+    def fake_task(task, calculators, out_dir, *, spectrum=None):
+        target = task.get("target_spectrum_bin", [0, 2])
+        if "target_spectrum_bin" in task:
+            targets.append(target)
+        return {
+            "id": task["id"],
+            "event_id": f"event-{task['id']}",
+            "numerically_stable": target != [0, 0],
+            "boundary_ok": True,
+            "boundary_findings": [],
+            "spectrum_bin": target,
+            "n_vacancies": 1,
+            "n_frenkel_pairs": 1,
+        }
+
+    monkeypatch.setattr(integ.cascade_study, "run_task", fake_task)
+    report = integ.run_investigation(config, tmp_path / "run")
+    assert targets == [[0, 0], [0, 0], [0, 1], [0, 1]]
+    assert report["spectrum_coverage"]["failed_attempts"] == [{"spectrum_bin": [0, 0], "count": 2}]
+    assert report["cascade_sources"]["observables"]["vacancies"]["source"][
+        "excluded_rate_fraction"
+    ] == pytest.approx(0.6)
+    config_path = tmp_path / "rate-first.json"
+    config_path.write_text(config.model_dump_json())
+    _, outcome = runner.run(config_path, runs_dir=tmp_path / "generic-runs")
+    assert outcome.state == "partial"
+    assert outcome.summary["cascade_source_coverage"]["excluded_rate_fraction"] == pytest.approx(
+        0.6
+    )
+    targets.clear()
+    integ.run_investigation(config, tmp_path / "run")
+    assert targets == [[0, 0], [0, 0], [0, 1], [0, 1]]
+
+    def one_sample(task, calculators, out_dir, *, spectrum=None):
+        record = fake_task(task, calculators, out_dir, spectrum=spectrum)
+        record["numerically_stable"] = True
+        return record
+
+    monkeypatch.setattr(integ.cascade_study, "run_task", one_sample)
+    one = config.model_copy(
+        update={
+            "spectrum_coverage": integ.SpectrumCoverageSpec(
+                coverage_cascades=1, strategy="rate_first"
+            )
+        }
+    )
+    one_report = integ.run_investigation(one, tmp_path / "one")
+    assert [0, 0] in one_report["spectrum_coverage"]["uncovered_bins"]
+
+    def unstable(task, calculators, out_dir, *, spectrum=None):
+        record = fake_task(task, calculators, out_dir, spectrum=spectrum)
+        record["numerically_stable"] = False
+        return record
+
+    monkeypatch.setattr(integ.cascade_study, "run_task", unstable)
+    unavailable = integ.run_investigation(one, tmp_path / "unavailable")
+    assert unavailable["cascade_sources"]["status"] == "unavailable"
+    assert "no yield bin" in unavailable["cascade_sources"]["reason"]
+
+
+def test_explicit_step_controls_are_validated_and_propagated(cfg):
+    values = {"max_displacement_A": 0.02, "dt_min_fs": 1e-6, "dt_max_fs": 0.1, "max_steps": 20}
+    phase = integ.PhaseStepControl(**values)
+    controls = integ.CascadeStepControls(ballistic=phase, thermal_spike=phase, cooling=phase)
+    task = integ._plan(cfg.model_copy(update={"step_controls": controls}))[0]
+    assert task["step_controls"]["ballistic"] == values
+    with pytest.raises(ValueError, match="dt_min_fs"):
+        integ.PhaseStepControl(**{**values, "dt_min_fs": 1.0})

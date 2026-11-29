@@ -147,6 +147,31 @@ class PhaseDurations(BaseModel):
     cooling_fs: float = Field(default=5000.0, gt=0)
 
 
+class PhaseStepControl(BaseModel):
+    """Explicit integration limits for one cascade phase."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_displacement_A: float = Field(gt=0, allow_inf_nan=False)
+    dt_min_fs: float = Field(gt=0, allow_inf_nan=False)
+    dt_max_fs: float = Field(gt=0, allow_inf_nan=False)
+    max_steps: StrictInt = Field(default=1_000_000, ge=1)
+
+    @model_validator(mode="after")
+    def _bounds(self) -> PhaseStepControl:
+        if self.dt_min_fs > self.dt_max_fs:
+            raise ValueError("dt_min_fs must not exceed dt_max_fs")
+        return self
+
+
+class CascadeStepControls(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ballistic: PhaseStepControl
+    thermal_spike: PhaseStepControl
+    cooling: PhaseStepControl
+
+
 class EnsembleSpec(BaseModel):
     """Adaptive sample size: N ~ (1.96 sd / (w |mean|))^2 for relative half-width ``w``."""
 
@@ -222,6 +247,8 @@ class SpectrumCoverageSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     coverage_cascades: StrictInt = Field(ge=1)
+    strategy: Literal["legacy", "rate_first"] = "legacy"
+    max_failed_attempts_per_bin: StrictInt = Field(default=2, ge=1)
 
 
 class PromotedCascadeSpec(BaseModel):
@@ -276,6 +303,7 @@ class IntegratedCascadeConfig(BaseModel):
     material: MaterialSpec
     pka: PKASpec
     phases: PhaseDurations = PhaseDurations()
+    step_controls: CascadeStepControls | None = None
     ensemble: EnsembleSpec
     potential: PotentialSpec
     hypothesis: HypothesisSpec
@@ -530,8 +558,15 @@ def _plan(cfg: IntegratedCascadeConfig) -> list[dict]:
     for task in tasks:
         task["direction"] = cfg.pka.direction
         task["phase_durations_fs"] = list(durations)
+        if cfg.step_controls is not None:
+            task["step_controls"] = cfg.step_controls.model_dump(mode="json")
         if cfg.spectrum_coverage is not None or (
-            cfg.cascade_sources is not None and cfg.cascade_sources.pair_source is not None
+            cfg.cascade_sources is not None
+            and (
+                cfg.cascade_sources.pair_source is not None
+                or cfg.cascade_sources.species_interstitial_sources
+                or cfg.cascade_sources.species_substitutional_sources
+            )
         ):
             task["retain_defect_structures"] = True
     return tasks
@@ -706,6 +741,8 @@ def _run_investigation(
         mode="json", exclude={"pka": {"spectrum_file"}} if spectrum is None else None
     )
     config_identity["pka"].pop("nuclear", None)
+    if cfg.step_controls is None:
+        config_identity.pop("step_controls")
     if spectrum is not None:
         config_identity["spectrum_pka_placement"] = "central-40-percent-v1"
     mlip_file_sha256 = None
@@ -716,6 +753,9 @@ def _run_investigation(
         config_identity["mlip_file_sha256"] = mlip_file_sha256
     if cfg.spectrum_coverage is None:
         config_identity.pop("spectrum_coverage")
+    elif cfg.spectrum_coverage.strategy == "legacy":
+        config_identity["spectrum_coverage"].pop("strategy")
+        config_identity["spectrum_coverage"].pop("max_failed_attempts_per_bin")
     if cfg.defect_discovery is None:
         config_identity.pop("defect_discovery")
     else:
@@ -751,13 +791,21 @@ def _run_investigation(
             )
     if cfg.cluster_kinetics is None:
         config_identity.pop("cluster_kinetics")
-    elif not cfg.cluster_kinetics.pair_source_classes:
-        config_identity["cluster_kinetics"].pop("pair_source_classes")
-        for mapping in config_identity["cluster_kinetics"]["neb_mappings"]:
-            mapping.pop("pair_class")
-            mapping.pop("representative_justification")
-    if cfg.cascade_sources is not None and cfg.cascade_sources.pair_source is None:
-        config_identity["cascade_sources"].pop("pair_source")
+    else:
+        if not cfg.cluster_kinetics.species_source_classes:
+            config_identity["cluster_kinetics"].pop("species_source_classes")
+        if not cfg.cluster_kinetics.pair_source_classes:
+            config_identity["cluster_kinetics"].pop("pair_source_classes")
+            for mapping in config_identity["cluster_kinetics"]["neb_mappings"]:
+                mapping.pop("pair_class")
+                mapping.pop("representative_justification")
+    if cfg.cascade_sources is not None:
+        if cfg.cascade_sources.pair_source is None:
+            config_identity["cascade_sources"].pop("pair_source")
+        if not cfg.cascade_sources.species_interstitial_sources:
+            config_identity["cascade_sources"].pop("species_interstitial_sources")
+        if not cfg.cascade_sources.species_substitutional_sources:
+            config_identity["cascade_sources"].pop("species_substitutional_sources")
     fingerprint = sha256_json(
         config_identity
         if spectrum is None
@@ -834,7 +882,11 @@ def _run_investigation(
         minimum = (
             cfg.cascade_sources.minimum_bin_realizations if cfg.cascade_sources is not None else 1
         )
-        ordered_bins = sorted(bins, key=lambda item: (item[2], item[0], item[1]))
+        rate_first = cfg.spectrum_coverage.strategy == "rate_first"
+        ordered_bins = sorted(
+            bins, key=lambda item: (-item[2] if rate_first else item[2], item[0], item[1])
+        )
+        failed_attempts: Counter[tuple[int, int]] = Counter()
         coverage_tasks = cascade_study.plan_cascades(
             "integrated-coverage",
             cfg.material.element,
@@ -850,7 +902,16 @@ def _run_investigation(
         )
         for task in coverage_tasks:
             target = next(
-                (entry for entry in ordered_bins if observed[(entry[0], entry[1])] < minimum),
+                (
+                    entry
+                    for entry in ordered_bins
+                    if observed[(entry[0], entry[1])] < minimum
+                    and (
+                        not rate_first
+                        or failed_attempts[(entry[0], entry[1])]
+                        < cfg.spectrum_coverage.max_failed_attempts_per_bin
+                    )
+                ),
                 None,
             )
             if target is None:
@@ -872,10 +933,14 @@ def _run_investigation(
             )
             if emission_offset_A is not None:
                 task["emission_offset_A"] = emission_offset_A
+            if cfg.step_controls is not None:
+                task["step_controls"] = cfg.step_controls.model_dump(mode="json")
             record = cascade_study.run_task(task, calculators, tasks_dir, spectrum=spectrum)
             coverage_records.append(record)
             if record["numerically_stable"] and record["boundary_ok"]:
                 observed[(si, bi)] += 1
+            else:
+                failed_attempts[(si, bi)] += 1
 
     usable = [r for r in records if r["numerically_stable"] and r["boundary_ok"]]
     excluded = [
@@ -1063,11 +1128,7 @@ def _run_investigation(
         "caveats": assumptions,
     }
     if cfg.spectrum_coverage is not None:
-        covered = {
-            tuple(record["spectrum_bin"])
-            for record in [*records, *coverage_records]
-            if record["numerically_stable"] and record["boundary_ok"]
-        }
+        covered = {key for key, count in observed.items() if count >= minimum}
         report["spectrum_coverage"] = {
             "budget": cfg.spectrum_coverage.coverage_cascades,
             "supplementary_tasks": [r["id"] for r in coverage_records],
@@ -1077,6 +1138,12 @@ def _run_investigation(
                 "Retained geometries are exploratory and are not qualified defect structures."
             ),
         }
+        if rate_first:
+            report["spectrum_coverage"]["strategy"] = "rate_first"
+            report["spectrum_coverage"]["failed_attempts"] = [
+                {"spectrum_bin": list(key), "count": count}
+                for key, count in sorted(failed_attempts.items())
+            ]
     if cfg.cascade_sources is not None:
         assert spectrum is not None
         try:
@@ -1093,6 +1160,7 @@ def _run_investigation(
                 cfg.cluster_kinetics is None
                 and not feedback_round
                 and not isinstance(error, UnsupportedProductSource)
+                and cfg.cascade_sources.on_uncovered == "error"
             ):
                 raise
             report["cascade_sources"] = {"status": "unavailable", "reason": str(error)}

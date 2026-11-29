@@ -12,7 +12,7 @@ import json
 import math
 import time
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +25,7 @@ from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.core.seeding import numpy_rng, stream_seed
 from matsim_agents.science.cascade.boundaries import assess_cascade_boundaries
+from matsim_agents.science.cascade.dynamics import StepControl
 from matsim_agents.science.cascade.events import CascadeEvent, event_from_pka, structure_hash
 from matsim_agents.science.cascade.protocol import (
     analyze_cascade,
@@ -227,11 +228,17 @@ def run_task(
         }
     boundary_reference = atoms.copy()
     ball, spike, cool = task.get("phase_durations_fs") or PHASE_DURATIONS_FS[task["phase_set"]]
+    phases = default_phases(ball, spike, cool)
+    if "step_controls" in task:
+        controls = task["step_controls"]
+        phases = tuple(
+            replace(phase, control=StepControl(**controls[phase.name])) for phase in phases
+        )
     result = run_protocol(
         atoms,
         event,
         direction=tuple(float(x) for x in direction),
-        phases=default_phases(ball, spike, cool),
+        phases=phases,
         boundary_mask=shell_mask(atoms),
         boundary_target_K=float(task["temperature_K"]),
         require_level=None,

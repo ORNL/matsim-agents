@@ -109,6 +109,22 @@ runs are excluded from the ensemble statistics. Both sets of runs retain referen
 final geometries and Wigner-Seitz assignments, with checksums verified on restart. The
 geometries are unqualified and may contain thermal or ambiguous assignments.
 
+For rate-weighted coverage, set `spectrum_coverage.strategy: rate_first` and optionally
+`max_failed_attempts_per_bin` (default 2). The highest-rate bins needing usable realizations
+are tried first; after the failure limit the scheduler moves on. The report records failures
+and uncovered bins. The default `legacy` strategy preserves the original rarest-first behavior.
+With rate-first coverage or species sources, the generic runner marks a source with excluded
+rates as partial. No strategy makes uncovered rates disappear from source uncertainty or
+qualification.
+
+The optional `step_controls` block sets `max_displacement_A`, `dt_min_fs`, `dt_max_fs`, and
+`max_steps` separately for `ballistic`, `thermal_spike`, and `cooling`. All three phases
+must be supplied. A smaller time-step floor can permit high-energy recoils to satisfy the
+displacement criterion but may require many more steps; hitting the floor while violating
+the criterion still marks the trajectory unstable. These controls are fingerprinted for
+restart and are numerical settings, not physical validation or a substitute for electronic
+stopping, a qualified potential, or a sufficiently large cell.
+
 Optional `cascade_sources` derives per-energy-bin yields from all stable, boundary-clean
 cascades, including zero-defect and supplementary targeted runs—not just selected DFT
 candidates. Configure `observables` (`vacancies`, `interstitials`, or `frenkel_pairs`),
@@ -128,9 +144,43 @@ it does not run cluster dynamics, and the cluster-source contract does not carry
 Unit-defect mappings are refused if a contributing cascade contains a cluster of that defect
 type; the underlying cluster assignment uses the cascade-analysis cutoff.
 Species-free interstitial mappings are unavailable for spectra with gas or element-changing
-transmutation products; gas-containing pair classes are likewise not mapped to species-free
-pair states. The affected source and kinetics are reported partial rather than treating gas as
-a host interstitial.
+transmutation products unless explicit species mappings are supplied. Gas-containing pair
+classes are not mapped to species-free pair states. The affected source and kinetics are
+reported partial rather than treating gas as a host interstitial.
+
+For exploratory species-aware sources, configure `species_interstitial_sources` and
+`species_substitutional_sources` under `cascade_sources`. For example, in a host without
+He or Cr, mappings may contain:
+
+```yaml
+species_interstitial_sources:
+  He:
+    state: {n_vacancies: 0, n_helium: 1, n_hydrogen: 0, environment: interstitial}
+    n_target_atoms: 1000
+    reservoir: cascade
+  Cr:
+    state: {n_vacancies: 0, n_interstitials: 1, n_helium: 0, n_hydrogen: 0, solutes: {Cr: 1}, environment: interstitial}
+    n_target_atoms: 1000
+    reservoir: cascade
+species_substitutional_sources:
+  Cr:
+    state: {n_vacancies: 0, n_helium: 0, n_hydrogen: 0, solutes: {Cr: 1}, environment: substitutional}
+    n_target_atoms: 1000
+    reservoir: cascade
+```
+
+Request the `interstitials` observable and include all mapped states in `cluster_kinetics.states`;
+select all configured classes via `cluster_kinetics.species_source_classes`, for example
+`[interstitial:He, interstitial:Cr, substitutional:Cr]`. Their target-atom counts must match
+the other selected sources. Transmutation products require both interstitial and substitutional
+mappings; an emitted ion that occupies a substitutional site also requires its substitutional
+mapping. Mapped elements must be absent from the host composition: otherwise product and host
+atoms cannot be separated by element. Ambiguous assignments, unmapped species, clustered
+interstitials, and combination with geometric pair sources are refused. The raw interstitial
+observable remains total; the mapped host-interstitial source excludes separately counted
+species. Substitutional states do not track the displaced host inventory. These geometric
+assignments and linear kinetics are unqualified; omitted spectrum rates make species kinetics
+partial, and isotope identity and source covariance are not represented.
 
 An optional `cascade_sources.pair_source` classifies multiple Wigner-Seitz pairs per cascade.
 For example:

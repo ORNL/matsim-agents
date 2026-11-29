@@ -761,6 +761,19 @@ def _cascade_execute_unlocked(
     if report.get("cascade_sources", {}).get("status") == "unavailable":
         summary["cascade_sources"] = report["cascade_sources"]
         state = "partial"
+    elif cfg.cascade_sources is not None and (
+        (cfg.spectrum_coverage is not None and cfg.spectrum_coverage.strategy == "rate_first")
+        or cfg.cascade_sources.species_interstitial_sources
+        or cfg.cascade_sources.species_substitutional_sources
+    ):
+        fractions = [
+            item["source"]["excluded_rate_fraction"]
+            for item in report["cascade_sources"]["observables"].values()
+        ]
+        excluded_fraction = max(fractions, default=0.0)
+        if excluded_fraction > 0:
+            summary["cascade_source_coverage"] = {"excluded_rate_fraction": excluded_fraction}
+            state = "partial"
     if "defect_discovery" in report:
         summary["defect_discovery"] = report["defect_discovery"]
         if report["defect_discovery"]["state"] in {"awaiting_approval", "partial"}:
