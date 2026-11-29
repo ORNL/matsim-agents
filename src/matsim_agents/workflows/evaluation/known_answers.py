@@ -271,14 +271,29 @@ def run_known_answers(
         contract = load_contract(suite_dir / case.contract)
         update: dict = {"output_root": run_dir / case.case_id}
         if tier == "replay":
+            if contract.methods.dft is None or contract.methods.dft.backend != "qe":
+                raise ValueError(f"{case.case_id}: replay requires a QE DFT method")
             replay = str(suite_dir / "replay" / case.case_id)
-            launcher_override = [sys.executable, str(REPLAYER), replay, "{work_dir}", "{input}"]
+            original_pseudo_dir = contract.methods.dft.pseudo_dir
+            pseudo_dir = str(suite_dir / "replay" / "pseudopotentials")
+            launcher_override = [
+                sys.executable,
+                str(REPLAYER),
+                replay,
+                "{work_dir}",
+                "{input}",
+                str(original_pseudo_dir),
+                pseudo_dir,
+            ]
         else:
             launcher_override = launcher
         if launcher_override is not None:
             if contract.methods.dft is None:
                 raise ValueError(f"{case.case_id}: the contract has no DFT method")
-            dft = contract.methods.dft.model_copy(update={"launcher": launcher_override})
+            dft_update = {"launcher": launcher_override}
+            if tier == "replay":
+                dft_update["pseudo_dir"] = pseudo_dir
+            dft = contract.methods.dft.model_copy(update=dft_update)
             update["methods"] = contract.methods.model_copy(update={"dft": dft})
         contract = contract.model_copy(update=update)
         report = run_characterization(contract, ledger=ledger)

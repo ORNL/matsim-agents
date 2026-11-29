@@ -3,8 +3,8 @@
     replay_pw.py REPLAY_DIR WORK_DIR INPUT
 
 The step is the ``relax-<fidelity>-NNN`` component of WORK_DIR nearest to it. The recorded
-``REPLAY_DIR/<step>/pw.in`` must equal INPUT, so a replayed output always
-belongs to the input the pipeline wrote; the recorded ``pw.out`` goes to stdout.
+``REPLAY_DIR/<step>/pw.in`` must equal INPUT, except for an explicitly supplied
+replay pseudopotential directory; the recorded ``pw.out`` goes to stdout.
 Standalone (no package imports) so it runs from any interpreter.
 """
 
@@ -21,6 +21,15 @@ if step is None:
 recorded = replay / step
 if not (recorded / "pw.in").is_file():
     sys.exit(f"no recorded run for {step} in {replay}")
-if (recorded / "pw.in").read_text() != input_path.read_text():
+expected = (recorded / "pw.in").read_text()
+if len(sys.argv) == 6:
+    original, replacement = sys.argv[4:6]
+    original_line = f"  pseudo_dir    = '{original}'"
+    if expected.count(original_line) != 1:
+        sys.exit(f"recorded pseudopotential directory differs from {original!r}")
+    expected = expected.replace(original_line, f"  pseudo_dir    = '{replacement}'", 1)
+elif len(sys.argv) != 4:
+    sys.exit("expected REPLAY_DIR WORK_DIR INPUT [ORIGINAL_PSEUDO_DIR REPLAY_PSEUDO_DIR]")
+if expected != input_path.read_text():
     sys.exit(f"{input_path} differs from the recorded {recorded / 'pw.in'}")
 sys.stdout.write((recorded / "pw.out").read_text())

@@ -7,6 +7,7 @@ import yaml
 
 from matsim_agents.workflows import runner
 from matsim_agents.workflows.run_records import find_run, list_runs, load_record
+from tests.synthetic_upf import write_synthetic_upf
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -162,7 +163,15 @@ def test_standard_run_executes_standalone_sampling_without_active_learning(tmp_p
 
 
 def test_neb_example_runs_as_dry_run(tmp_path) -> None:
-    source = REPO / "examples/radiation_damage/neb_vacancy_hop.example.yaml"
+    data = yaml.safe_load(
+        (REPO / "examples/radiation_damage/neb_vacancy_hop.example.yaml").read_text()
+    )
+    pseudo = tmp_path / "pseudos"
+    for element, filename in data["qe"]["pseudopotentials"].items():
+        write_synthetic_upf(pseudo, filename, element)
+    data["qe"]["pseudo_dir"] = str(pseudo)
+    source = tmp_path / "neb.yaml"
+    source.write_text(yaml.safe_dump(data))
     directory, record = runner.run(source, runs_dir=tmp_path)
     assert record.state == "complete"
     assert record.summary["dry_run"] is True

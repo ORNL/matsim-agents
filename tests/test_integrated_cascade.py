@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.hashing import sha256_file, sha256_json
 from matsim_agents.execution.ledger import EvidenceLedger
 from matsim_agents.science.cascade.qualification import Level
 from matsim_agents.science.irradiation.contracts import (
@@ -333,6 +333,12 @@ def test_saved_channel_spectrum_runs_through_runner_and_ledger(cfg, tmp_path):
     assert all(
         t["event_probability_basis"] == "sampled_species_energy_bin_probability" for t in tasks
     )
+    identity = config.model_dump(mode="json", exclude={"spectrum_coverage", "defect_discovery"})
+    assert all(
+        t["execution_fingerprint"]
+        == sha256_json({"config": identity, "spectrum_sha256": sha256_file(source_path)})
+        for t in tasks
+    )
     evidence = EvidenceLedger(out / "ledger.jsonl").get(report["evidence_id"])
     assert evidence.method.settings["spectrum_sha256"] == sha256_file(source_path)
     assert evidence.input_sha256["pka_spectrum"] == sha256_file(source_path)
@@ -355,3 +361,61 @@ def test_saved_channel_spectrum_runs_through_runner_and_ledger(cfg, tmp_path):
     source_path.write_text(spectrum.model_dump_json())
     with pytest.raises(ValueError, match="channel"):
         integ.run_investigation(config, tmp_path / "no-channel")
+
+
+def test_spectrum_coverage_retains_structures_separately(cfg, tmp_path):
+    from ase.io.jsonio import decode
+
+    isotope = RecoilSpecies(element="Cu", mass_number=63)
+    spectrum = PKASpectrum(
+        scenario=IrradiationScenario(
+            scenario_id="synthetic",
+            parent_alloy_id="synthetic",
+            composition={"Cu": 1.0},
+            neutron_spectrum_identity="synthetic",
+            flux_normalization="synthetic",
+        ),
+        spectra=(
+            SpeciesSpectrum(
+                species=isotope,
+                parent=isotope,
+                bin_low_mev=(1e-6, 2e-6),
+                bin_high_mev=(2e-6, 3e-6),
+                rates=(1.0, 1e-12),
+            ),
+        ),
+        rate_unit="synthetic",
+        provenance=PKASourceProvenance(source="synthetic", nuclear_data_identity="synthetic"),
+    )
+    source_path = tmp_path / "spectrum.json"
+    source_path.write_text(
+        integ.DisplacementSpectrum(channel="elastic", spectrum=spectrum).model_dump_json()
+    )
+    config = cfg.model_copy(
+        update={
+            "pka": integ.PKASpec(spectrum_file=source_path, temperature_K=100.0),
+            "phases": integ.PhaseDurations(ballistic_fs=0.1, thermal_spike_fs=0.1, cooling_fs=0.1),
+            "ensemble": integ.EnsembleSpec(
+                initial_realizations=2, max_realizations=2, relative_ci_half_width=0.5
+            ),
+            "spectrum_coverage": integ.SpectrumCoverageSpec(coverage_cascades=1),
+        }
+    )
+    out = tmp_path / "run"
+    report = integ.run_investigation(config, out)
+    assert report["statistics"]["n_run"] == 2
+    assert report["spectrum_coverage"]["supplementary_tasks"] == [2]
+    tasks = out / "tasks"
+    targeted = json.loads((tasks / "task-00002.json").read_text())
+    assert targeted["target_spectrum_bin"] == [0, 1]
+    assert targeted["spectrum_bin"] == [0, 1]
+    assert targeted["event_probability"] == pytest.approx(1e-12 / (1 + 1e-12))
+    for artifact in targeted["defect_structures"].values():
+        path = tasks / artifact["path"]
+        assert sha256_file(path) == artifact["sha256"]
+        assert len(decode(path.read_text())) == targeted["n_atoms"]
+    assert "atom_site" in targeted["wigner_seitz"]
+    assert integ.run_investigation(config, out)["statistics"] == report["statistics"]
+    (tasks / targeted["defect_structures"]["final"]["path"]).write_text("changed")
+    with pytest.raises(ValueError, match="missing or changed final defect structure"):
+        integ.run_investigation(config, out)

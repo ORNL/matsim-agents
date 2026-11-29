@@ -8,6 +8,7 @@ import yaml
 from typer.testing import CliRunner
 
 from matsim_agents.cli import app
+from tests.synthetic_upf import write_synthetic_upf
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/radiation_damage/neb_vacancy_hop.example.yaml"
@@ -19,6 +20,8 @@ def _config(tmp_path, mutate=None):
     pseudo = tmp_path / "pseudo"
     pseudo.mkdir(exist_ok=True)
     data["qe"]["pseudo_dir"] = str(pseudo)
+    for element, filename in data["qe"]["pseudopotentials"].items():
+        write_synthetic_upf(pseudo, filename, element)
     if mutate:
         mutate(data)
     path = tmp_path / "neb.yaml"

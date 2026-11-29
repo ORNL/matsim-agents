@@ -109,12 +109,23 @@ def run(
 def resume(
     run_id: str = typer.Argument(..., help="Run ID or run directory."),
     runs_dir: Path = typer.Option(None, "--runs-dir", help="Directory to search."),
+    dispatch: bool = typer.Option(
+        False, "--dispatch", help="Approve external work for this resume."
+    ),
+    approved_by: str | None = typer.Option(None, "--approved-by", help="Approver identity."),
+    allow_template: bool = typer.Option(
+        False, "--allow-template", help="Allow a repository example."
+    ),
 ):
     """Continue an interrupted run, or retry a blocked one.
 
     When to use: a run was interrupted or blocked and the cause is now fixed.
     """
-    directory, record = runner.resume(run_id, runs_dir=runs_dir)
+    directory, record = runner.resume(
+        run_id,
+        runs_dir=runs_dir,
+        options=_options(None, allow_template, dispatch, approved_by),
+    )
     _print_record(directory, record)
     raise typer.Exit(runner.exit_code(record))
 

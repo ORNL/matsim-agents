@@ -20,6 +20,7 @@ from ase.io import write
 from pydantic import BaseModel, ConfigDict, Field
 
 from matsim_agents.core.fileio import atomic_write_text
+from matsim_agents.core.seeding import numpy_rng
 
 NOT_PRODUCTION = "qualification cell; not the production supercell"
 
@@ -97,7 +98,7 @@ def _dumbbell(atoms: Atoms, direction: str, separation_A: float) -> Atoms:
 
 def _alloy(atoms: Atoms, spec: AlloySpec, seed: int, index: int) -> Atoms:
     out = atoms.copy()
-    rng = np.random.default_rng([seed, 1 + index])
+    rng = numpy_rng(seed, "qualification-alloy", index)
     sites = rng.permutation(len(out))
     start = 0
     for solute, fraction in sorted(spec.fractions.items()):
@@ -116,7 +117,7 @@ def generate(spec: MatrixSpec, out_dir: str | Path) -> dict[str, Any]:
     """Write each cell as extxyz under ``out_dir`` and a manifest describing them."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    rng = np.random.default_rng(spec.seed)
+    rng = numpy_rng(spec.seed)
     base = _bulk(spec)
     cells: dict[str, tuple[str, Atoms]] = {"bulk": ("bulk", base)}
 

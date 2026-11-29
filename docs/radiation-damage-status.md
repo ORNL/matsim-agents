@@ -55,6 +55,56 @@ Sampling uses elemental masses and assigns sites by element, not isotope. Exclud
 or boundary-contaminated trajectories may bias spectrum-averaged statistics. This path is
 exploratory, and its source declaration is not independently validated.
 
+For optional supplementary rare-bin coverage, set
+`spectrum_coverage.coverage_cascades` to a positive maximum number of extra cascades.
+After the rate-sampled ensemble, the runner targets positive-rate bins not represented by
+a stable, boundary-clean trajectory, rarest first. A failed or boundary-contaminated
+targeted run does not cover its bin; the report lists bins still uncovered. These targeted
+runs are excluded from the ensemble statistics. Both sets of runs retain reference and
+final geometries and Wigner-Seitz assignments, with checksums verified on restart. The
+geometries are unqualified and may contain thermal or ambiguous assignments.
+
+Optional `defect_discovery` connects these structures to one resumable active-learning
+iteration. It requires `spectrum_coverage` and an `active_learning_config_file` (relative
+paths are resolved against the cascade config). Set `max_dft_candidates`, `rare_bin_quota`,
+`high_damage_quota`, `max_neb_preparations`, `magnetic_survey`, `magnetic_nn_cutoff_A`, and
+`neb` (QE NEB settings, illustrated by the `qe` block in [the NEB example](../examples/radiation_damage/neb_vacancy_hop.example.yaml)). The
+rare-bin and high-damage quotas must each be positive and together leave at least one
+uncertainty slot. The AL config must use QE, one resumable iteration, a non-random
+uncertainty strategy and `min_uncertainty_eV_per_A: 0`. Its `n_select` is a geometry
+budget and must cover those slots. Its `max_dft_calculations` is a hard attempt budget,
+including failed and interrupted attempts, and must cover all magnetic states for every
+reserved geometry. Increase it in advance if retries are needed.
+
+The pipeline excludes unstable or boundary-contaminated cascades, ambiguous Wigner-Seitz
+assignments and structures without observed defects. It first reserves the rarest represented
+bins, then the largest observed defect counts, and selects remaining slots by AL uncertainty.
+The rare and damage reservations intentionally override the normal acquisition diversity
+filter; uncertainty must actually be available for the remaining slots. Rate-sampled
+trajectories are not weighted a second time. Targeted coverage trajectories and selected
+structures are never used as an unbiased spectrum average. `discovery.json` records
+unselected represented bins and reasons for rejected structures.
+
+`magnetic_survey.elements` supplies per-element `moment_muB` and
+`qe_starting_magnetization`; `magnetic_nn_cutoff_A` defines the parent nearest-neighbour
+graph. A structure containing a surveyed element is labelled from nonmagnetic,
+ferromagnetic and two-sublattice antiferromagnetic starting states. If the parent graph
+cannot support that AFM initialization, the calculation fails explicitly. Only the lowest
+energy state is added to the dataset, and only after all three states converge; all attempts
+and their magnetic identities remain archived. This is a collinear starting-state survey,
+not proof of the magnetic ground state. With no surveyed element in the structure, only
+the nonmagnetic state is run. Existing training, elemental-reference and promotion gates
+still apply; enabling this handoff does not itself enable training.
+
+The initial `matsim-agents run` prepares a preview and does not dispatch DFT. After review,
+use `matsim-agents resume RUN_ID --dispatch --approved-by NAME` to run the approved
+active-learning iteration. A dispatched run can also be started directly with both options.
+Only unambiguous single Frenkel pairs whose interstitial and vacancy atom identities match
+are proposed for direct recombination; other mechanisms are explicitly reported unsupported.
+NEB preparation is bounded and does not dispatch NEB. Generated endpoints are not relaxed,
+so any later NEB dispatch still requires endpoint qualification and its own explicit
+approval. No barrier or physical defect yield is established by this workflow.
+
 ## Qualification levels
 
 | Level | Meaning |

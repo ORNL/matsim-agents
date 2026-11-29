@@ -372,6 +372,24 @@ def test_sampling_reports_unplaceable_species(campaign, tmp_path):
         sample_pka_events(spec, 5, seed=1, lattice_elements=["Zr"] * 5)
 
 
+def test_targeted_bin_preserves_probability_without_physical_times(campaign, tmp_path):
+    spec = _spectrum(campaign, tmp_path)
+    entry = spec.spectra[1]
+    target = (1, 0)
+    result = sample_pka_events(spec, 3, seed=1, lattice_elements=["W", "Ta"], target_bin=target)
+    assert result.spectrum_bins == (target,) * 3
+    for event in result.events:
+        assert event.species == entry.species
+        assert entry.bin_low_mev[0] <= event.energy_mev <= entry.bin_high_mev[0]
+        assert event.probability == pytest.approx(entry.rates[0] / spec.total_rate)
+        assert event.time_s is None
+    assert result.time_basis == "targeted_not_physical_time"
+    with pytest.raises(ValueError, match="cannot be placed"):
+        sample_pka_events(spec, 1, seed=1, lattice_elements=["W"], target_bin=target)
+    with pytest.raises(ValueError, match="absent or has zero production"):
+        sample_pka_events(spec, 1, seed=1, lattice_elements=["W", "Ta"], target_bin=(1, 99))
+
+
 def test_neighbor_configuration_recorded(campaign, tmp_path):
     spec = _spectrum(campaign, tmp_path)
     lattice = ["W", "Ta", "W"]

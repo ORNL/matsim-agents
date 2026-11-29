@@ -638,6 +638,16 @@ def _cascade_preflight(path: Path, options: RunOptions) -> Preflight:
         classify(cfg, resolution)
     except GateRefusal as refusal:
         blockers.append(str(refusal))
+    if cfg.defect_discovery is not None and options.dispatch:
+        if options.mlip_config is not None:
+            blockers.append(
+                "cascade discovery uses the MLIP declared in its active-learning config"
+            )
+        if not options.approved_by or not options.approved_by.strip():
+            blockers.append("cascade DFT dispatch requires --approved-by")
+        blockers.extend(
+            _al_preflight(cfg.defect_discovery.active_learning_config_file, options).blockers
+        )
     return Preflight(
         {
             "campaign_id": cfg.campaign_id,
@@ -663,8 +673,14 @@ def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOption
 
     cfg = IntegratedCascadeConfig.from_yaml(path)
     out = Path(run.path) / "cascade"
+    if cfg.defect_discovery is not None and options.dispatch:
+        preflight = _cascade_preflight(path, options)
+        if preflight.blockers:
+            return Outcome("blocked", str(out), {}, failure_reason="; ".join(preflight.blockers))
     try:
-        report = run_cascade_investigation(cfg, out)
+        report = run_cascade_investigation(
+            cfg, out, dispatch=options.dispatch, approved_by=options.approved_by
+        )
     except GateRefusal as refusal:
         return Outcome("blocked", str(out), {}, failure_reason=str(refusal))
     summary = {
@@ -676,6 +692,10 @@ def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOption
         "hypothesis_status": report["hypothesis_status"],
     }
     state = "complete" if report["statistics"]["n_usable"] else "partial"
+    if "defect_discovery" in report:
+        summary["defect_discovery"] = report["defect_discovery"]
+        if report["defect_discovery"]["state"] in {"awaiting_approval", "partial"}:
+            state = "partial"
     return Outcome(state, str(out), summary)
 
 
@@ -846,17 +866,32 @@ def _apply(record: RunRecord, outcome: Outcome, handler: Handler) -> None:
     record.resumable = handler.resumable and outcome.state in {"partial", "failed"}
 
 
-def resume(reference: str | Path, *, runs_dir: str | Path | None = None) -> tuple[Path, RunRecord]:
+def resume(
+    reference: str | Path,
+    *,
+    runs_dir: str | Path | None = None,
+    options: RunOptions | None = None,
+) -> tuple[Path, RunRecord]:
     """Continue a resumable run, or re-run a blocked one once its blockers are resolved."""
     roots = [runs_dir] if runs_dir else None
     directory = find_run(reference, roots)
     record = load_record(directory)
     if record.state == "complete":
         return directory, record
-    options = RunOptions(mlip_config=Path(record.mlip_config) if record.mlip_config else None)
-    if record.state == "blocked" and record.source:
-        return run(record.source, runs_dir=directory.parent, options=options)
+    options = options or RunOptions()
+    options = RunOptions(
+        mlip_config=Path(record.mlip_config) if record.mlip_config else None,
+        allow_template=options.allow_template,
+        dispatch=options.dispatch,
+        approved_by=options.approved_by,
+    )
     handler = HANDLERS.get(record.kind)
+    if (
+        record.state == "blocked"
+        and record.source
+        and not (handler is not None and handler.rerun_resumes and record.native_run_directory)
+    ):
+        return run(record.source, runs_dir=directory.parent, options=options)
     if handler is None or not handler.resumable:
         raise ValueError(f"{record.kind} runs cannot be resumed; start a new run instead")
     if handler.rerun_resumes:

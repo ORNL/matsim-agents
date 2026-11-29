@@ -12,6 +12,7 @@ import json
 import math
 import time
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,7 @@ from ase.calculators.calculator import Calculator
 from ase.optimize import LBFGS
 
 from matsim_agents.core.fileio import atomic_write_text
+from matsim_agents.core.hashing import sha256_file
 from matsim_agents.core.seeding import numpy_rng, stream_seed
 from matsim_agents.science.cascade.boundaries import assess_cascade_boundaries
 from matsim_agents.science.cascade.events import CascadeEvent, event_from_pka, structure_hash
@@ -102,6 +104,17 @@ def run_task(
             raise ValueError(
                 f"{path} was generated with different settings; use a new output directory"
             )
+        if task.get("retain_defect_structures"):
+            artifacts = cached.get("defect_structures")
+            if not isinstance(artifacts, dict) or set(artifacts) != {"reference", "final"}:
+                raise ValueError(f"{path} lacks the requested defect structures")
+            for name, artifact in artifacts.items():
+                structure_path = out_dir / artifact["path"]
+                if (
+                    not structure_path.is_file()
+                    or sha256_file(structure_path) != artifact["sha256"]
+                ):
+                    raise ValueError(f"{path}: missing or changed {name} defect structure")
         return cached
     t0 = time.time()
     seed = int(task["seed"])
@@ -137,7 +150,13 @@ def run_task(
     else:
         direction = direction_vector(atoms, task["direction"], rng)
         sample = sample_pka_events(
-            spectrum, 1, seed=seed, lattice_elements=atoms.get_chemical_symbols()
+            spectrum,
+            1,
+            seed=seed,
+            lattice_elements=atoms.get_chemical_symbols(),
+            target_bin=tuple(task["target_spectrum_bin"])
+            if "target_spectrum_bin" in task
+            else None,
         )
         if sample.excluded_rate_fraction > 1e-12:
             raise ValueError(f"spectrum includes unplaceable species: {sample.excluded_species}")
@@ -153,6 +172,8 @@ def run_task(
             rate_basis="sampled_species_energy_bin_probability",
         )
         pka = event.site_index
+        spectrum_index, bin_index = sample.spectrum_bins[0]
+        spectrum_entry = spectrum.spectra[spectrum_index]
         task = {
             **task,
             "pka_symbol": event.recoil_species.element,
@@ -161,6 +182,9 @@ def run_task(
             "event_probability": event.rate_or_probability,
             "event_probability_basis": event.rate_or_probability_basis,
             "event_id": event.event_id,
+            "spectrum_bin": list(sample.spectrum_bins[0]),
+            "spectrum_bin_low_mev": spectrum_entry.bin_low_mev[bin_index],
+            "spectrum_bin_high_mev": spectrum_entry.bin_high_mev[bin_index],
         }
     ball, spike, cool = task.get("phase_durations_fs") or PHASE_DURATIONS_FS[task["phase_set"]]
     result = run_protocol(
@@ -210,6 +234,21 @@ def run_task(
         "caveats": list(analysis.caveats),
         "wall_s": time.time() - t0,
     }
+    if task.get("retain_defect_structures"):
+        from ase.io.jsonio import encode
+
+        structures = out_dir / f"task-{task['id']:05d}-structures"
+        structures.mkdir(parents=True, exist_ok=True)
+        artifacts = {}
+        for name, atoms_to_save in (("reference", reference), ("final", result.final_atoms)):
+            destination = structures / f"{name}.json"
+            atomic_write_text(destination, encode(atoms_to_save))
+            artifacts[name] = {
+                "path": str(destination.relative_to(out_dir)),
+                "sha256": sha256_file(destination),
+            }
+        record["defect_structures"] = artifacts
+        record["wigner_seitz"] = asdict(analysis.ws)
     atomic_write_text(path, json.dumps(record))
     return record
 

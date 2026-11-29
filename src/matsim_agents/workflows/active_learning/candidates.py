@@ -12,6 +12,8 @@ from typing import Any
 
 from ase import Atoms
 
+from matsim_agents.science.magnetism.config import MagneticConfiguration
+
 
 @dataclass
 class Candidate:
@@ -34,6 +36,7 @@ class Candidate:
     geometry_fingerprint: str | None = None
     model_id: str | None = None
     uncertainty: float | None = None
+    magnetic_config: MagneticConfiguration | None = None
     provenance: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 

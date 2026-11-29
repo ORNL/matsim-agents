@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from matsim_agents.backends.dft.qe_neb import QENebConfig
 from matsim_agents.core.contracts import EvidenceLevel
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file, sha256_json
@@ -29,6 +30,7 @@ from matsim_agents.execution.ledger import (
     LedgerQuantity,
     MethodRecord,
 )
+from matsim_agents.execution.locking import exclusive_lock
 from matsim_agents.science.cascade.qualification import (
     Check,
     Domain,
@@ -39,6 +41,7 @@ from matsim_agents.science.cascade.qualification import (
     resolve_level,
 )
 from matsim_agents.science.irradiation.contracts import PKASpectrum
+from matsim_agents.science.magnetism.survey import MagneticSurvey
 from matsim_agents.workflows.radiation import cascade_study
 
 Z_95 = 1.959963984540054
@@ -148,6 +151,35 @@ class HypothesisSpec(BaseModel):
     claim: str = Field(min_length=1)
 
 
+class SpectrumCoverageSpec(BaseModel):
+    """Bounds for supplementary coverage, independent of the statistical ensemble."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    coverage_cascades: StrictInt = Field(ge=1)
+
+
+class DefectDiscoverySpec(BaseModel):
+    """Explicit limits for defect labelling and NEB preparation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    active_learning_config_file: Path
+    max_dft_candidates: StrictInt = Field(ge=3)
+    rare_bin_quota: StrictInt = Field(ge=1)
+    high_damage_quota: StrictInt = Field(ge=1)
+    max_neb_preparations: StrictInt = Field(ge=1)
+    neb: QENebConfig
+    magnetic_survey: MagneticSurvey
+    magnetic_nn_cutoff_A: float = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _quotas(self) -> DefectDiscoverySpec:
+        if self.rare_bin_quota + self.high_damage_quota >= self.max_dft_candidates:
+            raise ValueError("the DFT candidate budget must leave at least one uncertainty slot")
+        return self
+
+
 class IntegratedCascadeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -160,6 +192,16 @@ class IntegratedCascadeConfig(BaseModel):
     ensemble: EnsembleSpec
     potential: PotentialSpec
     hypothesis: HypothesisSpec
+    spectrum_coverage: SpectrumCoverageSpec | None = None
+    defect_discovery: DefectDiscoverySpec | None = None
+
+    @model_validator(mode="after")
+    def _coverage_requires_spectrum(self) -> IntegratedCascadeConfig:
+        if self.spectrum_coverage is not None and self.pka.spectrum_file is None:
+            raise ValueError("spectrum_coverage requires a saved PKA spectrum")
+        if self.defect_discovery is not None and self.spectrum_coverage is None:
+            raise ValueError("defect_discovery requires spectrum_coverage")
+        return self
 
     @classmethod
     def from_yaml(cls, path: str | os.PathLike) -> IntegratedCascadeConfig:
@@ -180,6 +222,29 @@ class IntegratedCascadeConfig(BaseModel):
                     )
                 }
             )
+        if cfg.defect_discovery is not None:
+            al_path = cfg.defect_discovery.active_learning_config_file
+            neb = cfg.defect_discovery.neb
+            neb_updates = {}
+            for name in ("pseudo_dir", "pseudo_manifest"):
+                value = getattr(neb, name)
+                if value is not None and not Path(value).is_absolute():
+                    neb_updates[name] = str((Path(path).parent / value).resolve())
+            discovery_updates = {}
+            if not al_path.is_absolute():
+                discovery_updates["active_learning_config_file"] = (
+                    Path(path).parent / al_path
+                ).resolve()
+            if neb_updates:
+                discovery_updates["neb"] = neb.model_copy(update=neb_updates)
+            if discovery_updates:
+                cfg = cfg.model_copy(
+                    update={
+                        "defect_discovery": cfg.defect_discovery.model_copy(
+                            update=discovery_updates
+                        )
+                    }
+                )
         return cfg
 
 
@@ -331,11 +396,32 @@ def _plan(cfg: IntegratedCascadeConfig) -> list[dict]:
     for task in tasks:
         task["direction"] = cfg.pka.direction
         task["phase_durations_fs"] = list(durations)
+        if cfg.spectrum_coverage is not None:
+            task["retain_defect_structures"] = True
     return tasks
 
 
-def run_investigation(cfg: IntegratedCascadeConfig, out_dir: str | os.PathLike) -> dict[str, Any]:
+def run_investigation(
+    cfg: IntegratedCascadeConfig,
+    out_dir: str | os.PathLike,
+    *,
+    dispatch: bool = False,
+    approved_by: str | None = None,
+) -> dict[str, Any]:
     """Execute the full chain and return the report (also written to ``report.json``)."""
+    if cfg.defect_discovery is not None:
+        with exclusive_lock(Path(out_dir) / ".cascade-discovery.lock", timeout=0):
+            return _run_investigation(cfg, out_dir, dispatch=dispatch, approved_by=approved_by)
+    return _run_investigation(cfg, out_dir, dispatch=dispatch, approved_by=approved_by)
+
+
+def _run_investigation(
+    cfg: IntegratedCascadeConfig,
+    out_dir: str | os.PathLike,
+    *,
+    dispatch: bool,
+    approved_by: str | None,
+) -> dict[str, Any]:
     out = Path(out_dir)
     tasks_dir = out / "tasks"
     tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -348,6 +434,26 @@ def run_investigation(cfg: IntegratedCascadeConfig, out_dir: str | os.PathLike) 
     }
     atomic_write_text(out / "gate.json", json.dumps(gate, indent=2))
     label = classify(cfg, resolution)  # raises GateRefusal; gate.json records why
+
+    al_config = None
+    al_config_sha256 = None
+    if cfg.defect_discovery is not None:
+        from matsim_agents.workflows.radiation.defect_discovery import validate_al_config
+
+        if dispatch and (not approved_by or not approved_by.strip()):
+            raise PermissionError("cascade DFT dispatch requires an explicit approver")
+        spec = cfg.defect_discovery
+        al_config_sha256 = sha256_file(spec.active_learning_config_file)
+        al_config = validate_al_config(
+            spec.active_learning_config_file,
+            minimum_candidates=spec.rare_bin_quota + spec.high_damage_quota + 1,
+            spin_count=(
+                3
+                if set(spec.magnetic_survey.elements)
+                & set(cfg.material.counts or {cfg.material.element: 1})
+                else 1
+            ),
+        )
 
     spectrum = None
     spectrum_sha256 = None
@@ -390,12 +496,19 @@ def run_investigation(cfg: IntegratedCascadeConfig, out_dir: str | os.PathLike) 
             raise ValueError(f"potential does not cover elements: {', '.join(sorted(missing))}")
     calculators = {cfg.potential.short_range: calculator}
     tasks = _plan(cfg)
-    fingerprint = (
-        sha256_json(cfg.model_dump(mode="json", exclude={"pka": {"spectrum_file"}}))
+    config_identity = cfg.model_dump(
+        mode="json", exclude={"pka": {"spectrum_file"}} if spectrum is None else None
+    )
+    if cfg.spectrum_coverage is None:
+        config_identity.pop("spectrum_coverage")
+    if cfg.defect_discovery is None:
+        config_identity.pop("defect_discovery")
+    else:
+        config_identity["active_learning_config_sha256"] = al_config_sha256
+    fingerprint = sha256_json(
+        config_identity
         if spectrum is None
-        else sha256_json(
-            {"config": cfg.model_dump(mode="json"), "spectrum_sha256": spectrum_sha256}
-        )
+        else {"config": config_identity, "spectrum_sha256": spectrum_sha256}
     )
 
     records: list[dict] = []
@@ -419,6 +532,56 @@ def run_investigation(cfg: IntegratedCascadeConfig, out_dir: str | os.PathLike) 
             if required is not None and len(usable_so_far) >= required:
                 stopping = "target_met"
                 break
+
+    coverage_records: list[dict] = []
+    if cfg.spectrum_coverage is not None:
+        assert spectrum is not None
+        bins = [
+            (si, bi, rate)
+            for si, entry in enumerate(spectrum.spectra)
+            for bi, rate in enumerate(entry.rates)
+            if rate > 0
+        ]
+        observed = {
+            tuple(record["spectrum_bin"])
+            for record in records
+            if record["numerically_stable"] and record["boundary_ok"]
+        }
+        uncovered = sorted(
+            (entry for entry in bins if (entry[0], entry[1]) not in observed),
+            key=lambda entry: (entry[2], entry[0], entry[1]),
+        )
+        coverage_tasks = cascade_study.plan_cascades(
+            "integrated-coverage",
+            cfg.material.element,
+            cfg.material.lattice_parameter_A,
+            [cfg.material.n_cells],
+            None,
+            min(len(uncovered), cfg.spectrum_coverage.coverage_cascades),
+            cfg.potential.short_range,
+            counts_for=(lambda n, c=dict(cfg.material.counts): c) if cfg.material.counts else None,
+            temperature_K=cfg.pka.temperature_K,
+            base_seed=cfg.seed,
+            first_id=cfg.ensemble.max_realizations,
+        )
+        for task, (si, bi, _) in zip(coverage_tasks, uncovered, strict=True):
+            task.update(
+                direction=cfg.pka.direction,
+                phase_durations_fs=[
+                    cfg.phases.ballistic_fs,
+                    cfg.phases.thermal_spike_fs,
+                    cfg.phases.cooling_fs,
+                ],
+                qualification=label,
+                execution_fingerprint=fingerprint,
+                retain_defect_structures=True,
+                spectrum_sha256=spectrum_sha256,
+                spectrum_channel=spectrum_channel,
+                target_spectrum_bin=[si, bi],
+            )
+            coverage_records.append(
+                cascade_study.run_task(task, calculators, tasks_dir, spectrum=spectrum)
+            )
 
     usable = [r for r in records if r["numerically_stable"] and r["boundary_ok"]]
     excluded = [
@@ -594,6 +757,45 @@ def run_investigation(cfg: IntegratedCascadeConfig, out_dir: str | os.PathLike) 
         "hypothesis_status": status.value,
         "caveats": assumptions,
     }
+    if cfg.spectrum_coverage is not None:
+        covered = {
+            tuple(record["spectrum_bin"])
+            for record in [*records, *coverage_records]
+            if record["numerically_stable"] and record["boundary_ok"]
+        }
+        report["spectrum_coverage"] = {
+            "budget": cfg.spectrum_coverage.coverage_cascades,
+            "supplementary_tasks": [r["id"] for r in coverage_records],
+            "uncovered_bins": [[si, bi] for si, bi, _ in bins if (si, bi) not in covered],
+            "statement": (
+                "Supplementary targeted cascades are excluded from ensemble statistics. "
+                "Retained geometries are exploratory and are not qualified defect structures."
+            ),
+        }
+    if cfg.defect_discovery is not None:
+        from matsim_agents.workflows.radiation.defect_discovery import run_discovery
+
+        spec = cfg.defect_discovery
+        if sha256_file(spec.active_learning_config_file) != al_config_sha256:
+            raise ValueError("active-learning configuration changed during the cascade run")
+        assert al_config is not None
+        report["defect_discovery"] = run_discovery(
+            [*records, *coverage_records],
+            tasks_dir,
+            out / "defect_discovery",
+            campaign_id=cfg.campaign_id,
+            potential_id=cfg.potential.checkpoint,
+            al_config=al_config,
+            max_candidates=spec.max_dft_candidates,
+            coverage_quota=spec.rare_bin_quota,
+            damage_quota=spec.high_damage_quota,
+            neb_config=spec.neb,
+            neb_budget=spec.max_neb_preparations,
+            magnetic_survey=spec.magnetic_survey,
+            magnetic_nn_cutoff_A=spec.magnetic_nn_cutoff_A,
+            dispatch=dispatch,
+            approved_by=approved_by,
+        )
     atomic_write_text(out / "report.json", json.dumps(report, indent=2, sort_keys=True))
     return report
 

@@ -238,6 +238,9 @@ pseudopotentials to work around that crash.
   converged SCF, complete finite forces and pressure for every planned case, and (for magnetic
   cases) finite total and absolute magnetization. Below-recommendation cutoff points remain
   diagnostic and cannot be selected.
+  Alloy qualification cells now use named random streams; regenerating them from an older
+  configuration can produce different site occupations. Preserve existing structures and
+  results rather than treating regenerated cells as identical.
 - **Restart safety.** New convergence runs use input- and UPF-checksum-specific directories;
   submission IDs are saved as each job is sent. A legacy `plan.json` without UPF identities is
   preserved and refused by the new planner: keep its jobs and outputs intact, and configure a new

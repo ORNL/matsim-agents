@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,8 @@ from matsim_agents.workflows.active_learning.uncertainty import select_candidate
 
 log = logging.getLogger(__name__)
 
+CandidateSelector = Callable[[list[Candidate], np.ndarray, int], list[Candidate]]
+
 
 def _scientific_dft_payload(cfg: ALConfig, elements: set[str]) -> dict[str, Any]:
     return scientific_dft_payload(cfg.dft, elements)
@@ -71,6 +74,7 @@ def _select_for_labelling(
     i: int,
     completed_dft: int,
     state: IterationState,
+    selector: CandidateSelector | None = None,
 ) -> list:
     """Score sampling candidates and pick those to label within the remaining DFT budget."""
     t0 = time.time()
@@ -82,9 +86,24 @@ def _select_for_labelling(
         ensemble_calculators=ensemble_calcs or None,
         seed=stream_seed(cfg.random_seed, "acquisition", i),
     )
+    limit = cfg.acquisition.n_select
     if cfg.loop.max_dft_calculations is not None:
-        remaining_dft = cfg.loop.max_dft_calculations - completed_dft
-        selected = selected[:remaining_dft]
+        limit = min(limit, max(0, cfg.loop.max_dft_calculations - completed_dft))
+    if selector is not None:
+        selected = selector(candidates, scores, limit)
+        candidates_by_id = {candidate.candidate_id: candidate for candidate in candidates}
+        selected_ids = [candidate.candidate_id for candidate in selected]
+        if (
+            len(selected) > limit
+            or len(set(selected_ids)) != len(selected_ids)
+            or any(
+                candidates_by_id.get(candidate.candidate_id) is not candidate
+                for candidate in selected
+            )
+        ):
+            raise ValueError("candidate selector returned invalid or over-budget candidates")
+    else:
+        selected = selected[:limit]
     state.n_selected = len(selected)
     state.selected_candidate_ids = [candidate.candidate_id for candidate in selected]
     selected_ids = set(state.selected_candidate_ids)
@@ -121,6 +140,8 @@ def _label_with_dft(
     i: int,
     state: IterationState,
     placement: Placement,
+    *,
+    attempt_budget: int | None = None,
 ) -> tuple[list, Any]:
     """Run single-point DFT for the selected candidates and record outcome counts."""
     t0 = time.time()
@@ -132,6 +153,7 @@ def _label_with_dft(
             job_id=cand.candidate_id,
             atoms=cand.atoms,
             work_dir="",
+            magnetic_config=cand.magnetic_config,
         )
         for cand in selected
     ]
@@ -146,22 +168,40 @@ def _label_with_dft(
             or result.backend != backend.name
             or not _cached_attempt_valid(it_dir.parent, i, spec, result, cfg)
         ):
-            from ase.io.jsonio import encode
-
-            attempt = create_attempt(
-                it_dir.parent, iteration=i, kind="single_point", identity=spec.job_id
-            )
-            atomic_write_text(attempt / "structure.json", encode(spec.atoms))
-            update_attempt(
-                attempt,
-                backend=backend.name,
-                structure_identity=structure_identity(spec.atoms),
-                method_signature=_dft_method_signature(cfg, set(spec.atoms.get_chemical_symbols())),
-            )
-            spec.work_dir = str(attempt / spec.job_id)
             pending.append(spec)
             continue
         reused[spec.job_id] = result
+    if attempt_budget is not None:
+        archive = it_dir.parent / ATTEMPTS_DIR
+        spent = 0
+        if archive.exists():
+            for attempt in archive.iterdir():
+                if attempt.is_dir():
+                    record = json.loads((attempt / "attempt.json").read_text())
+                    if record["kind"] == "single_point":
+                        spent += 1
+        if spent + len(pending) > attempt_budget:
+            raise ValueError(
+                f"DFT attempt budget exhausted: {spent} spent, {len(pending)} needed, "
+                f"limit {attempt_budget}"
+            )
+    for spec in pending:
+        from ase.io.jsonio import encode
+
+        attempt = create_attempt(
+            it_dir.parent, iteration=i, kind="single_point", identity=spec.job_id
+        )
+        atomic_write_text(attempt / "structure.json", encode(spec.atoms))
+        update_attempt(
+            attempt,
+            backend=backend.name,
+            structure_identity=structure_identity(spec.atoms),
+            method_signature=_dft_method_signature(cfg, set(spec.atoms.get_chemical_symbols())),
+            magnetic_fingerprint=(
+                spec.magnetic_config.fingerprint() if spec.magnetic_config is not None else None
+            ),
+        )
+        spec.work_dir = str(attempt / spec.job_id)
     if reused:
         log.info("Iter %d: reusing %d saved DFT labels from %s", i, len(reused), ledger)
     state.n_dft_reused = len(reused)
@@ -242,6 +282,8 @@ def _cached_attempt_valid(
         and record.get("structure_identity") == structure_identity(spec.atoms)
         and record.get("method_signature")
         == _dft_method_signature(cfg, set(spec.atoms.get_chemical_symbols()))
+        and record.get("magnetic_fingerprint")
+        == (spec.magnetic_config.fingerprint() if spec.magnetic_config is not None else None)
         and result.converged
     )
 
@@ -260,9 +302,10 @@ def _artifact_hashes(work_dir: Path, backend: str) -> dict[str, str]:
 
 def _dft_label_key(cfg: ALConfig, spec: DFTJobSpec) -> str:
     elements = set(spec.atoms.get_chemical_symbols())
-    return "|".join(
-        (spec.job_id, structure_identity(spec.atoms), _dft_method_signature(cfg, elements))
-    )
+    parts = [spec.job_id, structure_identity(spec.atoms), _dft_method_signature(cfg, elements)]
+    if spec.magnetic_config is not None:
+        parts.append(spec.magnetic_config.fingerprint())
+    return "|".join(parts)
 
 
 def _dft_label_log(ledger: Path) -> KeyedResultLog:
@@ -351,6 +394,11 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
                 # Set last so no candidate field can relabel a fixed-geometry image as a DFT MEP.
                 info["label_kind"] = "dft_single_point"
                 info["label_is_dft_mep"] = False
+            elif method == "cascade":
+                info.update(
+                    {key: value for key, value in candidate.provenance.items() if value is not None}
+                )
+                info.update(candidate.metadata)
             for key in ("e3_action_id", "e3_geometry_stage", "incumbent_checkpoint_sha256"):
                 if key in candidate.atoms.info:
                     info[key] = candidate.atoms.info[key]
@@ -371,6 +419,11 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
             run_id = candidate.sampling_run_id or candidate.parent_id or candidate.candidate_id
             info["trajectory_id"] = f"iteration-{i:04d}/{run_id}"
             info["initial_structure_id"] = candidate.parent_id or run_id
+        elif method == "cascade":
+            run_id = candidate.parent_id or candidate.candidate_id
+            info["trajectory_id"] = f"iteration-{i:04d}/{run_id}"
+            info["time_index"] = 0
+            info["initial_structure_id"] = run_id
         else:
             seed = (
                 candidate.candidate_id
