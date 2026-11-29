@@ -5,18 +5,22 @@ from pathlib import Path
 
 import pytest
 
+from matsim_agents.backends.mlip.config import MACEConfig
 from matsim_agents.core.hashing import sha256_file, sha256_json
 from matsim_agents.execution.ledger import EvidenceLedger
 from matsim_agents.science.cascade.qualification import Level
 from matsim_agents.science.irradiation.contracts import (
+    RATE_BASIS_PER_ATOM_PER_S,
     IrradiationScenario,
     PKASourceProvenance,
     PKASpectrum,
     RecoilSpecies,
     SpeciesSpectrum,
 )
+from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
 from matsim_agents.workflows import runner
 from matsim_agents.workflows.radiation import integrated as integ
+from matsim_agents.workflows.radiation.source_terms import ClusterSourceSpec, build_cascade_sources
 
 CONFIG = Path(__file__).parents[1] / "examples/radiation_damage/integrated_cascade_demo.yaml"
 
@@ -182,6 +186,43 @@ def test_eam_fs_integrated_run_and_restart_identity(cfg, tmp_path):
     potential.write_text(potential.read_text() + "\n")
     with pytest.raises(ValueError, match="checksum mismatch"):
         integ.run_investigation(config, tmp_path / "other")
+
+
+def test_mlip_integrated_run_records_and_checks_model_identity(cfg, tmp_path, monkeypatch):
+    from ase.calculators.emt import EMT
+
+    checkpoint = tmp_path / "model.pt"
+    checkpoint.write_text("synthetic checkpoint")
+    mlip = MACEConfig(family="checkpoint", model=str(checkpoint), device="cpu")
+    monkeypatch.setattr(MACEConfig, "build_calculator", lambda self: EMT())
+    potential = integ.PotentialSpec(
+        backend="mlip", checkpoint=mlip.model_identifier(), mlip=mlip, native_short_range=False
+    )
+    config = cfg.model_copy(
+        update={
+            "potential": potential,
+            "phases": integ.PhaseDurations(ballistic_fs=0.1, thermal_spike_fs=0.1, cooling_fs=0.1),
+            "ensemble": integ.EnsembleSpec(
+                initial_realizations=2, max_realizations=2, relative_ci_half_width=0.5
+            ),
+        }
+    )
+    out = tmp_path / "cascade"
+    report = integ.run_investigation(config, out)
+    assert report["potential"]["mlip_file_sha256"] == {str(checkpoint): sha256_file(checkpoint)}
+    evidence = EvidenceLedger(out / "ledger.jsonl").get(report["evidence_id"])
+    assert evidence.evidence_level.value == "mlip_prediction"
+    checkpoint.write_text("changed checkpoint")
+    with pytest.raises(ValueError, match="different settings"):
+        integ.run_investigation(config, out)
+    with pytest.raises(ValueError, match="explicit justification"):
+        integ.PotentialSpec(
+            backend="mlip",
+            checkpoint=mlip.model_identifier(),
+            mlip=mlip,
+            short_range="zbl",
+            native_short_range=False,
+        )
 
 
 def test_eam_fs_rejects_production_even_if_record_claims_qualification(cfg, tmp_path):
@@ -361,6 +402,142 @@ def test_saved_channel_spectrum_runs_through_runner_and_ledger(cfg, tmp_path):
     source_path.write_text(spectrum.model_dump_json())
     with pytest.raises(ValueError, match="channel"):
         integ.run_investigation(config, tmp_path / "no-channel")
+
+
+def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
+    cfg, tmp_path, monkeypatch
+):
+    isotope = RecoilSpecies(element="Cu", mass_number=63)
+    spectrum = PKASpectrum(
+        scenario=IrradiationScenario(
+            scenario_id="synthetic",
+            parent_alloy_id="synthetic",
+            composition={"Cu": 1.0},
+            neutron_spectrum_identity="synthetic",
+            flux_normalization="synthetic",
+        ),
+        spectra=(
+            SpeciesSpectrum(
+                species=isotope,
+                parent=isotope,
+                bin_low_mev=(1e-6, 2e-6),
+                bin_high_mev=(2e-6, 3e-6),
+                rates=(0.8, 0.2),
+            ),
+        ),
+        rate_unit="per atom per second",
+        rate_basis=RATE_BASIS_PER_ATOM_PER_S,
+        provenance=PKASourceProvenance(source="synthetic", nuclear_data_identity="synthetic"),
+    )
+    spectrum_file = tmp_path / "spectrum.json"
+    spectrum_file.write_text(
+        integ.DisplacementSpectrum(channel="elastic", spectrum=spectrum).model_dump_json()
+    )
+    source_spec = integ.CascadeSourceSpec(
+        observables=("vacancies",),
+        minimum_bin_realizations=2,
+        on_uncovered="exclude",
+        spectrum_relative_sigma=0,
+        cluster_sources={
+            "vacancies": ClusterSourceSpec(
+                state=ClusterState(
+                    n_vacancies=1, n_interstitials=0, n_helium=0, n_hydrogen=0, environment="bulk"
+                ),
+                n_target_atoms=100,
+                reservoir="cascade",
+            )
+        },
+    )
+    config = cfg.model_copy(
+        update={
+            "pka": integ.PKASpec(spectrum_file=spectrum_file, temperature_K=100),
+            "ensemble": integ.EnsembleSpec(
+                initial_realizations=5, max_realizations=5, relative_ci_half_width=0.1
+            ),
+            "cascade_sources": source_spec,
+        }
+    )
+
+    def fake_task(task, calculators, out_dir, *, spectrum=None):
+        i = task["id"]
+        return {
+            "id": i,
+            "event_id": f"event-{i}",
+            "numerically_stable": i != 2,
+            "boundary_ok": i != 4,
+            "boundary_findings": ["boundary contaminated"] if i == 4 else [],
+            "spectrum_bin": [0, 0 if i < 3 else 1],
+            "n_vacancies": [2, 4, 100, 3, 100][i],
+            "largest_vacancy_cluster": 1,
+            "n_frenkel_pairs": 1,
+        }
+
+    monkeypatch.setattr(integ.cascade_study, "run_task", fake_task)
+    report = integ.run_investigation(config, tmp_path / "cascade")
+    source = report["cascade_sources"]["observables"]["vacancies"]
+    assert source["yield_bins"][0]["estimate"]["n"] == 2
+    assert source["yield_bins"][0]["estimate"]["mean"] == pytest.approx(3)
+    assert source["source"]["rate_per_target_atom_per_s"] == pytest.approx(2.4)
+    assert source["source"]["standard_error"] == pytest.approx(0.8)
+    assert source["source"]["excluded_rate_fraction"] == pytest.approx(0.2)
+    assert source["cluster_source"]["rate_per_s"] == pytest.approx(240)
+    second_isotope = RecoilSpecies(element="Cu", mass_number=65)
+    isotope_entry = spectrum.spectra[0].model_copy(
+        update={"species": second_isotope, "parent": second_isotope}
+    )
+    mixed = spectrum.model_copy(update={"spectra": (*spectrum.spectra, isotope_entry)})
+    with pytest.raises(ValueError, match="multiple isotope spectra"):
+        build_cascade_sources(
+            mixed,
+            [fake_task({"id": 0}, None, tmp_path)],
+            source_spec,
+            temperature_K=100,
+            cascade_provenance="synthetic",
+        )
+    strict = config.model_copy(
+        update={"cascade_sources": source_spec.model_copy(update={"on_uncovered": "error"})}
+    )
+    with pytest.raises(ValueError, match="no yield covers"):
+        integ.run_investigation(strict, tmp_path / "strict")
+
+    def clustered_task(task, calculators, out_dir, *, spectrum=None):
+        record = fake_task(task, calculators, out_dir, spectrum=spectrum)
+        if task["id"] == 1:
+            record["largest_vacancy_cluster"] = 2
+        return record
+
+    monkeypatch.setattr(integ.cascade_study, "run_task", clustered_task)
+    with pytest.raises(ValueError, match="contains clustered vacancies"):
+        integ.run_investigation(config, tmp_path / "clustered")
+
+    def targeted_task(task, calculators, out_dir, *, spectrum=None):
+        i = task["id"]
+        return {
+            "id": i,
+            "event_id": f"targeted-event-{i}",
+            "numerically_stable": i != 2,
+            "boundary_ok": True,
+            "boundary_findings": [],
+            "spectrum_bin": task.get("target_spectrum_bin", [0, 0]),
+            "n_vacancies": [2, 4, 100, 5, 7][i],
+            "largest_vacancy_cluster": 1,
+            "n_frenkel_pairs": 1,
+        }
+
+    monkeypatch.setattr(integ.cascade_study, "run_task", targeted_task)
+    covered = strict.model_copy(
+        update={
+            "ensemble": integ.EnsembleSpec(
+                initial_realizations=2, max_realizations=2, relative_ci_half_width=0.1
+            ),
+            "spectrum_coverage": integ.SpectrumCoverageSpec(coverage_cascades=3),
+        }
+    )
+    covered_report = integ.run_investigation(covered, tmp_path / "covered")
+    assert covered_report["spectrum_coverage"]["supplementary_tasks"] == [2, 3, 4]
+    covered_source = covered_report["cascade_sources"]["observables"]["vacancies"]["source"]
+    assert covered_source["rate_per_target_atom_per_s"] == pytest.approx(3.6)
+    assert covered_source["excluded_rate_fraction"] == 0
 
 
 def test_spectrum_coverage_retains_structures_separately(cfg, tmp_path):

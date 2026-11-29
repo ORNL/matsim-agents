@@ -36,6 +36,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
+from ase.calculators.calculator import Calculator
 
 from matsim_agents.backends.dft.base import DFTResult
 from matsim_agents.backends.mlip.config import MLIPConfig
@@ -94,7 +95,7 @@ from matsim_agents.workflows.active_learning.training import (
 log = logging.getLogger(__name__)
 
 
-CandidateSampler = Callable[[ALConfig, int, Path], list[Candidate]]
+CandidateSampler = Callable[[ALConfig, int, Path, Calculator], list[Candidate]]
 CandidateExpander = Callable[[list[Candidate]], list[Candidate]]
 ResultFilter = Callable[[list[Candidate], list[DFTResult]], tuple[list[Candidate], list[DFTResult]]]
 
@@ -112,7 +113,8 @@ def run_active_learning(
     """Run AL; an optional sampler replaces MD, including MD seed resolution.
 
     The sampler receives the current (possibly promoted) config, zero-based
-    iteration and iteration directory, and returns exact geometries to label.
+    iteration, iteration directory and incumbent calculator, and returns exact
+    geometries to label.
     An assessor must persist scientific revisions before an iteration is committed,
     including final iterations and iterations where training is deferred.
     """
@@ -191,7 +193,9 @@ def run_active_learning(
             start_iter, resumed_logdir = _scan_resume(root)
             if start_iter > 0:
                 log.info("Resuming AL loop at iteration %d (logdir=%s)", start_iter, resumed_logdir)
-                if resumed_logdir is not None and resumed_logdir.exists():
+                if resumed_logdir is not None:
+                    if not resumed_logdir.exists():
+                        raise ValueError(f"promoted model is missing on resume: {resumed_logdir}")
                     _apply_model_override(cfg, str(resumed_logdir))
 
         completed_dft = _completed_dft_count(cfg, root)
@@ -273,7 +277,7 @@ def _run_iterations(
             t0 = time.time()
             neb_pathways: list = []
             if candidate_sampler is not None:
-                candidates = candidate_sampler(cfg, i, it_dir)
+                candidates = candidate_sampler(cfg, i, it_dir, primary_calc)
                 candidate_elements = {
                     symbol
                     for candidate in candidates

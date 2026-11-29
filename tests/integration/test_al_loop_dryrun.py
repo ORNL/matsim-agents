@@ -488,7 +488,7 @@ def test_external_sampler_and_measured_error_gate(
 
     monkeypatch.setattr(trainer_mod, "retrain_hydragnn", train)
 
-    def sampler(config, iteration, directory):
+    def sampler(config, iteration, directory, calculator):
         assert config is cfg and iteration == 0
         candidates = [_make_candidate(i) for i in range(3)]
         for candidate in candidates:

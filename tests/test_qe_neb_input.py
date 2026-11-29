@@ -169,6 +169,61 @@ def test_spin_polarized_input_names_each_species_by_card_order():
     assert float(_namelist_value(text, "starting_magnetization(2)").replace("d", "e")) == 0.0
 
 
+@pytest.mark.parametrize(
+    ("polarized", "polarizations", "labels", "ntyp"),
+    [
+        (False, None, ["Mo", "W", "W"], 2),
+        (True, [0.0, 0.4, 0.4], ["Mo", "W", "W"], 2),
+        (True, [0.0, 0.4, -0.4], ["Mo", "W1", "W2"], 3),
+    ],
+)
+def test_atom_specific_magnetism_is_preserved_in_every_image(
+    polarized, polarizations, labels, ntyp
+):
+    magnetic = {
+        "spin_polarized": polarized,
+        "atom_ids": [2, 0, 1],
+        "species": ["W", "Mo", "W"],
+        "group_labels": ["right", "other", "left"],
+        "qe_starting_magnetization": (
+            None if polarizations is None else [polarizations[2], *polarizations[:2]]
+        ),
+    }
+    cfg = _cfg(nspin=2 if polarized else 1, magnetic_config=magnetic)
+    text = render_neb_input(cfg, _images())
+    _, blocks = _sections(text)
+    assert _namelist_value(text, "ntyp") == str(ntyp)
+    assert all([row[0] for row in block] == labels for block in blocks)
+    if ntyp == 3:
+        assert re.search(r"^\s*W1\s+183\.8400\s+W\.upf$", text, re.MULTILINE)
+        assert re.search(r"^\s*W2\s+183\.8400\s+W\.upf$", text, re.MULTILINE)
+        assert float(_namelist_value(text, "starting_magnetization(2)").replace("d", "e")) == 0.4
+        assert float(_namelist_value(text, "starting_magnetization(3)").replace("d", "e")) == -0.4
+    restored = QENebConfig.model_validate(cfg.model_dump(mode="json"))
+    assert restored.config_hash() == cfg.config_hash()
+
+
+def test_atom_specific_magnetism_rejects_mismatches():
+    magnetic = {
+        "spin_polarized": True,
+        "atom_ids": [0, 1, 2],
+        "species": ["Mo", "W", "W"],
+        "group_labels": ["other", "up", "down"],
+        "qe_starting_magnetization": [0.0, 0.4, -0.4],
+    }
+    with pytest.raises(ValueError, match="nspin disagrees"):
+        _cfg(magnetic_config=magnetic)
+    with pytest.raises(ValueError, match="cannot be combined"):
+        _cfg(nspin=2, magnetic_config=magnetic, starting_magnetization={"Mo": 0.0, "W": 0.4})
+    with pytest.raises(ValueError, match="magnetic configuration controls"):
+        _cfg(nspin=2, magnetic_config=magnetic, extra_system={"tot_magnetization": 0})
+    images = _images()
+    for image in images:
+        image.set_array("atom_id", np.array([3, 1, 2]))
+    with pytest.raises(ValueError, match="atom_ids do not match"):
+        render_neb_input(_cfg(nspin=2, magnetic_config=magnetic), images)
+
+
 def test_smearing_keys_only_when_smearing():
     fixed = render_neb_input(_cfg(occupations="fixed", degauss_ry=None), _images())
     assert "degauss" not in fixed and "smearing" not in fixed

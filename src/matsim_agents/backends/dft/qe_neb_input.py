@@ -40,6 +40,7 @@ from matsim_agents.backends.dft.pseudo_validation import (
     load_manifest,
     require_valid_pseudopotentials,
 )
+from matsim_agents.backends.dft.qe_magnetic import build_magnetic_types
 from matsim_agents.backends.dft.qe_neb import QENebConfig
 from matsim_agents.backends.dft.qe_relax import _ATOMIC_MASS, _fortran, _namelist
 from matsim_agents.core.fileio import atomic_write_text
@@ -115,6 +116,11 @@ def render_neb_input(
         )
 
     species = sorted(set(images[0].get_chemical_symbols()))
+    magnetic_types = (
+        build_magnetic_types(images[0], config.magnetic_config, config.pseudopotentials)
+        if config.magnetic_config is not None
+        else None
+    )
     nat = len(images[0])
 
     path = {
@@ -140,7 +146,7 @@ def render_neb_input(
     system = {
         "ibrav": "0",
         "nat": str(nat),
-        "ntyp": str(len(species)),
+        "ntyp": str(magnetic_types.ntyp if magnetic_types else len(species)),
         "ecutwfc": _fortran(config.ecutwfc_ry),
         "ecutrho": _fortran(config.ecutrho_ry),
         "occupations": f"'{config.occupations}'",
@@ -149,7 +155,9 @@ def render_neb_input(
         system["smearing"] = f"'{config.smearing}'"
         system["degauss"] = _fortran(config.degauss_ry)
     system["nspin"] = str(config.nspin)
-    if config.nspin == 2:
+    if magnetic_types is not None:
+        system.update({k: _fortran(v) for k, v in magnetic_types.system_entries().items()})
+    elif config.nspin == 2:
         for index, symbol in enumerate(species, start=1):
             system[f"starting_magnetization({index})"] = _fortran(
                 config.starting_magnetization[symbol]
@@ -173,10 +181,14 @@ def render_neb_input(
     parts.append(_namelist("ELECTRONS", electrons))
     parts.append(_namelist("IONS", ions))
     parts.append("ATOMIC_SPECIES")
-    for symbol in species:
-        parts.append(
-            f"  {symbol}  {_ATOMIC_MASS.get(symbol, 1.0):.4f}  {config.pseudopotentials[symbol]}"
-        )
+    if magnetic_types is not None:
+        parts.extend(magnetic_types.species_lines())
+    else:
+        for symbol in species:
+            parts.append(
+                f"  {symbol}  {_ATOMIC_MASS.get(symbol, 1.0):.4f}  "
+                f"{config.pseudopotentials[symbol]}"
+            )
     parts.append("BEGIN_POSITIONS")
     for index, image in enumerate(images):
         label = (
@@ -187,7 +199,11 @@ def render_neb_input(
             else "INTERMEDIATE_IMAGE"
         )
         parts.append(label)
-        parts.extend(_positions_card(image))
+        if magnetic_types is not None:
+            parts.append("ATOMIC_POSITIONS angstrom")
+            parts.extend(magnetic_types.position_lines(image))
+        else:
+            parts.extend(_positions_card(image))
     parts.append("END_POSITIONS")
 
     parts.append("CELL_PARAMETERS angstrom")

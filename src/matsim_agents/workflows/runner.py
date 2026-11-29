@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -666,6 +666,7 @@ def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOption
     from matsim_agents.workflows.radiation.integrated import (
         GateRefusal,
         IntegratedCascadeConfig,
+        read_discovery_approval,
     )
     from matsim_agents.workflows.radiation.integrated import (
         run_investigation as run_cascade_investigation,
@@ -674,6 +675,10 @@ def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOption
     cfg = IntegratedCascadeConfig.from_yaml(path)
     out = Path(run.path) / "cascade"
     if cfg.defect_discovery is not None and options.dispatch:
+        if not options.approved_by:
+            prior = read_discovery_approval(out)
+            if prior is not None:
+                options = replace(options, approved_by=prior["approved_by"])
         preflight = _cascade_preflight(path, options)
         if preflight.blockers:
             return Outcome("blocked", str(out), {}, failure_reason="; ".join(preflight.blockers))

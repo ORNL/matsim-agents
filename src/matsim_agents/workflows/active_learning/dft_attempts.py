@@ -12,6 +12,20 @@ from matsim_agents.core.fileio import atomic_write_text
 ATTEMPTS_DIR = "dft_attempts"
 
 
+def read_attempts(root: Path, *, kind: str) -> list[dict[str, Any]]:
+    """Read archived attempts of one kind, including failed and interrupted attempts."""
+    parent = root / ATTEMPTS_DIR
+    if not parent.exists():
+        return []
+    records = []
+    for directory in parent.iterdir():
+        if directory.is_dir():
+            record = json.loads((directory / "attempt.json").read_text())
+            if record["kind"] == kind:
+                records.append(record)
+    return records
+
+
 def create_attempt(root: Path, *, iteration: int, kind: str, identity: str) -> Path:
     """Reserve a unique directory before starting DFT; never reuse an existing directory."""
     parent = root.resolve() / ATTEMPTS_DIR

@@ -14,6 +14,7 @@ from ase.io.jsonio import encode
 from matsim_agents.backends.dft.base import DFTResult
 from matsim_agents.backends.dft.config import DFTConfig, QEBackendConfig
 from matsim_agents.backends.dft.qe_neb import QENebConfig
+from matsim_agents.backends.mlip.config import MACEConfig
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.science.defects.wigner_seitz import wigner_seitz_analysis
 from matsim_agents.science.irradiation.contracts import (
@@ -25,13 +26,15 @@ from matsim_agents.science.irradiation.contracts import (
 )
 from matsim_agents.science.magnetism.survey import ElementStart, MagneticSurvey
 from matsim_agents.workflows import runner
-from matsim_agents.workflows.active_learning import labelling, surrogate
+from matsim_agents.workflows.active_learning import labelling, loop, surrogate
+from matsim_agents.workflows.active_learning.config import TrainingReferences
 from matsim_agents.workflows.radiation import integrated
 from matsim_agents.workflows.radiation.defect_discovery import (
     build_candidates,
     prepare_pathways,
     run_discovery,
     select_defects,
+    validate_al_config,
 )
 from tests.integration.test_al_loop_dryrun import _make_cfg
 from tests.synthetic_upf import write_synthetic_upf
@@ -131,22 +134,50 @@ def test_selection_covers_rare_and_damage_then_uncertainty(inputs):
 
 
 def test_neb_preparation_is_restart_safe_and_rejects_complex_defects(inputs, tmp_path):
-    tasks, records, _, neb, _ = inputs
+    tasks, records, _, neb, survey = inputs
     candidates, _ = build_candidates(
         records, tasks, campaign_id="test", potential_id="synthetic-potential"
     )
     records[1]["wigner_seitz"]["interstitial_atoms"] = [1]
-    plans = prepare_pathways(candidates, records, tasks, tmp_path / "neb", neb, 1)
-    assert plans[0]["status"] == "planned", plans[0]
-    assert plans[0]["pathway_state"] == "endpoint_relaxation_pending"
-    assert plans[1]["status"] == "unsupported"
-    assert plans[2]["status"] == "budget_exhausted"
+    args = (candidates, records, tasks, tmp_path / "neb", neb, 3, survey, 2.65)
+    plans = prepare_pathways(*args)
+    assert {plan["magnetic_state"] for plan in plans[:3]} == {
+        "nonmagnetic",
+        "ferromagnetic",
+        "antiferromagnetic",
+    }
+    assert all(plan["status"] == "planned" for plan in plans[:3]), plans
+    assert all(plan["pathway_state"] == "endpoint_relaxation_pending" for plan in plans[:3])
+    assert plans[3]["status"] == "unsupported"
+    assert plans[4]["status"] == "budget_exhausted"
+    afm_plan = json.loads((Path(plans[2]["directory"]) / "neb-workflow.json").read_text())
+    text = Path(afm_plan["input_path"]).read_text()
+    assert "Fe1" in text and "Fe2" in text
+    assert "starting_magnetization(2)" in text
     assert not list((tmp_path / "neb").rglob("*.out"))
-    assert prepare_pathways(candidates, records, tasks, tmp_path / "neb", neb, 1) == plans
+    assert prepare_pathways(*args) == plans
+    changed = MagneticSurvey(
+        elements={"Fe": ElementStart(moment_muB=1, qe_starting_magnetization=0.25)}
+    )
+    with pytest.raises(ValueError, match="NEB configuration changed"):
+        prepare_pathways(candidates, records, tasks, tmp_path / "neb", neb, 3, changed, 2.65)
+
+
+def test_neb_budget_cannot_partially_prepare_a_magnetic_survey(inputs, tmp_path):
+    tasks, records, _, neb, survey = inputs
+    candidates, _ = build_candidates(
+        records, tasks, campaign_id="test", potential_id="synthetic-potential"
+    )
+    plans = prepare_pathways(candidates, records, tasks, tmp_path / "neb", neb, 2, survey, 2.65)
+    assert all(plan["status"] == "budget_exhausted" for plan in plans)
+    assert not list((tmp_path / "neb").rglob("neb-workflow.json"))
 
 
 def _al_config(tmp_path, pseudo):
     config = _make_cfg(tmp_path)
+    checkpoint = tmp_path / "foundation.pt"
+    checkpoint.write_text("synthetic checkpoint")
+    config.mlip = MACEConfig(family="checkpoint", model=str(checkpoint), device="cpu")
     config.loop.resume = True
     config.loop.max_dft_calculations = 9
     config.acquisition.strategy = "mc_dropout"
@@ -225,13 +256,20 @@ def test_approved_discovery_labels_all_three_spins_and_trains_on_lowest(
         coverage_quota=1,
         damage_quota=1,
         neb_config=neb,
-        neb_budget=1,
+        neb_budget=3,
         magnetic_survey=survey,
         magnetic_nn_cutoff_A=2.65,
     )
     root = tmp_path / "discovery"
     preview = run_discovery(records, tasks, root, dispatch=False, approved_by=None, **kwargs)
     assert preview["state"] == "awaiting_approval"
+    paths = [plan for plan in preview["neb_pathways"] if "magnetic_state" in plan]
+    states = {plan["magnetic_state"] for plan in paths}
+    assert states == {
+        "nonmagnetic",
+        "ferromagnetic",
+        "antiferromagnetic",
+    }
     assert not calls
     with pytest.raises(PermissionError, match="approver"):
         run_discovery(records, tasks, root, dispatch=True, approved_by=None, **kwargs)
@@ -330,18 +368,192 @@ def test_missing_cascade_element_reference_blocks_dft(inputs, tmp_path, monkeypa
     assert not calls
 
 
-def test_cascade_runner_plans_then_resumes_with_explicit_approval(inputs, tmp_path, monkeypatch):
+def test_reference_phase_dft_cannot_bypass_discovery_budget(inputs, tmp_path):
+    tasks, records, pseudo, neb, survey = inputs
+    config = _al_config(tmp_path, pseudo)
+    phase_plan = tmp_path / "phase-plan.yaml"
+    phase_plan.write_text("synthetic: true\n")
+    config.trainer.training_references = TrainingReferences(
+        phase_plan=phase_plan,
+        cache_dir=tmp_path / "reference-cache",
+        phases_approved=True,
+        dft_approved=True,
+        max_dft_calculations=3,
+    )
+    al_path = tmp_path / "al.yaml"
+    data = config.model_dump(mode="json")
+    data["resources"] = config.resources.model_dump(mode="json", exclude_unset=True)
+    al_path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match="reference DFT is outside"):
+        validate_al_config(al_path, minimum_candidates=3, spin_count=3)
+    with pytest.raises(ValueError, match="reference DFT is outside"):
+        run_discovery(
+            records,
+            tasks,
+            tmp_path / "discovery",
+            campaign_id="test",
+            potential_id="initial",
+            al_config=config,
+            max_candidates=3,
+            coverage_quota=1,
+            damage_quota=1,
+            neb_config=neb,
+            neb_budget=1,
+            magnetic_survey=survey,
+            magnetic_nn_cutoff_A=2.65,
+            dispatch=True,
+            approved_by="reviewer",
+        )
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_multiple_rounds_use_promoted_model_and_share_dft_budget(
+    inputs, tmp_path, monkeypatch, interrupt
+):
+    tasks, records, pseudo, neb, survey = inputs
+    config = _al_config(tmp_path, pseudo)
+    config.loop.n_iterations = 2
+    config.loop.max_dft_calculations = 18
+    base = tmp_path / "base.pt"
+    promoted = tmp_path / "promoted.pt"
+    base.write_text("base")
+    promoted.write_text("promoted")
+    config.mlip = MACEConfig(family="checkpoint", model=str(base), device="cpu")
+    calls = _runtime(monkeypatch)
+
+    def promote(cfg, state, iteration, *args, **kwargs):
+        if iteration == 0:
+            cfg.mlip = cfg.mlip.with_checkpoint(promoted)
+            state.model_promoted = True
+            state.new_logdir = str(promoted)
+
+    monkeypatch.setattr(loop, "_compare_and_promote", promote)
+    seen = []
+
+    def next_round(cfg, iteration, calculator):
+        seen.append((iteration, cfg.mlip.model_reference))
+        if interrupt and len(seen) == 1:
+            raise RuntimeError("interrupted cascade round")
+        return (
+            [
+                {**record, "event_id": f"round-{iteration}-{record['event_id']}"}
+                for record in records
+            ],
+            tasks,
+            cfg.mlip.model_identifier(),
+        )
+
+    root = tmp_path / "discovery"
+    kwargs = dict(
+        campaign_id="test",
+        potential_id="initial",
+        al_config=config,
+        max_candidates=3,
+        coverage_quota=1,
+        damage_quota=1,
+        neb_config=neb,
+        neb_budget=1,
+        magnetic_survey=survey,
+        magnetic_nn_cutoff_A=2.65,
+        dispatch=True,
+        approved_by="reviewer",
+        round_sampler=next_round,
+    )
+    if interrupt:
+        with pytest.raises(RuntimeError, match="interrupted cascade round"):
+            run_discovery(records, tasks, root, **kwargs)
+        assert len(calls) == 9
+        config.mlip = MACEConfig(family="checkpoint", model=str(base), device="cpu")
+    report = run_discovery(records, tasks, root, **kwargs)
+    assert report["state"] == "complete"
+    assert [entry["n_dft_converged"] for entry in report["rounds"]] == [9, 9]
+    assert seen == [(1, str(promoted))] * (2 if interrupt else 1)
+    assert len(calls) == 18
+    assert len(list((root / "active_learning" / "dft_attempts").iterdir())) == 18
+    report = run_discovery(records, tasks, root, **kwargs)
+    assert report["state"] == "complete"
+    assert len(calls) == 18
+    if not interrupt:
+        selection = root / "rounds/round-0001/selection.json"
+        selection.write_text(json.dumps([{"candidate_id": "changed"}]))
+        with pytest.raises(ValueError, match="selection does not match"):
+            run_discovery(records, tasks, root, **kwargs)
+        assert len(calls) == 18
+    else:
+        promoted.unlink()
+        with pytest.raises(ValueError, match="promoted model is missing on resume"):
+            run_discovery(records, tasks, root, **kwargs)
+        assert len(calls) == 18
+
+
+def test_round_stops_before_cascades_when_budget_cannot_cover_quotas(inputs, tmp_path, monkeypatch):
+    tasks, records, pseudo, neb, survey = inputs
+    config = _al_config(tmp_path, pseudo)
+    config.loop.n_iterations = 2
+    config.loop.max_dft_calculations = 15
+    calls = _runtime(monkeypatch)
+
+    def unexpected_round(*args):
+        pytest.fail("insufficient DFT budget must stop before another cascade")
+
+    report = run_discovery(
+        records,
+        tasks,
+        tmp_path / "discovery",
+        campaign_id="test",
+        potential_id="initial",
+        al_config=config,
+        max_candidates=3,
+        coverage_quota=1,
+        damage_quota=1,
+        neb_config=neb,
+        neb_budget=1,
+        magnetic_survey=survey,
+        magnetic_nn_cutoff_A=2.65,
+        dispatch=True,
+        approved_by="reviewer",
+        round_sampler=unexpected_round,
+    )
+    assert len(calls) == 9
+    assert report["state"] == "partial"
+    assert report["stopping"] == {
+        "reason": "insufficient_dft_attempt_budget",
+        "remaining_attempts": 6,
+        "minimum_attempts": 9,
+    }
+
+
+@pytest.mark.parametrize("mode", ["single", "promoted", "unpromoted", "interrupted"])
+def test_cascade_runner_plans_then_resumes_with_explicit_approval(
+    inputs, tmp_path, monkeypatch, mode
+):
     from typer.testing import CliRunner
 
     from matsim_agents.cli import app
 
     tasks, records, pseudo, neb, survey = inputs
     config = _al_config(tmp_path, pseudo)
+    promoted = tmp_path / "promoted.pt"
+    if mode != "single":
+        config.loop.n_iterations = 2
+        config.loop.max_dft_calculations = 19 if mode == "interrupted" else 18
+        base_model = tmp_path / "base.pt"
+        base_model.write_text("base")
+        promoted.write_text("promoted")
+        config.mlip = MACEConfig(family="checkpoint", model=str(base_model), device="cpu")
+
+        def promote(cfg, state, iteration, *args, **kwargs):
+            if mode == "promoted" and iteration == 0:
+                cfg.mlip = cfg.mlip.with_checkpoint(promoted)
+                state.model_promoted = True
+                state.new_logdir = str(promoted)
+
+        monkeypatch.setattr(loop, "_compare_and_promote", promote)
     al_path = tmp_path / "al.yaml"
     al_data = config.model_dump(mode="json")
     al_data["resources"] = config.resources.model_dump(mode="json", exclude_unset=True)
     al_path.write_text(yaml.safe_dump(al_data))
-    calls = _runtime(monkeypatch)
+    calls = _runtime(monkeypatch, fail_once=mode == "interrupted")
     monkeypatch.setattr(runner, "backend_blockers", lambda names: [])
     isotope = RecoilSpecies(element="Fe", mass_number=56)
     spectrum = PKASpectrum(
@@ -388,6 +600,11 @@ def test_cascade_runner_plans_then_resumes_with_explicit_approval(inputs, tmp_pa
                 neb=neb,
                 magnetic_survey=survey,
                 magnetic_nn_cutoff_A=2.65,
+                promoted_cascade=(
+                    integrated.PromotedCascadeSpec(native_short_range=False, short_range="none")
+                    if mode != "single"
+                    else None
+                ),
             ),
         }
     )
@@ -410,6 +627,7 @@ def test_cascade_runner_plans_then_resumes_with_explicit_approval(inputs, tmp_pa
         source = records[task["id"]]
         copied = dict(source)
         copied.update(task)
+        copied["event_id"] = f"{source['event_id']}-{task['seed']}"
         copied["spectrum_sha256"] = sha256_file(spectrum_file)
         copied["spectrum_channel"] = "elastic"
         copied["boundary_findings"] = []
@@ -421,6 +639,7 @@ def test_cascade_runner_plans_then_resumes_with_explicit_approval(inputs, tmp_pa
             }
             for key, value in source["defect_structures"].items()
         }
+        (out_dir / f"task-{task['id']:05d}.json").write_text(json.dumps(copied))
         return copied
 
     monkeypatch.setattr(integrated.cascade_study, "run_task", fake_task)
@@ -433,6 +652,37 @@ def test_cascade_runner_plans_then_resumes_with_explicit_approval(inputs, tmp_pa
     _, completed = runner.resume(
         run_dir, options=runner.RunOptions(dispatch=True, approved_by="reviewer")
     )
+    if mode == "interrupted":
+        assert completed.state == "failed"
+        assert len(calls) == 9
+        original_al = al_path.read_text()
+        altered = yaml.safe_load(original_al)
+        altered["random_seed"] += 1
+        al_path.write_text(yaml.safe_dump(altered))
+        _, refused = runner.resume(run_dir, options=runner.RunOptions(dispatch=True))
+        assert refused.state == "failed"
+        assert "approval does not match" in refused.failure_reason
+        assert len(calls) == 9
+        al_path.write_text(original_al)
+        pseudo_file = pseudo / "Fe.upf"
+        original_pseudo = pseudo_file.read_text()
+        pseudo_file.write_text(original_pseudo + "\n")
+        _, refused = runner.resume(run_dir, options=runner.RunOptions(dispatch=True))
+        assert refused.state == "failed"
+        assert "approval does not match" in refused.failure_reason
+        assert len(calls) == 9
+        pseudo_file.write_text(original_pseudo)
+        _, completed = runner.resume(run_dir, options=runner.RunOptions(dispatch=True))
     assert completed.state == "complete", completed.failure_reason
-    assert completed.summary["defect_discovery"]["n_dft_converged"] == 9
-    assert len(calls) == 9
+    expected = 9 if mode == "single" else 18
+    assert completed.summary["defect_discovery"]["n_dft_converged"] == expected
+    assert len(calls) == expected + (1 if mode == "interrupted" else 0)
+    if mode != "single":
+        round_report = json.loads(
+            (run_dir / "cascade/defect_discovery/cascades/round-0001/report.json").read_text()
+        )
+        assert round_report["potential"]["backend"] == ("mlip" if mode == "promoted" else "emt")
+        if mode == "promoted":
+            assert round_report["potential"]["mlip_file_sha256"] == {
+                str(promoted): sha256_file(promoted)
+            }

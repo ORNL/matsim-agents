@@ -31,6 +31,7 @@ from matsim_agents.workflows.active_learning.config import (
 from matsim_agents.workflows.active_learning.dft_attempts import (
     ATTEMPTS_DIR,
     create_attempt,
+    read_attempts,
     update_attempt,
 )
 from matsim_agents.workflows.active_learning.dft_protocol import (
@@ -172,14 +173,7 @@ def _label_with_dft(
             continue
         reused[spec.job_id] = result
     if attempt_budget is not None:
-        archive = it_dir.parent / ATTEMPTS_DIR
-        spent = 0
-        if archive.exists():
-            for attempt in archive.iterdir():
-                if attempt.is_dir():
-                    record = json.loads((attempt / "attempt.json").read_text())
-                    if record["kind"] == "single_point":
-                        spent += 1
+        spent = len(read_attempts(it_dir.parent, kind="single_point"))
         if spent + len(pending) > attempt_budget:
             raise ValueError(
                 f"DFT attempt budget exhausted: {spent} spent, {len(pending)} needed, "

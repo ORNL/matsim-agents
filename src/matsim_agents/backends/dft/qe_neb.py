@@ -49,6 +49,49 @@ Scalar = str | bool | int | float
 
 _PREFIX = re.compile(r"^[A-Za-z0-9_.-]+$")
 
+
+class QENebMagnetism(BaseModel):
+    """Atom-ID keyed QE starting polarizations, shared by every image of a path."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    spin_polarized: StrictBool
+    atom_ids: tuple[StrictInt, ...] = Field(min_length=1)
+    species: tuple[str, ...]
+    group_labels: tuple[str, ...]
+    qe_starting_magnetization: tuple[float, ...] | None = None
+
+    @model_validator(mode="after")
+    def _validate_assignments(self) -> QENebMagnetism:
+        n = len(self.atom_ids)
+        if len(set(self.atom_ids)) != n:
+            raise ValueError("magnetic atom_ids must be unique")
+        if len(self.species) != n or len(self.group_labels) != n:
+            raise ValueError("magnetic species and group labels must match atom_ids")
+        if any(not value for value in (*self.species, *self.group_labels)):
+            raise ValueError("magnetic species and group labels must be nonempty")
+        values = self.qe_starting_magnetization
+        if self.spin_polarized:
+            if values is None or len(values) != n:
+                raise ValueError("spin-polarized paths require one QE polarization per atom")
+            if any(not math.isfinite(value) or abs(value) > 1 for value in values):
+                raise ValueError("QE polarizations must be finite and in [-1, 1]")
+        elif values is not None:
+            raise ValueError("spin-unpolarized paths cannot specify QE polarizations")
+        return self
+
+    def validate_against(self, atoms: Atoms) -> None:
+        if "atom_id" not in atoms.arrays:
+            raise ValueError("structure has no atom_id array; stable identities are required")
+        ids = [int(value) for value in atoms.get_array("atom_id")]
+        if len(ids) != len(set(ids)) or set(ids) != set(self.atom_ids):
+            raise ValueError("magnetic configuration atom_ids do not match the structure")
+        species = dict(zip(self.atom_ids, self.species, strict=True))
+        for atom_id, symbol in zip(ids, atoms.get_chemical_symbols(), strict=True):
+            if species[atom_id] != symbol:
+                raise ValueError(f"species mismatch for atom_id {atom_id}")
+
+
 # Keys that this contract owns; allowing them in the free-form dictionaries would let a caller
 # silently contradict a validated field.
 _MANAGED_SYSTEM = frozenset(
@@ -132,6 +175,7 @@ class QENebConfig(BaseModel):
     mixing_beta: float = 0.3
     nspin: Literal[1, 2]
     starting_magnetization: Mapping[str, float] = Field(default_factory=dict)
+    magnetic_config: QENebMagnetism | None = None
     magnetic_treatment: str | None = None
     extra_system: Mapping[str, Scalar] = Field(default_factory=dict)
     extra_electrons: Mapping[str, Scalar] = Field(default_factory=dict)
@@ -231,7 +275,15 @@ class QENebConfig(BaseModel):
             raise ValueError("degauss_ry is only valid with smearing occupations")
 
     def _check_magnetism(self) -> None:
-        if self.nspin == 1:
+        if self.magnetic_config is not None:
+            from matsim_agents.backends.dft.qe_magnetic import reject_contradictory_settings
+
+            if self.nspin != (2 if self.magnetic_config.spin_polarized else 1):
+                raise ValueError("nspin disagrees with magnetic_config")
+            if self.starting_magnetization:
+                raise ValueError("magnetic_config cannot be combined with starting_magnetization")
+            reject_contradictory_settings(self.extra_system, "extra_system")
+        elif self.nspin == 1:
             if self.starting_magnetization:
                 raise ValueError("starting_magnetization requires nspin=2")
         else:
@@ -302,5 +354,6 @@ __all__ = [
     "CIScheme",
     "OptScheme",
     "QENebConfig",
+    "QENebMagnetism",
     "RestartMode",
 ]

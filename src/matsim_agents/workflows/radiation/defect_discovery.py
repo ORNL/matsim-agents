@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from ase import Atoms
+from ase.calculators.calculator import Calculator
 from ase.io.jsonio import decode
 
 from matsim_agents.backends.dft.base import DFTResult
-from matsim_agents.backends.dft.qe_neb import QENebConfig
+from matsim_agents.backends.dft.qe_neb import QENebConfig, QENebMagnetism
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file, sha256_json
 from matsim_agents.execution.locking import exclusive_lock
@@ -22,7 +24,9 @@ from matsim_agents.science.defects.point_defects import (
     DefectSpec,
     geometry_fingerprint,
 )
+from matsim_agents.science.magnetism.defects import check_neb_magnetic_compatibility
 from matsim_agents.science.magnetism.survey import (
+    SURVEY_MODES,
     MagneticSurvey,
     derive_survey_for_defect,
     survey_configurations,
@@ -31,8 +35,12 @@ from matsim_agents.science.neb.endpoints import generate_frenkel_recombination
 from matsim_agents.science.neb.serialization import read_pathway
 from matsim_agents.workflows.active_learning.candidates import Candidate
 from matsim_agents.workflows.active_learning.config import ALConfig
+from matsim_agents.workflows.active_learning.dft_attempts import read_attempts
+from matsim_agents.workflows.active_learning.labelling import _completed_dft_count
 from matsim_agents.workflows.active_learning.loop import run_active_learning
 from matsim_agents.workflows.neb.workflow import PLAN_FILE, read_neb_plan, run_neb_workflow
+
+CascadeRoundSampler = Callable[[ALConfig, int, Calculator], tuple[list[dict], Path, str]]
 
 
 def _read_structure(tasks_dir: Path, artifact: dict[str, str]) -> Atoms:
@@ -220,8 +228,12 @@ def prepare_pathways(
     directory: Path,
     config: QENebConfig,
     budget: int,
+    magnetic_survey: MagneticSurvey,
+    magnetic_nn_cutoff_A: float,
 ) -> list[dict[str, Any]]:
-    """Prepare only geometrically supported recombination proposals, without dispatch."""
+    """Prepare all matching magnetic states of supported paths, without dispatch."""
+    if config.nspin != 1 or config.starting_magnetization or config.magnetic_config is not None:
+        raise ValueError("NEB base config must be nonmagnetic; the magnetic survey sets each path")
     by_task = {record["id"]: record for record in records}
     results: list[dict[str, Any]] = []
     prepared = (
@@ -248,50 +260,103 @@ def prepare_pathways(
                 }
             )
             continue
-        if candidate.candidate_id not in prepared and len(prepared) >= budget:
+        modes = (
+            SURVEY_MODES
+            if set(magnetic_survey.elements) & set(pair.initial.get_chemical_symbols())
+            else ("nonmagnetic",)
+        )
+        state_ids = [f"{candidate.candidate_id}-{mode}" for mode in modes]
+        needed = sum(state_id not in prepared for state_id in state_ids)
+        if len(prepared) + needed > budget:
             results.append({"candidate_id": candidate.candidate_id, "status": "budget_exhausted"})
             continue
-        path = directory / candidate.candidate_id
-        if (path / PLAN_FILE).is_file():
-            plan = read_neb_plan(path)
-            if plan.transition_id != pair.transition.transition_id:
-                raise ValueError(f"{path}: NEB transition changed on resume")
-            stage = QENebConfig.model_validate(
-                {**config.model_dump(mode="json"), "workdir": str(path.resolve() / "qe")}
-            )
-            if plan.config_hash != stage.config_hash():
-                raise ValueError(f"{path}: NEB configuration changed on resume")
-            if plan.pathway_id and read_pathway(path / "pathway").pathway_id != plan.pathway_id:
-                raise ValueError(f"{path}: NEB pathway changed on resume")
-            if plan.input_sha256 and (
-                not plan.input_path
-                or not Path(plan.input_path).is_file()
-                or sha256_file(Path(plan.input_path)) != plan.input_sha256
-            ):
-                raise ValueError(f"{path}: NEB input changed on resume")
-        else:
-            plan = run_neb_workflow(pair, config, path).plan
-        prepared.add(candidate.candidate_id)
-        results.append(
-            {
-                "candidate_id": candidate.candidate_id,
-                "status": plan.status,
-                "directory": str(path),
-                "transition_id": plan.transition_id,
-                "pathway_state": plan.pathway_state,
-                "reasons": list(plan.reasons),
-                "warnings": list(plan.warnings),
-            }
+        parent = _read_structure(tasks_dir, record["defect_structures"]["reference"])
+        parent.set_array("atom_id", np.arange(len(parent), dtype=np.int64))
+        parent_states = survey_configurations(
+            parent, candidate.parent_id, magnetic_survey, nn_cutoff_A=magnetic_nn_cutoff_A
         )
+        initial_states = derive_survey_for_defect(
+            parent_states, pair.initial, candidate.candidate_id, "cascade", magnetic_survey
+        )
+        final_states = derive_survey_for_defect(
+            parent_states, pair.final, candidate.candidate_id, "cascade", magnetic_survey
+        )
+        if tuple(state.mode for state in initial_states) != modes:
+            raise ValueError(f"{candidate.candidate_id}: unexpected magnetic survey states")
+        for state_id, initial, final in zip(state_ids, initial_states, final_states, strict=True):
+            check = check_neb_magnetic_compatibility((initial, final))
+            if not check.compatible:
+                raise ValueError(f"{state_id}: incompatible NEB magnetic states: {check.problems}")
+            if initial.spin_polarized and not np.array_equal(
+                initial.polarizations_for_atoms(pair.initial),
+                final.polarizations_for_atoms(pair.initial),
+            ):
+                raise ValueError(f"{state_id}: endpoint QE polarizations do not match")
+            magnetic_config = QENebMagnetism(
+                spin_polarized=initial.spin_polarized,
+                atom_ids=initial.atom_ids,
+                species=initial.species,
+                group_labels=initial.group_labels,
+                qe_starting_magnetization=initial.qe_starting_magnetization,
+            )
+            path_config = QENebConfig.model_validate(
+                {
+                    **config.model_dump(mode="json"),
+                    "nspin": 2 if initial.spin_polarized else 1,
+                    "magnetic_config": magnetic_config.model_dump(mode="json"),
+                }
+            )
+            path = directory / state_id
+            if (path / PLAN_FILE).is_file():
+                plan = read_neb_plan(path)
+                if plan.transition_id != pair.transition.transition_id:
+                    raise ValueError(f"{path}: NEB transition changed on resume")
+                stage = QENebConfig.model_validate(
+                    {**path_config.model_dump(mode="json"), "workdir": str(path.resolve() / "qe")}
+                )
+                if plan.config_hash != stage.config_hash():
+                    raise ValueError(f"{path}: NEB configuration changed on resume")
+                if plan.pathway_id and read_pathway(path / "pathway").pathway_id != plan.pathway_id:
+                    raise ValueError(f"{path}: NEB pathway changed on resume")
+                if plan.input_sha256 and (
+                    not plan.input_path
+                    or not Path(plan.input_path).is_file()
+                    or sha256_file(Path(plan.input_path)) != plan.input_sha256
+                ):
+                    raise ValueError(f"{path}: NEB input changed on resume")
+            else:
+                plan = run_neb_workflow(pair, path_config, path).plan
+            prepared.add(state_id)
+            results.append(
+                {
+                    "candidate_id": candidate.candidate_id,
+                    "magnetic_state": initial.mode,
+                    "status": plan.status,
+                    "directory": str(path),
+                    "transition_id": plan.transition_id,
+                    "pathway_state": plan.pathway_state,
+                    "reasons": list(plan.reasons),
+                    "warnings": list(plan.warnings),
+                }
+            )
     return results
 
 
-def validate_al_config(path: Path, *, minimum_candidates: int, spin_count: int) -> ALConfig:
-    config = ALConfig.from_yaml(path)
+def _validate_reference_budget(config: ALConfig) -> None:
+    references = config.trainer.training_references
+    if references is not None and references.phase_plan is not None:
+        raise ValueError(
+            "cascade discovery requires a precomputed training reference manifest; "
+            "reference DFT is outside the campaign attempt budget"
+        )
+
+
+def _validate_al_config(config: ALConfig, *, minimum_candidates: int, spin_count: int) -> None:
     if config.dft.backend != "qe":
         raise ValueError("cascade magnetic-state labelling requires the QE backend")
-    if config.loop.n_iterations != 1 or not config.loop.resume:
-        raise ValueError("cascade discovery requires one resumable active-learning iteration")
+    _validate_reference_budget(config)
+    if not config.loop.resume:
+        raise ValueError("cascade discovery requires resumable active learning")
     if (
         config.loop.max_dft_calculations is None
         or config.loop.max_dft_calculations < minimum_candidates * spin_count
@@ -307,6 +372,11 @@ def validate_al_config(path: Path, *, minimum_candidates: int, spin_count: int) 
         strategy.method != "md" for strategy in config.sampling.strategies
     ):
         raise ValueError("cascade discovery cannot replace configured non-MD sampling strategies")
+
+
+def validate_al_config(path: Path, *, minimum_candidates: int, spin_count: int) -> ALConfig:
+    config = ALConfig.from_yaml(path)
+    _validate_al_config(config, minimum_candidates=minimum_candidates, spin_count=spin_count)
     return config
 
 
@@ -327,6 +397,7 @@ def run_discovery(
     magnetic_nn_cutoff_A: float,
     dispatch: bool,
     approved_by: str | None,
+    round_sampler: CascadeRoundSampler | None = None,
 ) -> dict[str, Any]:
     with exclusive_lock(directory / ".discovery.lock", timeout=0):
         return _run_discovery(
@@ -345,6 +416,7 @@ def run_discovery(
             magnetic_nn_cutoff_A=magnetic_nn_cutoff_A,
             dispatch=dispatch,
             approved_by=approved_by,
+            round_sampler=round_sampler,
         )
 
 
@@ -365,8 +437,15 @@ def _run_discovery(
     magnetic_nn_cutoff_A: float,
     dispatch: bool,
     approved_by: str | None,
+    round_sampler: CascadeRoundSampler | None,
 ) -> dict[str, Any]:
     directory.mkdir(parents=True, exist_ok=True)
+    if coverage_quota < 1 or damage_quota < 1 or coverage_quota + damage_quota >= max_candidates:
+        raise ValueError("coverage and damage quotas must leave an uncertainty slot")
+    if neb_budget < 1 or not np.isfinite(magnetic_nn_cutoff_A) or magnetic_nn_cutoff_A <= 0:
+        raise ValueError("NEB budget and magnetic neighbour cutoff must be positive")
+    if al_config.loop.n_iterations > 1 and round_sampler is None:
+        raise ValueError("multiple discovery rounds require a cascade sampler")
     candidates, rejected = build_candidates(
         records, tasks_dir, campaign_id=campaign_id, potential_id=potential_id
     )
@@ -374,15 +453,19 @@ def _run_discovery(
         candidate.provenance["acquisition_model_id"] = al_config.mlip.model_identifier()
     if al_config.loop.max_dft_calculations is None:
         raise ValueError("cascade discovery requires an explicit DFT calculation budget")
+    attempt_limit = al_config.loop.max_dft_calculations
     magnetic = bool(
         candidates
         and set(magnetic_survey.elements) & set(candidates[0].atoms.get_chemical_symbols())
     )
     spin_count = 3 if magnetic else 1
+    _validate_al_config(
+        al_config, minimum_candidates=coverage_quota + damage_quota + 1, spin_count=spin_count
+    )
     budget = min(
         max_candidates,
         al_config.acquisition.n_select,
-        al_config.loop.max_dft_calculations // spin_count,
+        attempt_limit // spin_count,
     )
     unknown_scores = np.full(len(candidates), np.nan)
     preview = select_defects(
@@ -395,7 +478,14 @@ def _run_discovery(
     )
     write_selection(directory / "preview.json", preview, candidates, unknown_scores)
     pathways = prepare_pathways(
-        preview, records, tasks_dir, directory / "neb", neb_config, neb_budget
+        preview,
+        records,
+        tasks_dir,
+        directory / "neb",
+        neb_config,
+        neb_budget,
+        magnetic_survey,
+        magnetic_nn_cutoff_A,
     )
     summary: dict[str, Any] = {
         "state": "awaiting_approval" if candidates else "no_eligible_candidates",
@@ -410,8 +500,8 @@ def _run_discovery(
         ),
     }
 
-    def update_coverage(selected: list[Candidate]) -> None:
-        available = {candidate.provenance["pka_bin"] for candidate in candidates}
+    def update_coverage(selected: list[Candidate], pool: list[Candidate]) -> None:
+        available = {candidate.provenance["pka_bin"] for candidate in pool}
         covered = {candidate.provenance["pka_bin"] for candidate in selected}
         summary["selected_bins"] = [json.loads(value) for value in sorted(covered)]
         summary["unselected_candidate_bins"] = [
@@ -423,43 +513,137 @@ def _run_discovery(
             directory / "discovery.json", json.dumps(summary, indent=2, sort_keys=True) + "\n"
         )
 
-    update_coverage(preview)
+    update_coverage(preview, candidates)
     save()
     if not candidates or not dispatch:
         return summary
     if not approved_by or not approved_by.strip():
         raise PermissionError("cascade DFT dispatch requires an explicit approver")
 
-    def sampler(config: ALConfig, iteration: int, iteration_dir: Path) -> list[Candidate]:
-        return candidates
+    active_records = records
+    active_tasks_dir = tasks_dir
+    active_candidates = candidates
+    active_iteration = 0
+
+    def round_dir(iteration: int) -> Path:
+        return directory if iteration == 0 else directory / "rounds" / f"round-{iteration:04d}"
+
+    def sampler(
+        config: ALConfig, iteration: int, iteration_dir: Path, calculator: Calculator
+    ) -> list[Candidate]:
+        nonlocal active_records, active_tasks_dir, active_candidates, active_iteration
+        active_iteration = iteration
+        if iteration:
+            attempts = read_attempts(Path(config.loop.out_dir), kind="single_point")
+            remaining = attempt_limit - len(attempts)
+            minimum = (coverage_quota + damage_quota + 1) * spin_count
+            if remaining < minimum and not any(
+                attempt["iteration"] == iteration for attempt in attempts
+            ):
+                round_dir(iteration).mkdir(parents=True, exist_ok=True)
+                atomic_write_text(
+                    round_dir(iteration) / "stopping.json",
+                    json.dumps(
+                        {
+                            "reason": "insufficient_dft_attempt_budget",
+                            "remaining_attempts": remaining,
+                            "minimum_attempts": minimum,
+                        },
+                        indent=2,
+                        sort_keys=True,
+                    )
+                    + "\n",
+                )
+                return []
+            assert round_sampler is not None
+            active_records, active_tasks_dir, round_potential = round_sampler(
+                config, iteration, calculator
+            )
+            active_candidates, round_rejected = build_candidates(
+                active_records,
+                active_tasks_dir,
+                campaign_id=campaign_id,
+                potential_id=round_potential,
+            )
+            for candidate in active_candidates:
+                candidate.provenance["acquisition_model_id"] = config.mlip.model_identifier()
+            round_dir(iteration).mkdir(parents=True, exist_ok=True)
+            atomic_write_text(
+                round_dir(iteration) / "candidates.json",
+                json.dumps(
+                    {"n_candidates": len(active_candidates), "rejected": round_rejected},
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+            )
+        return active_candidates
 
     def selector(pool: list[Candidate], scores: np.ndarray, limit: int) -> list[Candidate]:
+        completed = _completed_dft_count(al_config, Path(al_config.loop.out_dir))
+        remaining_geometries = max(0, attempt_limit - completed) // spin_count
         selected = select_defects(
             pool,
             scores,
-            min(limit, budget),
+            min(limit, budget, remaining_geometries),
             max_candidates=max_candidates,
             coverage_quota=coverage_quota,
             damage_quota=damage_quota,
         )
-        write_selection(directory / "selection.json", selected, pool, scores)
+        write_selection(round_dir(active_iteration) / "selection.json", selected, pool, scores)
+        records_by_id = {record["id"]: record for record in active_records}
+        atomic_write_text(
+            round_dir(active_iteration) / "selected-records.json",
+            json.dumps(
+                {
+                    "tasks_dir": str(active_tasks_dir.resolve()),
+                    "potential_id": selected[0].model_id if selected else potential_id,
+                    "records": [
+                        records_by_id[candidate.provenance["cascade_task_id"]]
+                        for candidate in selected
+                    ],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+        )
         summary["neb_pathways"] = prepare_pathways(
-            selected, records, tasks_dir, directory / "neb", neb_config, neb_budget
+            selected,
+            active_records,
+            active_tasks_dir,
+            directory / "neb",
+            neb_config,
+            neb_budget,
+            magnetic_survey,
+            magnetic_nn_cutoff_A,
         )
         summary["selected_candidate_ids"] = [candidate.candidate_id for candidate in selected]
-        update_coverage(selected)
+        update_coverage(selected, pool)
+        atomic_write_text(
+            round_dir(active_iteration) / "selection-report.json",
+            json.dumps(
+                {
+                    "neb_pathways": summary["neb_pathways"],
+                    "selected_bins": summary["selected_bins"],
+                    "unselected_candidate_bins": summary["unselected_candidate_bins"],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+        )
         summary["state"] = "labelling"
         summary["approved_by"] = approved_by
         save()
         return selected
 
-    records_by_id = {record["id"]: record for record in records}
-
     def expand(selected: list[Candidate]) -> list[Candidate]:
+        records_by_id = {record["id"]: record for record in active_records}
         variants = []
         for candidate in selected:
             record = records_by_id[candidate.provenance["cascade_task_id"]]
-            parent = _read_structure(tasks_dir, record["defect_structures"]["reference"])
+            parent = _read_structure(active_tasks_dir, record["defect_structures"]["reference"])
             parent.set_array("atom_id", np.arange(len(parent), dtype=np.int64))
             states = survey_configurations(
                 parent, candidate.parent_id, magnetic_survey, nn_cutoff_A=magnetic_nn_cutoff_A
@@ -532,7 +716,7 @@ def _run_discovery(
             else:
                 winners.append(min(good, key=lambda item: item[1].energy_eV))
         atomic_write_text(
-            directory / "magnetic_states.json",
+            round_dir(active_iteration) / "magnetic_states.json",
             json.dumps(outcomes, indent=2, sort_keys=True) + "\n",
         )
         if incomplete:
@@ -546,36 +730,107 @@ def _run_discovery(
         candidate_selector=selector,
         candidate_expander=expand,
         result_filter=choose_ground_state,
-        attempt_budget=al_config.loop.max_dft_calculations,
+        attempt_budget=attempt_limit,
     )
-    selection = directory / "selection.json"
-    if not selection.is_file():
-        raise ValueError("active learning completed without a saved cascade selection")
-    saved = json.loads(selection.read_text())
-    by_id = {candidate.candidate_id: candidate for candidate in candidates}
-    if any(item["candidate_id"] not in by_id for item in saved):
-        raise ValueError("saved cascade selection does not match the candidate pool")
-    selected = [by_id[item["candidate_id"]] for item in saved]
-    state_path = al_config.loop.out_dir / "iteration_0000" / "state.json"
-    if not state_path.is_file():
+    rounds = []
+    for state_path in sorted(al_config.loop.out_dir.glob("iteration_*/state.json")):
+        iteration_state = json.loads(state_path.read_text())
+        if iteration_state.get("status") != "complete":
+            raise ValueError("cascade active-learning iteration did not complete")
+        iteration = iteration_state["iteration"]
+        selection = round_dir(iteration) / "selection.json"
+        selected_ids = (
+            [item["candidate_id"] for item in json.loads(selection.read_text())]
+            if selection.is_file()
+            else []
+        )
+        if iteration_state["n_selected"] and not selected_ids:
+            raise ValueError("active learning completed without a saved cascade selection")
+        expanded_ids = iteration_state["selected_candidate_ids"]
+        if (
+            len(selected_ids) != len(set(selected_ids))
+            or len(expanded_ids) != iteration_state["n_selected"]
+            or len(expanded_ids) != len(selected_ids) * spin_count
+            or any(
+                sum(variant.startswith(f"{candidate_id}-") for variant in expanded_ids)
+                != spin_count
+                for candidate_id in selected_ids
+            )
+        ):
+            raise ValueError("saved cascade selection does not match the iteration state")
+        if selected_ids:
+            selected_records_file = round_dir(iteration) / "selected-records.json"
+            saved_records = json.loads(selected_records_file.read_text())
+            saved_tasks = Path(saved_records["tasks_dir"])
+            selected, rejected_saved = build_candidates(
+                saved_records["records"],
+                saved_tasks,
+                campaign_id=campaign_id,
+                potential_id=saved_records["potential_id"],
+            )
+            saved_selection = json.loads(selection.read_text())
+            if (
+                rejected_saved
+                or [candidate.candidate_id for candidate in selected] != selected_ids
+                or any(
+                    any(
+                        item["provenance"].get(key) != value
+                        for key, value in candidate.provenance.items()
+                    )
+                    or item["metadata"] != candidate.metadata
+                    for candidate, item in zip(selected, saved_selection, strict=True)
+                )
+            ):
+                raise ValueError("saved cascade selection does not match retained structures")
+            for record in saved_records["records"]:
+                _read_structure(saved_tasks, record["defect_structures"]["reference"])
+            prepare_pathways(
+                selected,
+                saved_records["records"],
+                saved_tasks,
+                directory / "neb",
+                neb_config,
+                neb_budget,
+                magnetic_survey,
+                magnetic_nn_cutoff_A,
+            )
+        rounds.append(
+            {
+                "iteration": iteration,
+                "selected_candidate_ids": selected_ids,
+                "n_dft_converged": iteration_state["n_dft_converged"],
+                "n_dft_failed": iteration_state["n_dft_failed"],
+                "training_status": iteration_state["training_status"],
+                "training_deferred_reasons": iteration_state["training_deferred_reasons"],
+                "model_promoted": iteration_state["model_promoted"],
+                "new_logdir": iteration_state["new_logdir"],
+                "notes": iteration_state["notes"],
+            }
+        )
+    if not rounds:
         raise ValueError("active learning completed without an iteration state")
-    iteration_state = json.loads(state_path.read_text())
-    if iteration_state.get("status") != "complete":
-        raise ValueError("cascade active-learning iteration did not complete")
-    summary["neb_pathways"] = prepare_pathways(
-        selected, records, tasks_dir, directory / "neb", neb_config, neb_budget
-    )
-    summary["selected_candidate_ids"] = [candidate.candidate_id for candidate in selected]
-    update_coverage(selected)
-    summary["n_dft_converged"] = iteration_state["n_dft_converged"]
-    summary["n_dft_failed"] = iteration_state["n_dft_failed"]
-    summary["training_status"] = iteration_state["training_status"]
-    summary["training_deferred_reasons"] = iteration_state["training_deferred_reasons"]
-    summary["model_promoted"] = iteration_state["model_promoted"]
+    selection_report = round_dir(rounds[-1]["iteration"]) / "selection-report.json"
+    if selection_report.is_file():
+        summary.update(json.loads(selection_report.read_text()))
+    stopping = round_dir(rounds[-1]["iteration"]) / "stopping.json"
+    if stopping.is_file():
+        summary["stopping"] = json.loads(stopping.read_text())
+    elif len(rounds) < al_config.loop.n_iterations:
+        summary["stopping"] = {"reason": "dft_calculation_limit_reached"}
+    summary["rounds"] = rounds
+    summary["selected_candidate_ids"] = rounds[-1]["selected_candidate_ids"]
+    summary["n_dft_converged"] = sum(round_["n_dft_converged"] for round_ in rounds)
+    summary["n_dft_failed"] = sum(round_["n_dft_failed"] for round_ in rounds)
+    summary["training_status"] = rounds[-1]["training_status"]
+    summary["training_deferred_reasons"] = rounds[-1]["training_deferred_reasons"]
+    summary["model_promoted"] = any(round_["model_promoted"] for round_ in rounds)
     summary["state"] = (
         "complete"
-        if iteration_state["n_dft_converged"] == len(selected) * spin_count
-        and not iteration_state["n_dft_failed"]
+        if (
+            len(rounds) == al_config.loop.n_iterations
+            and all(round_["selected_candidate_ids"] for round_ in rounds)
+            and not summary["n_dft_failed"]
+        )
         else "partial"
     )
     summary["approved_by"] = approved_by

@@ -11,15 +11,19 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections import Counter
 from pathlib import Path
 from typing import Any, Literal
 
+from ase.calculators.calculator import Calculator
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from matsim_agents.backends.dft.qe_neb import QENebConfig
+from matsim_agents.backends.mlip.config import MLIPConfig
 from matsim_agents.core.contracts import EvidenceLevel
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file, sha256_json
+from matsim_agents.core.seeding import stream_seed
 from matsim_agents.core.yamlio import load_yaml_mapping
 from matsim_agents.execution.ledger import (
     EvidenceLedger,
@@ -43,6 +47,7 @@ from matsim_agents.science.cascade.qualification import (
 from matsim_agents.science.irradiation.contracts import PKASpectrum
 from matsim_agents.science.magnetism.survey import MagneticSurvey
 from matsim_agents.workflows.radiation import cascade_study
+from matsim_agents.workflows.radiation.source_terms import CascadeSourceSpec, build_cascade_sources
 
 Z_95 = 1.959963984540054
 Classification = Literal["production", "exploratory"]
@@ -119,10 +124,13 @@ class EnsembleSpec(BaseModel):
 class PotentialSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    backend: Literal["emt", "eam_fs"] = Field(description="ASE calculator backend.")
+    backend: Literal["emt", "eam_fs", "mlip"] = Field(description="ASE calculator backend.")
     checkpoint: str = Field(min_length=1, description="Identity the qualification record names.")
     potential_file: Path | None = None
+    mlip: MLIPConfig | None = None
     short_range: Literal["none", "zbl"] = "none"
+    native_short_range: bool | None = None
+    short_range_justification: str | None = None
     precision: str = "float64"
     qualification_record: Path | None = None
 
@@ -141,6 +149,21 @@ class PotentialSpec(BaseModel):
                 raise ValueError("eam_fs requires precision float64")
         elif self.potential_file is not None:
             raise ValueError("potential_file is only supported for eam_fs")
+        if self.backend == "mlip":
+            if self.mlip is None:
+                raise ValueError("mlip backend requires an MLIP configuration")
+            if self.checkpoint != self.mlip.model_identifier():
+                raise ValueError("mlip checkpoint must match the configured model identity")
+            if self.native_short_range is None:
+                raise ValueError("MLIP requires an explicit native_short_range declaration")
+            if self.native_short_range and self.short_range == "zbl":
+                raise ValueError("cannot add ZBL to a model with native short-range repulsion")
+            if self.short_range == "zbl" and not (
+                self.short_range_justification and self.short_range_justification.strip()
+            ):
+                raise ValueError("MLIP additive ZBL requires an explicit justification")
+        elif self.mlip is not None or self.native_short_range is not None:
+            raise ValueError("mlip and native_short_range are only supported for the mlip backend")
         return self
 
 
@@ -159,6 +182,26 @@ class SpectrumCoverageSpec(BaseModel):
     coverage_cascades: StrictInt = Field(ge=1)
 
 
+class PromotedCascadeSpec(BaseModel):
+    """Short-range policy for cascades using a promoted MLIP."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    native_short_range: bool
+    short_range: Literal["none", "zbl"]
+    short_range_justification: str | None = None
+
+    @model_validator(mode="after")
+    def _short_range(self) -> PromotedCascadeSpec:
+        if self.native_short_range and self.short_range == "zbl":
+            raise ValueError("cannot add ZBL to a model with native short-range repulsion")
+        if self.short_range == "zbl" and not (
+            self.short_range_justification and self.short_range_justification.strip()
+        ):
+            raise ValueError("MLIP additive ZBL requires an explicit justification")
+        return self
+
+
 class DefectDiscoverySpec(BaseModel):
     """Explicit limits for defect labelling and NEB preparation."""
 
@@ -172,6 +215,7 @@ class DefectDiscoverySpec(BaseModel):
     neb: QENebConfig
     magnetic_survey: MagneticSurvey
     magnetic_nn_cutoff_A: float = Field(gt=0, allow_inf_nan=False)
+    promoted_cascade: PromotedCascadeSpec | None = None
 
     @model_validator(mode="after")
     def _quotas(self) -> DefectDiscoverySpec:
@@ -194,6 +238,7 @@ class IntegratedCascadeConfig(BaseModel):
     hypothesis: HypothesisSpec
     spectrum_coverage: SpectrumCoverageSpec | None = None
     defect_discovery: DefectDiscoverySpec | None = None
+    cascade_sources: CascadeSourceSpec | None = None
 
     @model_validator(mode="after")
     def _coverage_requires_spectrum(self) -> IntegratedCascadeConfig:
@@ -201,6 +246,8 @@ class IntegratedCascadeConfig(BaseModel):
             raise ValueError("spectrum_coverage requires a saved PKA spectrum")
         if self.defect_discovery is not None and self.spectrum_coverage is None:
             raise ValueError("defect_discovery requires spectrum_coverage")
+        if self.cascade_sources is not None and self.pka.spectrum_file is None:
+            raise ValueError("cascade_sources requires a saved PKA spectrum")
         return self
 
     @classmethod
@@ -211,6 +258,10 @@ class IntegratedCascadeConfig(BaseModel):
             value = getattr(cfg.potential, field)
             if value is not None and not value.is_absolute():
                 updates[field] = (Path(path).parent / value).resolve()
+        if cfg.potential.mlip is not None:
+            mlip = cfg.potential.mlip.with_resolved_paths(Path(path).parent)
+            updates["mlip"] = mlip
+            updates["checkpoint"] = mlip.model_identifier()
         if updates:
             cfg = cfg.model_copy(update={"potential": cfg.potential.model_copy(update=updates)})
         spectrum = cfg.pka.spectrum_file
@@ -341,7 +392,7 @@ def required_realizations(values: list[float], relative_half_width: float) -> in
     return max(2, math.ceil((Z_95 * math.sqrt(var) / (relative_half_width * abs(mean))) ** 2))
 
 
-def build_calculator(spec: PotentialSpec):
+def build_calculator(spec: PotentialSpec, *, mlip_calculator: Calculator | None = None):
     if spec.backend == "emt":
         from ase.calculators.emt import EMT
 
@@ -362,6 +413,14 @@ def build_calculator(spec: PotentialSpec):
         base = EAM(potential=str(spec.potential_file), form="fs")
         native = False
         justification = "Original EAM/FS potential, without an added short-range correction."
+    elif spec.backend == "mlip":
+        assert spec.mlip is not None
+        assert spec.native_short_range is not None
+        base = mlip_calculator if mlip_calculator is not None else spec.mlip.build_calculator()
+        native = spec.native_short_range
+        justification = spec.short_range_justification or (
+            "MLIP collision behaviour is not qualified."
+        )
     else:  # pragma: no cover - the Literal forbids it
         raise ValueError(f"unsupported backend {spec.backend!r}")
     from matsim_agents.science.cascade.zbl import build_short_range_calculator
@@ -401,6 +460,24 @@ def _plan(cfg: IntegratedCascadeConfig) -> list[dict]:
     return tasks
 
 
+def read_discovery_approval(out_dir: Path) -> dict[str, Any] | None:
+    path = Path(out_dir) / "defect_discovery" / "approval.json"
+    if not path.is_file():
+        return None
+    approval = json.loads(path.read_text())
+    if (
+        not isinstance(approval, dict)
+        or not isinstance(approval.get("approved_by"), str)
+        or not approval["approved_by"].strip()
+        or not isinstance(approval.get("execution_fingerprint"), str)
+        or not isinstance(approval.get("max_dft_attempts"), int)
+        or isinstance(approval["max_dft_attempts"], bool)
+        or approval["max_dft_attempts"] < 1
+    ):
+        raise ValueError(f"{path}: invalid cascade discovery approval")
+    return approval
+
+
 def run_investigation(
     cfg: IntegratedCascadeConfig,
     out_dir: str | os.PathLike,
@@ -421,6 +498,7 @@ def _run_investigation(
     *,
     dispatch: bool,
     approved_by: str | None,
+    mlip_calculator: Calculator | None = None,
 ) -> dict[str, Any]:
     out = Path(out_dir)
     tasks_dir = out / "tasks"
@@ -440,8 +518,6 @@ def _run_investigation(
     if cfg.defect_discovery is not None:
         from matsim_agents.workflows.radiation.defect_discovery import validate_al_config
 
-        if dispatch and (not approved_by or not approved_by.strip()):
-            raise PermissionError("cascade DFT dispatch requires an explicit approver")
         spec = cfg.defect_discovery
         al_config_sha256 = sha256_file(spec.active_learning_config_file)
         al_config = validate_al_config(
@@ -454,6 +530,8 @@ def _run_investigation(
                 else 1
             ),
         )
+        if al_config.loop.n_iterations > 1 and spec.promoted_cascade is None:
+            raise ValueError("multiple discovery rounds require a promoted_cascade policy")
 
     spectrum = None
     spectrum_sha256 = None
@@ -487,7 +565,13 @@ def _run_investigation(
                     f"spectrum species {entry.species.key} is not a supported lattice recoil"
                 )
 
-    calculator, short_range_model = build_calculator(cfg.potential)
+    if cfg.potential.backend == "mlip":
+        assert cfg.potential.mlip is not None
+        elements = set(cfg.material.counts or {cfg.material.element: 1})
+        missing = cfg.potential.mlip.unsupported_elements(elements)
+        if missing:
+            raise ValueError(f"potential does not cover elements: {', '.join(sorted(missing))}")
+    calculator, short_range_model = build_calculator(cfg.potential, mlip_calculator=mlip_calculator)
     if cfg.potential.backend == "eam_fs":
         elements = set(cfg.material.counts or {cfg.material.element: 1})
         elements.add(cfg.pka.symbol or cfg.material.element)
@@ -499,17 +583,81 @@ def _run_investigation(
     config_identity = cfg.model_dump(
         mode="json", exclude={"pka": {"spectrum_file"}} if spectrum is None else None
     )
+    mlip_file_sha256 = None
+    if cfg.potential.mlip is not None:
+        mlip_file_sha256 = {
+            str(path): sha256_file(path) for path in cfg.potential.mlip.model_files()
+        }
+        config_identity["mlip_file_sha256"] = mlip_file_sha256
     if cfg.spectrum_coverage is None:
         config_identity.pop("spectrum_coverage")
     if cfg.defect_discovery is None:
         config_identity.pop("defect_discovery")
     else:
+        from matsim_agents.workflows.active_learning.dft_protocol import (
+            path_identity,
+            scientific_dft_payload,
+        )
+
+        assert al_config is not None
+        models = [al_config.mlip] + [
+            al_config.mlip.ensemble_member(member) for member in al_config.mlip.ensemble_models
+        ]
         config_identity["active_learning_config_sha256"] = al_config_sha256
+        config_identity["active_learning_model_files"] = {
+            str(path): sha256_file(path) for model in models for path in model.model_files()
+        }
+        config_identity["active_learning_dft"] = scientific_dft_payload(
+            al_config.dft, set(cfg.material.counts or {cfg.material.element: 1})
+        )
+        config_identity["active_learning_reference_files"] = {
+            name: path_identity(getattr(al_config.trainer, name))
+            for name in ("validation_set", "validation_reference_set")
+        }
+        validation_set = al_config.trainer.validation_set
+        if validation_set is not None:
+            config_identity["active_learning_reference_files"]["validation_sidecar"] = (
+                path_identity(validation_set.with_suffix(validation_set.suffix + ".manifest.json"))
+            )
+        references = al_config.trainer.training_references
+        if references is not None:
+            config_identity["active_learning_reference_files"]["training_manifest"] = path_identity(
+                references.manifest
+            )
     fingerprint = sha256_json(
         config_identity
         if spectrum is None
         else {"config": config_identity, "spectrum_sha256": spectrum_sha256}
     )
+    if cfg.defect_discovery is not None and dispatch:
+        assert al_config is not None and al_config.loop.max_dft_calculations is not None
+        prior = read_discovery_approval(out)
+        if prior is not None:
+            if (
+                prior["execution_fingerprint"] != fingerprint
+                or prior["max_dft_attempts"] != al_config.loop.max_dft_calculations
+            ):
+                raise ValueError("cascade discovery approval does not match the campaign inputs")
+            if approved_by and approved_by.strip() != prior["approved_by"]:
+                raise ValueError("cascade discovery was approved by a different approver")
+            approved_by = prior["approved_by"]
+        else:
+            if not approved_by or not approved_by.strip():
+                raise PermissionError("cascade DFT dispatch requires an explicit approver")
+            approved_by = approved_by.strip()
+            atomic_write_text(
+                out / "defect_discovery" / "approval.json",
+                json.dumps(
+                    {
+                        "approved_by": approved_by,
+                        "execution_fingerprint": fingerprint,
+                        "max_dft_attempts": al_config.loop.max_dft_calculations,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+            )
 
     records: list[dict] = []
     stopping = "budget_exhausted"
@@ -542,29 +690,36 @@ def _run_investigation(
             for bi, rate in enumerate(entry.rates)
             if rate > 0
         ]
-        observed = {
+        observed = Counter(
             tuple(record["spectrum_bin"])
             for record in records
             if record["numerically_stable"] and record["boundary_ok"]
-        }
-        uncovered = sorted(
-            (entry for entry in bins if (entry[0], entry[1]) not in observed),
-            key=lambda entry: (entry[2], entry[0], entry[1]),
         )
+        minimum = (
+            cfg.cascade_sources.minimum_bin_realizations if cfg.cascade_sources is not None else 1
+        )
+        ordered_bins = sorted(bins, key=lambda item: (item[2], item[0], item[1]))
         coverage_tasks = cascade_study.plan_cascades(
             "integrated-coverage",
             cfg.material.element,
             cfg.material.lattice_parameter_A,
             [cfg.material.n_cells],
             None,
-            min(len(uncovered), cfg.spectrum_coverage.coverage_cascades),
+            cfg.spectrum_coverage.coverage_cascades,
             cfg.potential.short_range,
             counts_for=(lambda n, c=dict(cfg.material.counts): c) if cfg.material.counts else None,
             temperature_K=cfg.pka.temperature_K,
             base_seed=cfg.seed,
             first_id=cfg.ensemble.max_realizations,
         )
-        for task, (si, bi, _) in zip(coverage_tasks, uncovered, strict=True):
+        for task in coverage_tasks:
+            target = next(
+                (entry for entry in ordered_bins if observed[(entry[0], entry[1])] < minimum),
+                None,
+            )
+            if target is None:
+                break
+            si, bi, _ = target
             task.update(
                 direction=cfg.pka.direction,
                 phase_durations_fs=[
@@ -579,9 +734,10 @@ def _run_investigation(
                 spectrum_channel=spectrum_channel,
                 target_spectrum_bin=[si, bi],
             )
-            coverage_records.append(
-                cascade_study.run_task(task, calculators, tasks_dir, spectrum=spectrum)
-            )
+            record = cascade_study.run_task(task, calculators, tasks_dir, spectrum=spectrum)
+            coverage_records.append(record)
+            if record["numerically_stable"] and record["boundary_ok"]:
+                observed[(si, bi)] += 1
 
     usable = [r for r in records if r["numerically_stable"] and r["boundary_ok"]]
     excluded = [
@@ -638,6 +794,7 @@ def _run_investigation(
             "qualification": label,
             "spectrum_sha256": spectrum_sha256,
             "spectrum_channel": spectrum_channel,
+            **({"mlip_file_sha256": mlip_file_sha256} if mlip_file_sha256 is not None else {}),
         },
     )
     ledger = EvidenceLedger(out / "ledger.jsonl")
@@ -669,7 +826,11 @@ def _run_investigation(
             subject=subject,
             campaign_id=cfg.campaign_id,
             method=method,
-            evidence_level=EvidenceLevel.EMPIRICAL_POTENTIAL_PREDICTION,
+            evidence_level=(
+                EvidenceLevel.MLIP_PREDICTION
+                if cfg.potential.backend == "mlip"
+                else EvidenceLevel.EMPIRICAL_POTENTIAL_PREDICTION
+            ),
             input_sha256=input_hashes,
             outcome=EvidenceOutcome.MEASURED,
             values=[
@@ -690,7 +851,11 @@ def _run_investigation(
             subject=subject,
             campaign_id=cfg.campaign_id,
             method=method,
-            evidence_level=EvidenceLevel.EMPIRICAL_POTENTIAL_PREDICTION,
+            evidence_level=(
+                EvidenceLevel.MLIP_PREDICTION
+                if cfg.potential.backend == "mlip"
+                else EvidenceLevel.EMPIRICAL_POTENTIAL_PREDICTION
+            ),
             input_sha256=input_hashes,
             outcome=EvidenceOutcome.FAILED_TO_COMPUTE,
             failure_reason="no numerically stable, boundary-clean realization",
@@ -735,6 +900,7 @@ def _run_investigation(
                 str(cfg.potential.potential_file) if cfg.potential.potential_file else None
             ),
             "short_range": short_range_model.policy,
+            **({"mlip_file_sha256": mlip_file_sha256} if mlip_file_sha256 is not None else {}),
         },
         "pka_source": (
             {"type": "imposed", "energy_eV": cfg.pka.energy_eV}
@@ -772,6 +938,15 @@ def _run_investigation(
                 "Retained geometries are exploratory and are not qualified defect structures."
             ),
         }
+    if cfg.cascade_sources is not None:
+        assert spectrum is not None
+        report["cascade_sources"] = build_cascade_sources(
+            spectrum,
+            [*records, *coverage_records],
+            cfg.cascade_sources,
+            temperature_K=cfg.pka.temperature_K,
+            cascade_provenance=f"cascade execution fingerprint {fingerprint}",
+        )
     if cfg.defect_discovery is not None:
         from matsim_agents.workflows.radiation.defect_discovery import run_discovery
 
@@ -779,6 +954,57 @@ def _run_investigation(
         if sha256_file(spec.active_learning_config_file) != al_config_sha256:
             raise ValueError("active-learning configuration changed during the cascade run")
         assert al_config is not None
+
+        def sample_round(current, iteration, incumbent):
+            root = Path(current.loop.out_dir)
+            promoted = any(
+                json.loads(path.read_text()).get("model_promoted")
+                for path in sorted(root.glob("iteration_*/state.json"))
+                if int(path.parent.name.removeprefix("iteration_")) < iteration
+            )
+            potential = cfg.potential
+            if promoted:
+                policy = spec.promoted_cascade
+                assert policy is not None
+                potential = PotentialSpec(
+                    backend="mlip",
+                    checkpoint=current.mlip.model_identifier(),
+                    mlip=current.mlip.model_copy(deep=True),
+                    precision=current.mlip.precision or cfg.potential.precision,
+                    native_short_range=policy.native_short_range,
+                    short_range=policy.short_range,
+                    short_range_justification=policy.short_range_justification,
+                )
+            round_cfg = cfg.model_copy(
+                update={
+                    "seed": stream_seed(cfg.seed, "cascade-discovery", iteration),
+                    "potential": potential,
+                    "defect_discovery": None,
+                }
+            )
+            round_path = out / "defect_discovery" / "cascades" / f"round-{iteration:04d}"
+            round_report = _run_investigation(
+                round_cfg,
+                round_path,
+                dispatch=False,
+                approved_by=None,
+                mlip_calculator=(
+                    incumbent
+                    if potential.mlip is not None and potential.mlip == current.mlip
+                    else None
+                ),
+            )
+            round_tasks = round_path / "tasks"
+            task_ids = [
+                *range(round_report["statistics"]["n_run"]),
+                *round_report["spectrum_coverage"]["supplementary_tasks"],
+            ]
+            round_records = [
+                json.loads((round_tasks / f"task-{task_id:05d}.json").read_text())
+                for task_id in task_ids
+            ]
+            return round_records, round_tasks, potential.checkpoint
+
         report["defect_discovery"] = run_discovery(
             [*records, *coverage_records],
             tasks_dir,
@@ -795,6 +1021,7 @@ def _run_investigation(
             magnetic_nn_cutoff_A=spec.magnetic_nn_cutoff_A,
             dispatch=dispatch,
             approved_by=approved_by,
+            round_sampler=sample_round,
         )
     atomic_write_text(out / "report.json", json.dumps(report, indent=2, sort_keys=True))
     return report

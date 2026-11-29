@@ -43,6 +43,13 @@ potential, boundary condition, ensemble or cascade prediction. A passing heurist
 not independent scientific qualification. A fusion-spectrum source and production readiness
 remain unestablished.
 
+The exploratory cascade runner also accepts `potential.backend: mlip` with an `mlip` block.
+Its `checkpoint` must equal the configured MLIP's model identifier. Declare whether the model
+has native short-range repulsion using `native_short_range`; additive `zbl` additionally needs
+`short_range_justification` and is refused for a model declaring native repulsion. Local model
+files are hashed for restart and provenance. This is not a cascade qualification, and does not
+by itself enable active learning.
+
 The integrated runner can alternatively read a saved JSON `DisplacementSpectrum` through
 `pka.spectrum_file` instead of `pka.energy_eV`. The JSON has a `channel` (`elastic` or
 `inelastic`) and a `spectrum` containing the structured `PKASpectrum` contract. The channel
@@ -59,22 +66,52 @@ For optional supplementary rare-bin coverage, set
 `spectrum_coverage.coverage_cascades` to a positive maximum number of extra cascades.
 After the rate-sampled ensemble, the runner targets positive-rate bins not represented by
 a stable, boundary-clean trajectory, rarest first. A failed or boundary-contaminated
-targeted run does not cover its bin; the report lists bins still uncovered. These targeted
+targeted run does not cover its bin and may be retried within the budget; the report lists
+bins still uncovered. When `cascade_sources` is configured, coverage instead targets the
+requested minimum number of usable realizations per bin. These targeted
 runs are excluded from the ensemble statistics. Both sets of runs retain reference and
 final geometries and Wigner-Seitz assignments, with checksums verified on restart. The
 geometries are unqualified and may contain thermal or ambiguous assignments.
 
-Optional `defect_discovery` connects these structures to one resumable active-learning
-iteration. It requires `spectrum_coverage` and an `active_learning_config_file` (relative
+Optional `cascade_sources` derives per-energy-bin yields from all stable, boundary-clean
+cascades, including zero-defect and supplementary targeted runs—not just selected DFT
+candidates. Configure `observables` (`vacancies`, `interstitials`, or `frenkel_pairs`),
+`minimum_bin_realizations` (at least two), `on_uncovered` (`error` or `exclude`), and
+`spectrum_relative_sigma`. The spectrum must provide a per-target-atom-per-second rate basis.
+The report includes bin estimates, source uncertainty and the excluded rate fraction. It
+currently refuses multiple isotope spectra for the same element. Excluding bad cascades and
+adaptive stopping can bias yields or intervals; no model error is propagated.
+
+An optional `cluster_sources` mapping can turn a reported observable into the existing
+cluster-dynamics source contract. Each mapping supplies a matching unit-defect `state`,
+`n_target_atoms`, and `reservoir`. Frenkel-pair counts cannot be mapped to a paired cluster
+state because the count does not establish a bound pair. This prepares a source; it does not
+run cluster dynamics, and the cluster-source contract does not carry the yield uncertainty.
+Unit-defect mappings are refused if a contributing cascade contains a cluster of that defect
+type; the underlying cluster assignment uses the cascade-analysis cutoff.
+
+Optional `defect_discovery` connects these structures to resumable active-learning
+iterations. It requires `spectrum_coverage` and an `active_learning_config_file` (relative
 paths are resolved against the cascade config). Set `max_dft_candidates`, `rare_bin_quota`,
 `high_damage_quota`, `max_neb_preparations`, `magnetic_survey`, `magnetic_nn_cutoff_A`, and
 `neb` (QE NEB settings, illustrated by the `qe` block in [the NEB example](../examples/radiation_damage/neb_vacancy_hop.example.yaml)). The
 rare-bin and high-damage quotas must each be positive and together leave at least one
-uncertainty slot. The AL config must use QE, one resumable iteration, a non-random
+uncertainty slot. The AL config must use QE, resumable iterations, a non-random
 uncertainty strategy and `min_uncertainty_eV_per_A: 0`. Its `n_select` is a geometry
 budget and must cover those slots. Its `max_dft_calculations` is a hard attempt budget,
 including failed and interrupted attempts, and must cover all magnetic states for every
-reserved geometry. Increase it in advance if retries are needed.
+reserved geometry. Increase it in advance if retries are needed. Training references must
+be supplied as a precomputed manifest: automatic elemental-reference DFT is refused here
+because it is not counted by this campaign's attempt budget.
+
+For multiple iterations, `promoted_cascade` must explicitly declare `native_short_range`
+and `short_range` (`none` or `zbl`); additive ZBL also requires
+`short_range_justification`. Later rounds use the promoted AL model for cascades; if no model
+has been promoted they retain the initial cascade potential. If a later promotion is refused,
+the last promoted model remains in use. Each round has separate cascade files and seed streams,
+while DFT attempts and the hard budget are shared across the campaign. A round stops before
+running cascades when the remaining attempt budget cannot cover the required selection quotas
+and their magnetic states. Promotion retains the existing training and comparison gates.
 
 The pipeline excludes unstable or boundary-contaminated cascades, ambiguous Wigner-Seitz
 assignments and structures without observed defects. It first reserves the rarest represented
@@ -98,12 +135,19 @@ still apply; enabling this handoff does not itself enable training.
 
 The initial `matsim-agents run` prepares a preview and does not dispatch DFT. After review,
 use `matsim-agents resume RUN_ID --dispatch --approved-by NAME` to run the approved
-active-learning iteration. A dispatched run can also be started directly with both options.
+campaign. The approval is recorded against the campaign inputs and attempt budget and applies
+to all its rounds; an interrupted run can be continued with `resume RUN_ID --dispatch`.
+A dispatched run can also be started directly with both options.
 Only unambiguous single Frenkel pairs whose interstitial and vacancy atom identities match
 are proposed for direct recombination; other mechanisms are explicitly reported unsupported.
-NEB preparation is bounded and does not dispatch NEB. Generated endpoints are not relaxed,
-so any later NEB dispatch still requires endpoint qualification and its own explicit
-approval. No barrier or physical defect yield is established by this workflow.
+The NEB base config must be nonmagnetic (`nspin: 1` without starting magnetizations); the
+survey supplies separate NM, FM and AFM paths with matching atom-ID-keyed starting
+polarizations at both endpoints. These are initializations, not constraints on the converged
+magnetic state. `max_neb_preparations` counts individual state paths; a geometry is skipped
+unless its entire survey fits in the remaining budget. Preparation does not dispatch NEB.
+Generated endpoints are not relaxed, so endpoint relaxation, QE checks, separately approved
+and budgeted dispatch, and subsequent qualification are not yet integrated. No barrier or
+physical defect yield is established by this workflow.
 
 ## Qualification levels
 
