@@ -25,8 +25,14 @@ from matsim_agents.science.kinetics.transitions import add_candidate_transition,
 from matsim_agents.science.neb.contracts import NebResult
 from matsim_agents.science.neb.serialization import read_pathway
 from matsim_agents.workflows.active_learning.dft_attempts import read_attempts
-from matsim_agents.workflows.radiation.neb_execution import _verified_files
-from matsim_agents.workflows.radiation.source_terms import CascadeSourceSpec, Observable
+from matsim_agents.workflows.radiation.neb_execution import _selected_paths, _verified_files
+from matsim_agents.workflows.radiation.source_terms import (
+    CascadeSourceSpec,
+    Observable,
+    classify_pair_record,
+)
+
+MAGNETIC_SCENARIOS = ("nonmagnetic", "ferromagnetic", "antiferromagnetic")
 
 
 class NebClusterMapping(BaseModel):
@@ -41,11 +47,21 @@ class NebClusterMapping(BaseModel):
     final_state_key: str = Field(min_length=1)
     attempt_frequency_hz: float = Field(gt=0, allow_inf_nan=False)
     prefactor_note: str = Field(min_length=1)
+    pair_class: str | None = Field(default=None, min_length=1)
+    representative_justification: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _selection(self) -> NebClusterMapping:
         if (self.candidate_id is None) == (self.selection_index is None):
             raise ValueError("specify exactly one of candidate_id or selection_index")
+        if (self.pair_class is None) != (self.representative_justification is None):
+            raise ValueError(
+                "pair class and representative justification must be supplied together"
+            )
+        if self.representative_justification is not None and not (
+            self.representative_justification.strip()
+        ):
+            raise ValueError("NEB representative justification must not be blank")
         return self
 
 
@@ -55,7 +71,8 @@ class ClusterKineticsSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     states: tuple[ClusterState, ...] = Field(min_length=1)
-    source_observables: tuple[Observable, ...] = Field(min_length=1)
+    source_observables: tuple[Observable, ...]
+    pair_source_classes: tuple[str, ...] = ()
     initial_populations: dict[str, float]
     duration_s: float = Field(gt=0, allow_inf_nan=False)
     reactions: tuple[ClusterReaction, ...] = ()
@@ -69,6 +86,10 @@ class ClusterKineticsSpec(BaseModel):
             raise ValueError("cluster kinetics states must be unique")
         if len(set(self.source_observables)) != len(self.source_observables):
             raise ValueError("cluster kinetics source observables must be unique")
+        if len(set(self.pair_source_classes)) != len(self.pair_source_classes):
+            raise ValueError("cluster kinetics pair source classes must be unique")
+        if not self.source_observables and not self.pair_source_classes:
+            raise ValueError("cluster kinetics requires at least one source")
         if any(
             value < 0 or not math.isfinite(value) for value in self.initial_populations.values()
         ):
@@ -101,6 +122,29 @@ def validate_source_mappings(spec: ClusterKineticsSpec, sources: CascadeSourceSp
         if mapping.state.key not in known:
             raise ValueError(f"cluster source {observable} references an unknown state")
         sizes.add(mapping.n_target_atoms)
+    if sources.pair_source is not None:
+        classes = {item.name for item in sources.pair_source.classes}
+        if set(spec.pair_source_classes) != classes:
+            raise ValueError("cluster kinetics must include every configured pair source class")
+        sizes.add(sources.pair_source.n_target_atoms)
+        expected = {(name, mode) for name in classes for mode in MAGNETIC_SCENARIOS}
+        actual = [
+            (mapping.pair_class, mapping.magnetic_state)
+            for mapping in spec.neb_mappings
+            if mapping.pair_class is not None
+        ]
+        if set(actual) != expected or len(actual) != len(expected):
+            raise ValueError("each pair class requires one NEB mapping per magnetic scenario")
+        state_modes = {
+            mapping.initial_state_key: mapping.magnetic_state for mapping in spec.neb_mappings
+        }
+        for reaction in spec.reactions:
+            origin = state_modes.get(reaction.source_key)
+            target = state_modes.get(reaction.target_key)
+            if origin is not None and target is not None and origin != target:
+                raise ValueError("cluster reactions cannot connect different magnetic scenarios")
+    elif spec.pair_source_classes or any(mapping.pair_class for mapping in spec.neb_mappings):
+        raise ValueError("pair kinetics requires configured pair source classes")
     if len(sizes) != 1:
         raise ValueError("cluster kinetics sources must use the same number of target atoms")
     states = {state.key: state for state in spec.states}
@@ -113,6 +157,10 @@ def validate_source_mappings(spec: ClusterKineticsSpec, sources: CascadeSourceSp
             raise ValueError(
                 "NEB recombination must map a single Frenkel pair to a defect-free state"
             )
+        if mapping.pair_class is not None and (
+            source.inventory != {"V": 1, "I": 1} or target.inventory
+        ):
+            raise ValueError("pair-source NEB states must not contain additional species")
 
 
 def _import_neb(
@@ -139,6 +187,8 @@ def _import_neb(
     pathway = read_pathway(directory / "pathway")
     payload = json.loads((directory / "neb-result.json").read_text())
     result = NebResult.model_validate(payload["result"])
+    result_sha256 = sha256_file(directory / "neb-result.json")
+    blockers = payload["qualification_blockers"]
     transition = pathway.transition
     if (
         result.state != "converged_unqualified"
@@ -179,12 +229,14 @@ def _import_neb(
         "magnetic_state": mapping.magnetic_state,
         "attempt_id": attempt["attempt_id"],
         "pathway_id": pathway.pathway_id,
-        "result_sha256": sha256_file(directory / "neb-result.json"),
+        "result_sha256": result_sha256,
         "forward_barrier_eV": result.forward_barrier_eV,
         "attempt_frequency_hz": mapping.attempt_frequency_hz,
         "prefactor_note": mapping.prefactor_note,
+        "pair_class": mapping.pair_class,
+        "representative_justification": mapping.representative_justification,
         "reactions_added": list(bridge.reactions_added),
-        "qualification_blockers": payload["qualification_blockers"],
+        "qualification_blockers": blockers,
     }
 
 
@@ -196,23 +248,29 @@ def run_cluster_kinetics(
     temperature_K: float,
     neb_root: Path | None,
     neb_report: dict[str, Any] | None,
+    discovery_rounds: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Solve explicitly mapped sources and available NEB paths without inventing populations."""
     validate_source_mappings(spec, source_spec)
-    network = ClusterNetwork(temperature_K)
-    for state in spec.states:
-        network.add_state(state)
-    for reaction in spec.reactions:
-        network.add_reaction(reaction)
-    for sink in spec.sinks:
-        network.add_sink(sink)
-    sources = []
-    for observable in spec.source_observables:
-        term = SourceTerm.model_validate(source_report["observables"][observable]["cluster_source"])
-        if term.state_key != source_spec.cluster_sources[observable].state.key:
-            raise ValueError(f"cluster source {observable} does not match its configured state")
-        network.add_source(term)
-        sources.append({"observable": observable, **term.model_dump(mode="json")})
+    if source_spec.pair_source is not None:
+        for pair_class in source_spec.pair_source.classes:
+            entry = source_report["pair_sources"][pair_class.name]
+            template = SourceTerm.model_validate(entry["cluster_source_template"])
+            if (
+                entry["definition"] != pair_class.model_dump(mode="json")
+                or entry["n_target_atoms"] != source_spec.pair_source.n_target_atoms
+                or entry["reservoir"] != source_spec.pair_source.reservoir
+                or template.state_key != pair_class.name
+                or template.reservoir != source_spec.pair_source.reservoir
+                or not math.isclose(
+                    template.rate_per_s,
+                    entry["source"]["rate_per_target_atom_per_s"]
+                    * source_spec.pair_source.n_target_atoms,
+                    rel_tol=1e-12,
+                    abs_tol=0,
+                )
+            ):
+                raise ValueError(f"pair source {pair_class.name} does not match its configuration")
     outcomes = {
         (item["candidate_id"], item["magnetic_state"]): item
         for item in (neb_report or {}).get("paths", [])
@@ -221,58 +279,146 @@ def run_cluster_kinetics(
     candidates = list(
         dict.fromkeys(item["candidate_id"] for item in (neb_report or {}).get("paths", []))
     )
-    resolved: set[tuple[str, str]] = set()
-    imported, missing = [], []
-    for mapping in spec.neb_mappings:
-        candidate_id = mapping.candidate_id
-        if mapping.selection_index is not None and mapping.selection_index < len(candidates):
-            candidate_id = candidates[mapping.selection_index]
-        if candidate_id is not None:
-            key = (candidate_id, mapping.magnetic_state)
-            if key in resolved:
-                raise ValueError("multiple NEB mappings resolve to the same magnetic path")
-            resolved.add(key)
-            outcome = outcomes.get(key)
-        else:
-            outcome = None
-        if neb_root is None or outcome is None or outcome.get("status") != "converged_unqualified":
-            missing.append(
-                {
-                    "candidate_id": candidate_id,
-                    "selection_index": mapping.selection_index,
-                    "magnetic_state": mapping.magnetic_state,
-                    "reason": (
-                        "checked NEB path unavailable"
-                        if neb_root is None or outcome is None
-                        else outcome["status"]
-                    ),
-                }
+    selections = {}
+    if source_spec.pair_source is not None and neb_root is not None and discovery_rounds:
+        selections = {
+            (item["candidate_id"], item["mode"]): item
+            for item in _selected_paths(neb_root.parent, discovery_rounds)
+            if item.get("plan") is not None
+        }
+
+    def run_scenario(mode: str | None) -> dict[str, Any]:
+        network = ClusterNetwork(temperature_K)
+        inactive = {
+            mapping.initial_state_key
+            for mapping in spec.neb_mappings
+            if mode is not None and mapping.magnetic_state != mode
+        }
+        for state in spec.states:
+            if state.key not in inactive:
+                network.add_state(state)
+        for reaction in spec.reactions:
+            if reaction.source_key not in inactive and reaction.target_key not in inactive:
+                network.add_reaction(reaction)
+        for sink in spec.sinks:
+            if sink.state_key not in inactive:
+                network.add_sink(sink)
+        sources = []
+        for observable in spec.source_observables:
+            term = SourceTerm.model_validate(
+                source_report["observables"][observable]["cluster_source"]
             )
-            continue
-        imported.append(_import_neb(network, neb_root, mapping, outcome))
-    populations = network.evolve(spec.initial_populations, spec.duration_s)
-    if any(not math.isfinite(value) or value < 0 for value in populations.values()):
-        raise ValueError("cluster kinetics produced non-finite or negative populations")
-    return {
-        "state": "partial" if missing else "complete",
+            if term.state_key != source_spec.cluster_sources[observable].state.key:
+                raise ValueError(f"cluster source {observable} does not match its configured state")
+            network.add_source(term)
+            sources.append({"observable": observable, **term.model_dump(mode="json")})
+        mappings = [
+            mapping
+            for mapping in spec.neb_mappings
+            if mode is None or mapping.magnetic_state == mode
+        ]
+        for mapping in mappings:
+            if mapping.pair_class is None:
+                continue
+            template = SourceTerm.model_validate(
+                source_report["pair_sources"][mapping.pair_class]["cluster_source_template"]
+            )
+            term = template.model_copy(update={"state_key": mapping.initial_state_key})
+            network.add_source(term)
+            sources.append({"pair_class": mapping.pair_class, **term.model_dump(mode="json")})
+        resolved: set[tuple[str, str]] = set()
+        imported, missing = [], []
+        for mapping in mappings:
+            candidate_id = mapping.candidate_id
+            if mapping.selection_index is not None and mapping.selection_index < len(candidates):
+                candidate_id = candidates[mapping.selection_index]
+            if candidate_id is not None:
+                key = (candidate_id, mapping.magnetic_state)
+                if key in resolved:
+                    raise ValueError("multiple NEB mappings resolve to the same magnetic path")
+                resolved.add(key)
+                outcome = outcomes.get(key)
+            else:
+                key = None
+                outcome = None
+            if (
+                neb_root is None
+                or outcome is None
+                or outcome.get("status") != "converged_unqualified"
+            ):
+                missing.append(
+                    {
+                        "candidate_id": candidate_id,
+                        "selection_index": mapping.selection_index,
+                        "magnetic_state": mapping.magnetic_state,
+                        "pair_class": mapping.pair_class,
+                        "reason": (
+                            "checked NEB path unavailable"
+                            if neb_root is None or outcome is None
+                            else outcome["status"]
+                        ),
+                    }
+                )
+                continue
+            if mapping.pair_class is None:
+                imported.append(_import_neb(network, neb_root, mapping, outcome))
+                continue
+            try:
+                representative = selections.get(key)
+                if representative is None or source_spec.pair_source is None:
+                    raise ValueError("mapped NEB path has no verifiable original cascade")
+                original = read_pathway(representative["directory"] / "pathway")
+                classified = classify_pair_record(
+                    representative["parent"],
+                    original.initial,
+                    representative["record"],
+                    source_spec.pair_source,
+                )
+                if (
+                    len(classified["assignments"]) != 1
+                    or classified["assignments"][0]["class"] != mapping.pair_class
+                ):
+                    raise ValueError("NEB representative does not match the requested pair class")
+                imported.append(_import_neb(network, neb_root, mapping, outcome))
+            except (ValueError, OSError) as error:
+                missing.append(
+                    {
+                        "candidate_id": candidate_id,
+                        "selection_index": mapping.selection_index,
+                        "magnetic_state": mapping.magnetic_state,
+                        "pair_class": mapping.pair_class,
+                        "reason": str(error),
+                    }
+                )
+        initial = {
+            key: value for key, value in spec.initial_populations.items() if key not in inactive
+        }
+        populations = network.evolve(initial, spec.duration_s)
+        if any(not math.isfinite(value) or value < 0 for value in populations.values()):
+            raise ValueError("cluster kinetics produced non-finite or negative populations")
+        return {
+            "state": "partial" if missing else "complete",
+            "initial_populations": initial,
+            "final_populations": populations,
+            "sources": sources,
+            "reactions": [
+                {
+                    **reaction.model_dump(mode="json"),
+                    "evaluated_rate_per_s": network.reaction_rate(reaction),
+                }
+                for reaction in network.reactions
+            ],
+            "sinks": [sink.model_dump(mode="json") for sink in network.sinks],
+            "neb_evidence": imported,
+            "unavailable_neb_paths": missing,
+        }
+
+    result = {
         "qualification": "exploratory_unqualified",
         "temperature_K": temperature_K,
         "duration_s": spec.duration_s,
         "population_unit": "clusters",
         "states": [state.model_dump(mode="json") for state in spec.states],
-        "initial_populations": spec.initial_populations,
-        "final_populations": populations,
-        "sources": sources,
-        "reactions": [
-            {
-                **reaction.model_dump(mode="json"),
-                "evaluated_rate_per_s": network.reaction_rate(reaction),
-            }
-            for reaction in network.reactions
-        ],
-        "sinks": [sink.model_dump(mode="json") for sink in network.sinks],
-        "neb_evidence": imported,
-        "unavailable_neb_paths": missing,
         "caveats": [
             "linear first-order cluster dynamics does not model bimolecular recombination",
             "separate vacancy and interstitial sources do not populate Frenkel-pair states",
@@ -282,3 +428,20 @@ def run_cluster_kinetics(
             "cascade sources do not aggregate later active-learning feedback rounds",
         ],
     }
+    if spec.pair_source_classes:
+        scenarios = {mode: run_scenario(mode) for mode in MAGNETIC_SCENARIOS}
+        result["scenarios"] = scenarios
+        result["state"] = (
+            "complete"
+            if all(item["state"] == "complete" for item in scenarios.values())
+            else "partial"
+        )
+        result["caveats"].extend(
+            [
+                "magnetic scenarios are alternatives and their populations must not be summed",
+                "geometric pair classes do not prove binding or NEB representativeness",
+            ]
+        )
+    else:
+        result.update(run_scenario(None))
+    return result

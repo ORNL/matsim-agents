@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import math
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any, Literal
 
+from ase import Atoms
+from ase.data import chemical_symbols
+from ase.io.jsonio import decode
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from matsim_agents.core.hashing import sha256_file
 from matsim_agents.science.defects.ensemble import weighted_estimate
 from matsim_agents.science.defects.source_terms import (
     YieldBin,
@@ -14,6 +21,8 @@ from matsim_agents.science.defects.source_terms import (
     cluster_source_term,
     pka_weighted_source,
 )
+from matsim_agents.science.defects.survival import summarize_surviving_defects
+from matsim_agents.science.defects.wigner_seitz import wigner_seitz_analysis
 from matsim_agents.science.irradiation.contracts import PKASpectrum
 from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
 
@@ -39,6 +48,56 @@ class ClusterSourceSpec(BaseModel):
     reservoir: str = Field(min_length=1)
 
 
+class PairClass(BaseModel):
+    """A user-defined geometric class, not evidence that a pair is bound."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1)
+    vacancy_element: str
+    interstitial_element: str
+    min_separation_A: float = Field(ge=0, allow_inf_nan=False)
+    max_separation_A: float = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _valid(self) -> PairClass:
+        if self.vacancy_element not in chemical_symbols[1:]:
+            raise ValueError("pair class vacancy_element must be a chemical element")
+        if self.interstitial_element not in chemical_symbols[1:]:
+            raise ValueError("pair class interstitial_element must be a chemical element")
+        if self.max_separation_A <= self.min_separation_A:
+            raise ValueError("pair class maximum separation must exceed its minimum")
+        return self
+
+
+class PairSourceSpec(BaseModel):
+    """Disjoint geometric pair classes and the shared source normalization."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    classes: tuple[PairClass, ...] = Field(min_length=1)
+    n_target_atoms: float = Field(gt=0, allow_inf_nan=False)
+    reservoir: str = Field(min_length=1)
+    justification: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _disjoint(self) -> PairSourceSpec:
+        if not self.justification.strip():
+            raise ValueError("pair class justification is required")
+        if len({item.name for item in self.classes}) != len(self.classes):
+            raise ValueError("pair class names must be unique")
+        for i, first in enumerate(self.classes):
+            for second in self.classes[i + 1 :]:
+                if (
+                    first.vacancy_element == second.vacancy_element
+                    and first.interstitial_element == second.interstitial_element
+                    and max(first.min_separation_A, second.min_separation_A)
+                    < min(first.max_separation_A, second.max_separation_A)
+                ):
+                    raise ValueError("pair classes with the same elements must not overlap")
+        return self
+
+
 class CascadeSourceSpec(BaseModel):
     """Explicit statistics and missing-bin policy for exploratory source estimates."""
 
@@ -49,6 +108,7 @@ class CascadeSourceSpec(BaseModel):
     on_uncovered: Literal["error", "exclude"]
     spectrum_relative_sigma: float = Field(ge=0, allow_inf_nan=False)
     cluster_sources: dict[Observable, ClusterSourceSpec] = Field(default_factory=dict)
+    pair_source: PairSourceSpec | None = None
 
     @model_validator(mode="after")
     def _unique_observables(self) -> CascadeSourceSpec:
@@ -74,6 +134,122 @@ class CascadeSourceSpec(BaseModel):
         return self
 
 
+def classify_pair_record(
+    reference: Atoms, current: Atoms, record: dict, spec: PairSourceSpec
+) -> dict[str, Any]:
+    """Classify the existing minimum-total-distance matching against explicit pair classes."""
+    ws = wigner_seitz_analysis(reference, current)
+    if ws.n_ambiguous:
+        raise ValueError(f"cascade {record['id']} has ambiguous Wigner-Seitz assignments")
+    saved = json.loads(json.dumps(asdict(ws)))
+    if not _same_evidence(saved, record["wigner_seitz"]) or (
+        ws.n_vacancies != record["n_vacancies"]
+        or ws.n_interstitials != record["n_interstitials"]
+        or ws.n_frenkel_pairs != record["n_frenkel_pairs"]
+    ):
+        raise ValueError(f"cascade {record['id']} Wigner-Seitz evidence does not match structures")
+    summary = summarize_surviving_defects(
+        reference,
+        current,
+        ws,
+        cluster_cutoff=1.05 * float(record["a"]),
+        cluster_justification="cascade analysis cutoff",
+    )
+    clustered_vacancies = {
+        ws.vacant_sites[index]
+        for cluster in summary.vacancy_clusters
+        if len(cluster) > 1
+        for index in cluster
+    }
+    clustered_interstitials = {
+        ws.interstitial_atoms[index]
+        for cluster in summary.interstitial_clusters
+        if len(cluster) > 1
+        for index in cluster
+    }
+    if (
+        max((len(cluster) for cluster in summary.vacancy_clusters), default=0)
+        != record["largest_vacancy_cluster"]
+        or max((len(cluster) for cluster in summary.interstitial_clusters), default=0)
+        != record["largest_interstitial_cluster"]
+    ):
+        raise ValueError(f"cascade {record['id']} cluster evidence does not match structures")
+    counts = dict.fromkeys((item.name for item in spec.classes), 0)
+    assignments = []
+    for pair, recorded in zip(
+        ws.frenkel_pairs, record["wigner_seitz"]["frenkel_pairs"], strict=True
+    ):
+        separation = float(recorded["separation"])
+        vacancy_element = reference[pair.vacancy_site].symbol
+        interstitial_element = current[pair.interstitial_atom].symbol
+        matched = next(
+            (
+                item
+                for item in spec.classes
+                if item.vacancy_element == vacancy_element
+                and item.interstitial_element == interstitial_element
+                and item.min_separation_A <= separation < item.max_separation_A
+            ),
+            None,
+        )
+        if matched is None:
+            continue
+        if (
+            pair.vacancy_site in clustered_vacancies
+            or pair.interstitial_atom in clustered_interstitials
+        ):
+            raise ValueError(
+                f"cascade {record['id']} pair class {matched.name} contains clustered defects"
+            )
+        counts[matched.name] += 1
+        assignments.append(
+            {
+                "class": matched.name,
+                "vacancy_site": pair.vacancy_site,
+                "interstitial_atom": pair.interstitial_atom,
+                "separation_A": separation,
+            }
+        )
+    return {"counts": counts, "assignments": assignments}
+
+
+def _same_evidence(expected: Any, actual: Any) -> bool:
+    if isinstance(expected, float):
+        return (
+            isinstance(actual, (float, int))
+            and not isinstance(actual, bool)
+            and math.isfinite(actual)
+            and math.isclose(expected, actual, rel_tol=0, abs_tol=1e-8)
+        )
+    if isinstance(expected, dict):
+        return (
+            isinstance(actual, dict)
+            and expected.keys() == actual.keys()
+            and all(_same_evidence(value, actual[key]) for key, value in expected.items())
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(expected) == len(actual)
+            and all(_same_evidence(a, b) for a, b in zip(expected, actual, strict=True))
+        )
+    return type(expected) is type(actual) and expected == actual
+
+
+def _read_pair_structures(tasks_dir: Path, record: dict) -> tuple[Atoms, Atoms]:
+    structures = []
+    for role in ("reference", "final"):
+        artifact = record["defect_structures"][role]
+        path = tasks_dir / artifact["path"]
+        if not path.is_file() or sha256_file(path) != artifact["sha256"]:
+            raise ValueError(f"{path}: cascade {role} structure is missing or changed")
+        atoms = decode(path.read_text())
+        if not isinstance(atoms, Atoms):
+            raise ValueError(f"{path}: cascade {role} is not an ASE structure")
+        structures.append(atoms)
+    return structures[0], structures[1]
+
+
 def build_cascade_sources(
     spectrum: PKASpectrum,
     records: list[dict],
@@ -81,6 +257,7 @@ def build_cascade_sources(
     *,
     temperature_K: float,
     cascade_provenance: str,
+    tasks_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Estimate per-bin yields from all usable independent cascades, then weight by PKA rate."""
     ids = [record["id"] for record in records]
@@ -112,6 +289,49 @@ def build_cascade_sources(
         key = (entry.species.element, entry.bin_low_mev[bin_index], entry.bin_high_mev[bin_index])
         bins.setdefault(key, []).append(record)
 
+    classified: dict[int, dict[str, Any]] = {}
+    if spec.pair_source is not None:
+        if tasks_dir is None:
+            raise ValueError("pair sources require the retained cascade structures directory")
+        for group in bins.values():
+            if len(group) < spec.minimum_bin_realizations:
+                continue
+            for record in group:
+                reference, final = _read_pair_structures(tasks_dir, record)
+                classified[record["id"]] = classify_pair_record(
+                    reference, final, record, spec.pair_source
+                )
+
+    def estimate(defect_class: str, values):
+        estimates = [
+            YieldBin(
+                element=element,
+                low_mev=low,
+                high_mev=high,
+                estimate=weighted_estimate([float(values(record)) for record in group]),
+            )
+            for (element, low, high), group in sorted(bins.items())
+            if len(group) >= spec.minimum_bin_realizations
+        ]
+        if not estimates:
+            raise ValueError(
+                f"no {defect_class} yield bin has {spec.minimum_bin_realizations} usable cascades"
+            )
+        table = YieldTable(
+            defect_class=defect_class,
+            bins=tuple(estimates),
+            material=spectrum.scenario.parent_alloy_id,
+            temperature_K=temperature_K,
+            cascade_provenance=cascade_provenance,
+        )
+        source = pka_weighted_source(
+            spectrum,
+            table,
+            on_uncovered=spec.on_uncovered,
+            spectrum_relative_sigma=spec.spectrum_relative_sigma,
+        )
+        return estimates, source
+
     results = {}
     for observable in spec.observables:
         for group in bins.values():
@@ -136,34 +356,8 @@ def build_cascade_sources(
                             f"cascade {record['id']} contains clustered {observable}; "
                             "total counts cannot be mapped to unit-defect sources"
                         )
-        estimates = [
-            YieldBin(
-                element=element,
-                low_mev=low,
-                high_mev=high,
-                estimate=weighted_estimate(
-                    [float(record[_FIELDS[observable]]) for record in group]
-                ),
-            )
-            for (element, low, high), group in sorted(bins.items())
-            if len(group) >= spec.minimum_bin_realizations
-        ]
-        if not estimates:
-            raise ValueError(
-                f"no {observable} yield bin has {spec.minimum_bin_realizations} usable cascades"
-            )
-        table = YieldTable(
-            defect_class=observable,
-            bins=tuple(estimates),
-            material=spectrum.scenario.parent_alloy_id,
-            temperature_K=temperature_K,
-            cascade_provenance=cascade_provenance,
-        )
-        source = pka_weighted_source(
-            spectrum,
-            table,
-            on_uncovered=spec.on_uncovered,
-            spectrum_relative_sigma=spec.spectrum_relative_sigma,
+        estimates, source = estimate(
+            observable, lambda record, field=_FIELDS[observable]: record[field]
         )
         results[observable] = {
             "yield_bins": [asdict(item) for item in estimates],
@@ -171,6 +365,15 @@ def build_cascade_sources(
         }
         if observable in spec.cluster_sources:
             mapping = spec.cluster_sources[observable]
+            if spec.pair_source is not None:
+                unpaired, source = estimate(
+                    f"unpaired_{observable}",
+                    lambda record, field=_FIELDS[observable]: (
+                        record[field] - sum(classified[record["id"]]["counts"].values())
+                    ),
+                )
+                results[observable]["unpaired_yield_bins"] = [asdict(item) for item in unpaired]
+                results[observable]["unpaired_source"] = asdict(source)
             cluster_source = cluster_source_term(
                 source,
                 state_key=mapping.state.key,
@@ -178,7 +381,7 @@ def build_cascade_sources(
                 reservoir=mapping.reservoir,
             )
             results[observable]["cluster_source"] = cluster_source.model_dump(mode="json")
-    return {
+    result = {
         "status": "exploratory_unqualified",
         "observables": results,
         "caveats": [
@@ -191,3 +394,43 @@ def build_cascade_sources(
             "cluster assignments use the cascade-analysis cutoff and are not validated",
         ],
     }
+    if spec.pair_source is not None:
+        pair_sources = {}
+        for pair_class in spec.pair_source.classes:
+            estimates, source = estimate(
+                f"pair:{pair_class.name}",
+                lambda record, name=pair_class.name: classified[record["id"]]["counts"][name],
+            )
+            pair_sources[pair_class.name] = {
+                "definition": pair_class.model_dump(mode="json"),
+                "yield_bins": [asdict(item) for item in estimates],
+                "source": asdict(source),
+                "n_target_atoms": spec.pair_source.n_target_atoms,
+                "reservoir": spec.pair_source.reservoir,
+                "cluster_source_template": cluster_source_term(
+                    source,
+                    state_key=pair_class.name,
+                    n_target_atoms=spec.pair_source.n_target_atoms,
+                    reservoir=spec.pair_source.reservoir,
+                ).model_dump(mode="json"),
+            }
+        result["pair_sources"] = pair_sources
+        result["pair_assignments"] = [
+            {
+                "event_id": record["event_id"],
+                "cascade_task_id": record["id"],
+                **classified[record["id"]],
+            }
+            for group in bins.values()
+            for record in group
+            if record["id"] in classified
+        ]
+        result["caveats"].extend(
+            [
+                "pair classes describe minimum-total-distance geometric assignments, "
+                "not proof of physical binding",
+                "pair matching may be non-unique or sensitive to small displacements",
+                "pair and unpaired source errors are correlated but covariance is not propagated",
+            ]
+        )
+    return result

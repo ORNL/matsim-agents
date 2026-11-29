@@ -1,0 +1,489 @@
+"""Geometric pair sources, exclusive accounting and magnetic scenarios."""
+
+import json
+import shutil
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+from ase.build import bulk
+from ase.io.jsonio import encode
+
+from matsim_agents.core.hashing import sha256_file
+from matsim_agents.science.defects.survival import summarize_surviving_defects
+from matsim_agents.science.defects.wigner_seitz import wigner_seitz_analysis
+from matsim_agents.science.irradiation.contracts import (
+    RATE_BASIS_PER_ATOM_PER_S,
+    IrradiationScenario,
+    PKASourceProvenance,
+    PKASpectrum,
+    RecoilSpecies,
+    SpeciesSpectrum,
+)
+from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
+from matsim_agents.workflows.radiation import integrated as integ
+from matsim_agents.workflows.radiation import neb_execution
+from matsim_agents.workflows.radiation.cluster_kinetics import (
+    ClusterKineticsSpec,
+    NebClusterMapping,
+    run_cluster_kinetics,
+    validate_source_mappings,
+)
+from matsim_agents.workflows.radiation.source_terms import (
+    CascadeSourceSpec,
+    ClusterSourceSpec,
+    PairClass,
+    PairSourceSpec,
+    build_cascade_sources,
+    classify_pair_record,
+)
+from tests.test_radiation_neb_execution import _mock_calculations
+from tests.test_radiation_neb_execution import ready_paths as ready_paths  # noqa: F401
+
+
+@pytest.fixture
+def pair_data(tmp_path):
+    tasks = tmp_path / "pair-tasks"
+    tasks.mkdir()
+    parent = bulk("Fe", "bcc", a=2.86, cubic=True).repeat((6, 6, 6))
+    records = []
+    for index in range(2):
+        final = parent.copy()
+        final.positions[0] = parent.positions[1] + [0.513, -1.055, 1.237]
+        if index == 0:
+            final.positions[200] = parent.positions[201] + [0.7, -0.5, 0.5]
+        ws = wigner_seitz_analysis(parent, final)
+        summary = summarize_surviving_defects(
+            parent, final, ws, cluster_cutoff=1.05 * 2.86, cluster_justification="test"
+        )
+        artifacts = {}
+        for role, atoms in (("reference", parent), ("final", final)):
+            path = tasks / f"{index}-{role}.json"
+            path.write_text(encode(atoms))
+            artifacts[role] = {"path": path.name, "sha256": sha256_file(path)}
+        records.append(
+            {
+                "id": index,
+                "event_id": f"event-{index}",
+                "numerically_stable": True,
+                "boundary_ok": True,
+                "spectrum_bin": [0, 0],
+                "a": 2.86,
+                "n_vacancies": ws.n_vacancies,
+                "n_interstitials": ws.n_interstitials,
+                "n_frenkel_pairs": ws.n_frenkel_pairs,
+                "largest_vacancy_cluster": max(map(len, summary.vacancy_clusters), default=0),
+                "largest_interstitial_cluster": max(
+                    map(len, summary.interstitial_clusters), default=0
+                ),
+                "wigner_seitz": json.loads(json.dumps(asdict(ws))),
+                "defect_structures": artifacts,
+            }
+        )
+    isotope = RecoilSpecies(element="Fe", mass_number=56)
+    spectrum = PKASpectrum(
+        scenario=IrradiationScenario(
+            scenario_id="synthetic",
+            parent_alloy_id="synthetic",
+            composition={"Fe": 1.0},
+            neutron_spectrum_identity="synthetic",
+            flux_normalization="synthetic",
+        ),
+        spectra=(
+            SpeciesSpectrum(
+                species=isotope,
+                parent=isotope,
+                bin_low_mev=(1e-6,),
+                bin_high_mev=(2e-6,),
+                rates=(2.0,),
+            ),
+        ),
+        rate_unit="per atom per second",
+        rate_basis=RATE_BASIS_PER_ATOM_PER_S,
+        provenance=PKASourceProvenance(source="synthetic", nuclear_data_identity="synthetic"),
+    )
+    vacancy = ClusterState(n_vacancies=1, n_helium=0, n_hydrogen=0, environment="bulk")
+    interstitial = ClusterState(
+        n_vacancies=0, n_interstitials=1, n_helium=0, n_hydrogen=0, environment="bulk"
+    )
+    source_spec = CascadeSourceSpec(
+        observables=("vacancies", "interstitials", "frenkel_pairs"),
+        minimum_bin_realizations=2,
+        on_uncovered="error",
+        spectrum_relative_sigma=0,
+        cluster_sources={
+            "vacancies": ClusterSourceSpec(state=vacancy, n_target_atoms=10, reservoir="cascade"),
+            "interstitials": ClusterSourceSpec(
+                state=interstitial, n_target_atoms=10, reservoir="cascade"
+            ),
+        },
+        pair_source=PairSourceSpec(
+            classes=(
+                PairClass(
+                    name="near",
+                    vacancy_element="Fe",
+                    interstitial_element="Fe",
+                    min_separation_A=3.2,
+                    max_separation_A=3.5,
+                ),
+            ),
+            n_target_atoms=10,
+            reservoir="cascade",
+            justification="synthetic geometric test",
+        ),
+    )
+    return tasks, records, spectrum, source_spec, vacancy, interstitial
+
+
+def _sources(pair_data):
+    tasks, records, spectrum, spec, _, _ = pair_data
+    return build_cascade_sources(
+        spectrum,
+        records,
+        spec,
+        temperature_K=10000,
+        cascade_provenance="synthetic",
+        tasks_dir=tasks,
+    )
+
+
+def test_multiple_pairs_are_classified_and_exclusively_accounted(pair_data):
+    report = _sources(pair_data)
+    assert [len(item["assignments"]) for item in report["pair_assignments"]] == [1, 1]
+    pair = report["pair_sources"]["near"]["cluster_source_template"]["rate_per_s"]
+    vacancy = report["observables"]["vacancies"]["cluster_source"]["rate_per_s"]
+    interstitial = report["observables"]["interstitials"]["cluster_source"]["rate_per_s"]
+    assert pair == pytest.approx(20)
+    assert vacancy == pytest.approx(10)
+    assert interstitial == pytest.approx(10)
+    for observable, residual in (("vacancies", vacancy), ("interstitials", interstitial)):
+        total = report["observables"][observable]["source"]["rate_per_target_atom_per_s"] * 10
+        assert pair + residual == pytest.approx(total)
+
+    tasks, records, _, _, _, _ = pair_data
+    (tasks / records[0]["defect_structures"]["final"]["path"]).write_text("changed")
+    with pytest.raises(ValueError, match="missing or changed"):
+        _sources(pair_data)
+
+
+def test_pair_classes_reject_overlapping_intervals(pair_data):
+    _, _, _, spec, _, _ = pair_data
+    original = spec.pair_source
+    assert original is not None
+    overlap = original.classes[0].model_copy(update={"name": "overlap"})
+    with pytest.raises(ValueError, match="must not overlap"):
+        PairSourceSpec.model_validate(
+            {**original.model_dump(), "classes": [original.classes[0], overlap]}
+        )
+
+
+def test_multiple_pair_classes_partition_one_cascade(pair_data):
+    tasks, records, spectrum, spec, _, _ = pair_data
+    pair_source = spec.pair_source
+    assert pair_source is not None
+    short = PairClass(
+        name="short",
+        vacancy_element="Fe",
+        interstitial_element="Fe",
+        min_separation_A=2.9,
+        max_separation_A=3.1,
+    )
+    updated = CascadeSourceSpec.model_validate(
+        {
+            **spec.model_dump(),
+            "pair_source": {
+                **pair_source.model_dump(),
+                "classes": [*pair_source.classes, short],
+            },
+        }
+    )
+    report = build_cascade_sources(
+        spectrum,
+        records,
+        updated,
+        temperature_K=10000,
+        cascade_provenance="synthetic",
+        tasks_dir=tasks,
+    )
+    assert report["pair_assignments"][0]["counts"] == {"near": 1, "short": 1}
+    assert report["pair_sources"]["near"]["cluster_source_template"]["rate_per_s"] == 20
+    assert report["pair_sources"]["short"]["cluster_source_template"]["rate_per_s"] == 10
+    assert report["observables"]["vacancies"]["cluster_source"]["rate_per_s"] == 0
+    assert report["observables"]["interstitials"]["cluster_source"]["rate_per_s"] == 0
+
+
+def test_unmatched_pairs_remain_in_unit_sources(pair_data):
+    tasks, records, spectrum, spec, _, _ = pair_data
+    pair_source = spec.pair_source
+    assert pair_source is not None
+    other_species = pair_source.classes[0].model_copy(update={"interstitial_element": "Cr"})
+    updated = CascadeSourceSpec.model_validate(
+        {
+            **spec.model_dump(),
+            "pair_source": {**pair_source.model_dump(), "classes": [other_species]},
+        }
+    )
+    report = build_cascade_sources(
+        spectrum, records, updated, temperature_K=10000, cascade_provenance="test", tasks_dir=tasks
+    )
+    assert report["pair_sources"]["near"]["cluster_source_template"]["rate_per_s"] == 0
+    assert report["observables"]["vacancies"]["cluster_source"]["rate_per_s"] == 30
+    assert report["observables"]["interstitials"]["cluster_source"]["rate_per_s"] == 30
+
+
+def test_pair_class_uses_half_open_distance_boundaries(pair_data):
+    tasks, records, spectrum, spec, _, _ = pair_data
+    pair_source = spec.pair_source
+    assert pair_source is not None
+    boundary = records[0]["wigner_seitz"]["frenkel_pairs"][0]["separation"]
+    below_boundary = pair_source.classes[0].model_copy(
+        update={"min_separation_A": 0.0, "max_separation_A": boundary}
+    )
+    updated = CascadeSourceSpec.model_validate(
+        {
+            **spec.model_dump(),
+            "pair_source": {**pair_source.model_dump(), "classes": [below_boundary]},
+        }
+    )
+    report = build_cascade_sources(
+        spectrum, records, updated, temperature_K=10000, cascade_provenance="test", tasks_dir=tasks
+    )
+    assert [item["counts"]["near"] for item in report["pair_assignments"]] == [1, 0]
+
+
+def test_pairs_containing_clustered_defects_are_refused(pair_data):
+    _, _, _, source_spec, _, _ = pair_data
+    parent = bulk("Fe", "bcc", a=2.86, cubic=True).repeat((6, 6, 6))
+    final = parent.copy()
+    for vacancy, host in ((0, 1), (2, 3)):
+        final.positions[vacancy] = parent.positions[host] + [0.513, -1.055, 1.237]
+    ws = wigner_seitz_analysis(parent, final)
+    record = {
+        "id": 100,
+        "a": 2.86,
+        "n_vacancies": ws.n_vacancies,
+        "n_interstitials": ws.n_interstitials,
+        "n_frenkel_pairs": ws.n_frenkel_pairs,
+        "largest_vacancy_cluster": 2,
+        "largest_interstitial_cluster": 2,
+        "wigner_seitz": json.loads(json.dumps(asdict(ws))),
+    }
+    assert source_spec.pair_source is not None
+    with pytest.raises(ValueError, match="contains clustered defects"):
+        classify_pair_record(parent, final, record, source_spec.pair_source)
+
+
+def test_integrated_campaign_retains_structures_for_pair_sources(pair_data, tmp_path, monkeypatch):
+    tasks, records, spectrum, source_spec, _, _ = pair_data
+    spectrum_path = tmp_path / "spectrum.json"
+    spectrum_path.write_text(
+        integ.DisplacementSpectrum(channel="elastic", spectrum=spectrum).model_dump_json()
+    )
+    config_path = (
+        Path(__file__).parents[1] / "examples/radiation_damage/integrated_cascade_demo.yaml"
+    )
+    config = integ.IntegratedCascadeConfig.from_yaml(config_path)
+    config = integ.IntegratedCascadeConfig.model_validate(
+        {
+            **config.model_dump(),
+            "material": integ.MaterialSpec(element="Fe", lattice_parameter_A=2.86, n_cells=6),
+            "pka": integ.PKASpec(spectrum_file=spectrum_path, temperature_K=10000),
+            "ensemble": integ.EnsembleSpec(
+                initial_realizations=2, max_realizations=2, relative_ci_half_width=0.1
+            ),
+            "cascade_sources": source_spec,
+        }
+    )
+
+    def fake_task(task, calculators, out_dir, *, spectrum=None):
+        assert task["retain_defect_structures"]
+        record = json.loads(json.dumps(records[task["id"]]))
+        record["boundary_findings"] = []
+        for artifact in record["defect_structures"].values():
+            shutil.copyfile(tasks / artifact["path"], out_dir / artifact["path"])
+        return record
+
+    monkeypatch.setattr(integ.cascade_study, "run_task", fake_task)
+    report = integ.run_investigation(config, tmp_path / "campaign")
+    assert report["cascade_sources"]["pair_sources"]["near"]["source"][
+        "rate_per_target_atom_per_s"
+    ] == pytest.approx(2)
+    assert len(report["cascade_sources"]["pair_assignments"]) == 2
+    feedback = integ._run_investigation(
+        config,
+        tmp_path / "feedback",
+        dispatch=False,
+        approved_by=None,
+        evaluate_pair_sources=False,
+    )
+    assert "pair_sources" not in feedback["cascade_sources"]
+    assert "pair sources are not evaluated" in feedback["cascade_sources"]["caveats"][-1]
+
+
+def test_checked_neb_drives_separate_pair_scenarios(pair_data, ready_paths, monkeypatch):
+    root, config, neb_spec = ready_paths
+    saved_path = root / "selected-records.json"
+    saved = json.loads(saved_path.read_text())
+    record = saved["records"][0]
+    record.update(
+        a=2.86,
+        n_frenkel_pairs=1,
+        largest_vacancy_cluster=1,
+        largest_interstitial_cluster=1,
+    )
+    saved_path.write_text(json.dumps(saved))
+    _mock_calculations(monkeypatch, fail_afm=True)
+    neb_report = neb_execution.run_checked_neb(
+        root, [{"iteration": 0}], config, neb_spec, approved_by="reviewer"
+    )
+    source_report = _sources(pair_data)
+    _, _, _, source_spec, vacancy, interstitial = pair_data
+    modes = ("nonmagnetic", "ferromagnetic", "antiferromagnetic")
+    pairs = {
+        mode: ClusterState(
+            n_vacancies=1,
+            n_interstitials=1,
+            n_helium=0,
+            n_hydrogen=0,
+            environment=f"pair-{mode}",
+        )
+        for mode in modes
+    }
+    recombined = ClusterState(n_vacancies=0, n_helium=0, n_hydrogen=0, environment="recombined")
+    mappings = tuple(
+        NebClusterMapping(
+            selection_index=0,
+            magnetic_state=mode,
+            initial_state_key=pairs[mode].key,
+            final_state_key=recombined.key,
+            attempt_frequency_hz=1,
+            prefactor_note="synthetic",
+            pair_class="near",
+            representative_justification="synthetic geometry class",
+        )
+        for mode in modes
+    )
+    kinetics = ClusterKineticsSpec(
+        states=(vacancy, interstitial, *pairs.values(), recombined),
+        source_observables=("vacancies", "interstitials"),
+        pair_source_classes=("near",),
+        initial_populations={},
+        duration_s=1,
+        neb_mappings=mappings,
+    )
+    incomplete = kinetics.model_copy(update={"neb_mappings": mappings[:2]})
+    with pytest.raises(ValueError, match="one NEB mapping per magnetic scenario"):
+        run_cluster_kinetics(
+            incomplete,
+            source_spec,
+            source_report,
+            temperature_K=10000,
+            neb_root=root / "neb_execution",
+            neb_report=neb_report,
+            discovery_rounds=[{"iteration": 0}],
+        )
+    result = run_cluster_kinetics(
+        kinetics,
+        source_spec,
+        source_report,
+        temperature_K=10000,
+        neb_root=root / "neb_execution",
+        neb_report=neb_report,
+        discovery_rounds=[{"iteration": 0}],
+    )
+    assert result["state"] == "partial"
+    for mode in modes:
+        scenario = result["scenarios"][mode]
+        assert len(scenario["sources"]) == 3
+        assert scenario["sources"][2]["rate_per_s"] == pytest.approx(20)
+        assert scenario["final_populations"][vacancy.key] == pytest.approx(10)
+        assert all(
+            pairs[other].key not in scenario["final_populations"]
+            for other in modes
+            if other != mode
+        )
+    assert result["scenarios"]["nonmagnetic"]["state"] == "complete"
+    assert result["scenarios"]["ferromagnetic"]["state"] == "complete"
+    assert result["scenarios"]["antiferromagnetic"]["state"] == "partial"
+    assert result["scenarios"]["antiferromagnetic"]["final_populations"][
+        pairs["antiferromagnetic"].key
+    ] == pytest.approx(20)
+    tasks, records, spectrum, _, _, _ = pair_data
+    pair_source = source_spec.pair_source
+    assert pair_source is not None
+    bad_class = pair_source.classes[0].model_copy(
+        update={"min_separation_A": 2.9, "max_separation_A": 3.1}
+    )
+    wrong_spec = CascadeSourceSpec.model_validate(
+        {
+            **source_spec.model_dump(),
+            "pair_source": {**pair_source.model_dump(), "classes": [bad_class]},
+        }
+    )
+    wrong_source = build_cascade_sources(
+        spectrum,
+        records,
+        wrong_spec,
+        temperature_K=10000,
+        cascade_provenance="synthetic",
+        tasks_dir=tasks,
+    )
+    mismatched = run_cluster_kinetics(
+        kinetics,
+        wrong_spec,
+        wrong_source,
+        temperature_K=10000,
+        neb_root=root / "neb_execution",
+        neb_report=neb_report,
+        discovery_rounds=[{"iteration": 0}],
+    )
+    assert mismatched["state"] == "partial"
+    assert (
+        "does not match"
+        in (mismatched["scenarios"]["nonmagnetic"]["unavailable_neb_paths"][0]["reason"])
+    )
+    assert not mismatched["scenarios"]["nonmagnetic"]["reactions"]
+
+
+@pytest.mark.parametrize("extra", [{"n_helium": 1}, {"n_hydrogen": 1}, {"solutes": (("Cr", 1),)}])
+@pytest.mark.parametrize("endpoint", ["initial", "final"])
+def test_pair_source_rejects_extra_species(pair_data, extra, endpoint):
+    source_spec = pair_data[3]
+    modes = ("nonmagnetic", "ferromagnetic", "antiferromagnetic")
+    pairs = [
+        ClusterState(
+            n_vacancies=1,
+            n_interstitials=1,
+            n_helium=0,
+            n_hydrogen=0,
+            environment=mode,
+        )
+        for mode in modes
+    ]
+    final = ClusterState(n_vacancies=0, n_helium=0, n_hydrogen=0, environment="recombined")
+    if endpoint == "initial":
+        pairs[0] = pairs[0].model_copy(update=extra)
+    else:
+        final = final.model_copy(update=extra)
+    spec = ClusterKineticsSpec(
+        states=(*pairs, final),
+        source_observables=(),
+        pair_source_classes=("near",),
+        initial_populations={},
+        duration_s=1,
+        neb_mappings=tuple(
+            NebClusterMapping(
+                selection_index=0,
+                magnetic_state=mode,
+                initial_state_key=pair.key,
+                final_state_key=final.key,
+                attempt_frequency_hz=1,
+                prefactor_note="synthetic",
+                pair_class="near",
+                representative_justification="synthetic",
+            )
+            for mode, pair in zip(modes, pairs, strict=True)
+        ),
+    )
+    with pytest.raises(ValueError, match="must not contain additional species"):
+        validate_source_mappings(spec, source_spec)

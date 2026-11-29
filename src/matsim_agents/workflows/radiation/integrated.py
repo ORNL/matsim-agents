@@ -471,7 +471,9 @@ def _plan(cfg: IntegratedCascadeConfig) -> list[dict]:
     for task in tasks:
         task["direction"] = cfg.pka.direction
         task["phase_durations_fs"] = list(durations)
-        if cfg.spectrum_coverage is not None:
+        if cfg.spectrum_coverage is not None or (
+            cfg.cascade_sources is not None and cfg.cascade_sources.pair_source is not None
+        ):
             task["retain_defect_structures"] = True
     return tasks
 
@@ -531,6 +533,7 @@ def _run_investigation(
     approved_by: str | None,
     neb_approved_by: str | None = None,
     mlip_calculator: Calculator | None = None,
+    evaluate_pair_sources: bool = True,
 ) -> dict[str, Any]:
     out = Path(out_dir)
     tasks_dir = out / "tasks"
@@ -658,6 +661,13 @@ def _run_investigation(
             )
     if cfg.cluster_kinetics is None:
         config_identity.pop("cluster_kinetics")
+    elif not cfg.cluster_kinetics.pair_source_classes:
+        config_identity["cluster_kinetics"].pop("pair_source_classes")
+        for mapping in config_identity["cluster_kinetics"]["neb_mappings"]:
+            mapping.pop("pair_class")
+            mapping.pop("representative_justification")
+    if cfg.cascade_sources is not None and cfg.cascade_sources.pair_source is None:
+        config_identity["cascade_sources"].pop("pair_source")
     fingerprint = sha256_json(
         config_identity
         if spectrum is None
@@ -974,13 +984,23 @@ def _run_investigation(
         }
     if cfg.cascade_sources is not None:
         assert spectrum is not None
+        source_spec = cfg.cascade_sources
+        if not evaluate_pair_sources and source_spec.pair_source is not None:
+            if cfg.cluster_kinetics is not None:
+                raise ValueError("pair-source evaluation is required for cluster kinetics")
+            source_spec = source_spec.model_copy(update={"pair_source": None})
         report["cascade_sources"] = build_cascade_sources(
             spectrum,
             [*records, *coverage_records],
-            cfg.cascade_sources,
+            source_spec,
             temperature_K=cfg.pka.temperature_K,
             cascade_provenance=f"cascade execution fingerprint {fingerprint}",
+            tasks_dir=tasks_dir,
         )
+        if source_spec is not cfg.cascade_sources:
+            report["cascade_sources"]["caveats"].append(
+                "pair sources are not evaluated for feedback-only cascade rounds"
+            )
     if cfg.defect_discovery is not None:
         from matsim_agents.workflows.radiation.defect_discovery import run_discovery
 
@@ -1028,6 +1048,7 @@ def _run_investigation(
                     if potential.mlip is not None and potential.mlip == current.mlip
                     else None
                 ),
+                evaluate_pair_sources=False,
             )
             round_tasks = round_path / "tasks"
             task_ids = [
@@ -1070,6 +1091,7 @@ def _run_investigation(
             temperature_K=cfg.pka.temperature_K,
             neb_root=out / "defect_discovery" / "neb_execution",
             neb_report=discovery.get("neb_execution"),
+            discovery_rounds=discovery.get("rounds"),
         )
     atomic_write_text(out / "report.json", json.dumps(report, indent=2, sort_keys=True))
     return report

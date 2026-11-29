@@ -471,8 +471,11 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
         }
     )
     config = integ.IntegratedCascadeConfig.model_validate(config.model_dump())
+    fingerprints = []
 
     def fake_task(task, calculators, out_dir, *, spectrum=None):
+        if "execution_fingerprint" in task:
+            fingerprints.append(task["execution_fingerprint"])
         i = task["id"]
         return {
             "id": i,
@@ -488,6 +491,15 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
 
     monkeypatch.setattr(integ.cascade_study, "run_task", fake_task)
     report = integ.run_investigation(config, tmp_path / "cascade")
+    identity = config.model_dump(mode="json", exclude={"spectrum_coverage", "defect_discovery"})
+    identity["cascade_sources"].pop("pair_source")
+    identity["cluster_kinetics"].pop("pair_source_classes")
+    assert fingerprints
+    assert all(
+        fingerprint
+        == sha256_json({"config": identity, "spectrum_sha256": sha256_file(spectrum_file)})
+        for fingerprint in fingerprints
+    )
     source = report["cascade_sources"]["observables"]["vacancies"]
     assert source["yield_bins"][0]["estimate"]["n"] == 2
     assert source["yield_bins"][0]["estimate"]["mean"] == pytest.approx(3)

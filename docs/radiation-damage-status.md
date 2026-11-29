@@ -85,10 +85,35 @@ adaptive stopping can bias yields or intervals; no model error is propagated.
 An optional `cluster_sources` mapping can turn a reported observable into the existing
 cluster-dynamics source contract. Each mapping supplies a matching unit-defect `state`,
 `n_target_atoms`, and `reservoir`. Frenkel-pair counts cannot be mapped to a paired cluster
-state because the count does not establish a bound pair. This prepares a source; it does not
-run cluster dynamics, and the cluster-source contract does not carry the yield uncertainty.
+state by themselves because the count does not establish a bound pair. This prepares a source;
+it does not run cluster dynamics, and the cluster-source contract does not carry the yield uncertainty.
 Unit-defect mappings are refused if a contributing cascade contains a cluster of that defect
 type; the underlying cluster assignment uses the cascade-analysis cutoff.
+
+An optional `cascade_sources.pair_source` classifies multiple Wigner-Seitz pairs per cascade.
+For example:
+
+```yaml
+pair_source:
+  n_target_atoms: 1000
+  reservoir: cascade
+  justification: illustrative geometric classes, not evidence of binding
+  classes:
+    - name: near
+      vacancy_element: Fe
+      interstitial_element: Fe
+      min_separation_A: 2.0
+      max_separation_A: 4.0
+```
+
+Classes use half-open separation intervals and must not overlap for the same element pair.
+These numbers are illustrative. Structures and Wigner-Seitz evidence are checked against
+retained artifacts; ambiguous site assignments or classified members of larger like-defect
+clusters are refused. The existing minimum-total-distance matching is geometric, can be
+non-unique, and does not prove binding or common origin. Pairs outside the classes remain
+unpaired for this model. Reports retain total defect yields but subtract every classified pair
+once from each configured unit-vacancy and unit-interstitial source. Pair-class estimates use
+all eligible cascades in each covered spectrum bin, not only AL-selected paths.
 
 Optional `defect_discovery` connects these structures to resumable active-learning
 iterations. It requires `spectrum_coverage` and an `active_learning_config_file` (relative
@@ -220,11 +245,40 @@ Its checked artifact hashes, pathway and barrier are verified before import. Mis
 mapped paths are reported and make kinetics partial; available paths still run. The recombined
 state counts completed pair events, not the physical number of pristine lattice sites.
 
-Vacancy and interstitial source terms **do not** create a correlated Frenkel-pair population.
-Populate pair states only through explicitly supplied initial populations or defensible
-user-supplied reactions. The solver is linear: it does not model concentration-dependent
-vacancy-interstitial association or propagate cascade-source uncertainty. Results remain
-`exploratory_unqualified`, including when the solver reports `complete`.
+To inject geometric pair classes, set `pair_source_classes` to all configured class names and
+provide one `neb_mappings` entry per class for **each** of `nonmagnetic`, `ferromagnetic`,
+and `antiferromagnetic`. Each entry also supplies `pair_class` and a
+`representative_justification`, and maps to its own pair state. For example, extend the
+nonmagnetic mapping above with:
+
+```yaml
+pair_source_classes: [near]
+neb_mappings:
+  - selection_index: 0
+    magnetic_state: nonmagnetic
+    initial_state_key: "V1He0H0I1@pair-nm"
+    final_state_key: "V0He0H0@recombined"
+    attempt_frequency_hz: 1.0e12
+    prefactor_note: illustrative user-supplied frequency
+    pair_class: near
+    representative_justification: illustrative, requires material-specific assessment
+  # Also configure FM and AFM entries and their distinct initial states.
+```
+
+The original cascade geometry
+of each representative must contain a single matching pair; checked NEB artifacts are verified
+before its rate is used. The pair and recombined states cannot contain additional gas or solute
+species. Pair-class source rates are injected separately into three independent
+magnetic scenarios. Their populations are alternatives, **not** contributions to sum; no spin
+population fractions are inferred. A missing, failed, or mismatched representative makes only
+its scenario partial and is reported explicitly.
+
+Separate vacancy and interstitial sources alone do not create a pair population. The geometric
+classification and transfer of a representative barrier to every pair in its class are explicit
+modelling assumptions, not proof of physical correlation or equivalence. The solver is linear:
+it does not model concentration-dependent vacancy-interstitial association or propagate
+cascade-source uncertainty. Results remain `exploratory_unqualified`, including when the solver
+reports `complete`.
 
 ## Qualification levels
 
