@@ -4,8 +4,10 @@ import json
 import shutil
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 from ase.build import bulk
 from ase.io.jsonio import encode
 
@@ -21,6 +23,7 @@ from matsim_agents.science.irradiation.contracts import (
     SpeciesSpectrum,
 )
 from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
+from matsim_agents.workflows import runner
 from matsim_agents.workflows.radiation import integrated as integ
 from matsim_agents.workflows.radiation import neb_execution
 from matsim_agents.workflows.radiation.cluster_kinetics import (
@@ -37,6 +40,8 @@ from matsim_agents.workflows.radiation.source_terms import (
     build_cascade_sources,
     classify_pair_record,
 )
+from tests.test_radiation_defect_discovery import _al_config, _runtime
+from tests.test_radiation_defect_discovery import inputs as inputs  # noqa: F401
 from tests.test_radiation_neb_execution import _mock_calculations
 from tests.test_radiation_neb_execution import ready_paths as ready_paths  # noqa: F401
 
@@ -161,6 +166,11 @@ def test_multiple_pairs_are_classified_and_exclusively_accounted(pair_data):
         assert pair + residual == pytest.approx(total)
 
     tasks, records, _, _, _, _ = pair_data
+    sites = records[0]["wigner_seitz"]["vacant_sites"]
+    records[0]["wigner_seitz"]["vacant_sites"] = [1]
+    with pytest.raises(ValueError, match="Wigner-Seitz evidence does not match"):
+        _sources(pair_data)
+    records[0]["wigner_seitz"]["vacant_sites"] = sites
     (tasks / records[0]["defect_structures"]["final"]["path"]).write_text("changed")
     with pytest.raises(ValueError, match="missing or changed"):
         _sources(pair_data)
@@ -487,3 +497,208 @@ def test_pair_source_rejects_extra_species(pair_data, extra, endpoint):
     )
     with pytest.raises(ValueError, match="must not contain additional species"):
         validate_source_mappings(spec, source_spec)
+
+
+def test_spectrum_campaign_pair_kinetics_restart_after_failed_neb(
+    pair_data, inputs, tmp_path, monkeypatch
+):
+    _, _, spectrum, source_spec, vacancy, interstitial = pair_data
+    _, _, pseudo, neb, survey = inputs
+    al = _al_config(tmp_path, pseudo)
+    al.dft.qe.pw_bin.write_text("synthetic pw")
+    al.dft.qe.pw_wrapper.write_text("synthetic wrapper")
+    al_path = tmp_path / "al.yaml"
+    al_data = al.model_dump(mode="json")
+    al_data["resources"] = al.resources.model_dump(mode="json", exclude_unset=True)
+    al_path.write_text(yaml.safe_dump(al_data))
+    executable = tmp_path / "neb.x"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o755)
+    neb = neb.model_copy(update={"neb_executable": str(executable)})
+    spectrum_path = tmp_path / "spectrum.json"
+    spectrum_path.write_text(
+        integ.DisplacementSpectrum(channel="elastic", spectrum=spectrum).model_dump_json()
+    )
+    modes = ("nonmagnetic", "ferromagnetic", "antiferromagnetic")
+    pairs = {
+        mode: ClusterState(
+            n_vacancies=1,
+            n_interstitials=1,
+            n_helium=0,
+            n_hydrogen=0,
+            environment=f"pair-{mode}",
+        )
+        for mode in modes
+    }
+    recombined = ClusterState(n_vacancies=0, n_helium=0, n_hydrogen=0, environment="recombined")
+    kinetics = ClusterKineticsSpec(
+        states=(vacancy, interstitial, *pairs.values(), recombined),
+        source_observables=("vacancies", "interstitials"),
+        pair_source_classes=("near",),
+        initial_populations={},
+        duration_s=1,
+        neb_mappings=tuple(
+            NebClusterMapping(
+                selection_index=0,
+                magnetic_state=mode,
+                initial_state_key=pairs[mode].key,
+                final_state_key=recombined.key,
+                attempt_frequency_hz=1,
+                prefactor_note="synthetic",
+                pair_class="near",
+                representative_justification="synthetic geometry",
+            )
+            for mode in modes
+        ),
+    )
+    base = integ.IntegratedCascadeConfig.from_yaml(
+        Path(__file__).parents[1] / "examples/radiation_damage/integrated_cascade_demo.yaml"
+    )
+    config = integ.IntegratedCascadeConfig.model_validate(
+        {
+            **base.model_dump(),
+            "material": integ.MaterialSpec(element="Fe", lattice_parameter_A=2.86, n_cells=3),
+            "pka": integ.PKASpec(spectrum_file=spectrum_path, temperature_K=10000),
+            "ensemble": integ.EnsembleSpec(
+                initial_realizations=3, max_realizations=3, relative_ci_half_width=0.1
+            ),
+            "spectrum_coverage": integ.SpectrumCoverageSpec(coverage_cascades=1),
+            "cascade_sources": source_spec,
+            "defect_discovery": integ.DefectDiscoverySpec(
+                active_learning_config_file=al_path,
+                max_dft_candidates=3,
+                rare_bin_quota=1,
+                high_damage_quota=1,
+                max_neb_preparations=9,
+                neb=neb,
+                magnetic_survey=survey,
+                magnetic_nn_cutoff_A=2.65,
+                neb_execution=neb_execution.NebExecutionSpec(
+                    max_endpoint_checks=21,
+                    max_neb_attempts=9,
+                    mlip_fmax_eV_per_A=0.02,
+                    mlip_max_steps=50,
+                    qe_fmax_eV_per_A=0.05,
+                    neb_timeout_sec=60,
+                ),
+            ),
+            "cluster_kinetics": kinetics,
+        }
+    )
+    config_path = tmp_path / "campaign.yaml"
+    config_path.write_text(yaml.safe_dump(config.model_dump(mode="json")))
+    cascade_events = []
+
+    def synthetic_protocol(atoms, event, **kwargs):
+        cascade_events.append(event)
+        final = atoms.copy()
+        final.positions[0] = atoms.positions[1] + [
+            0.513 + 0.001 * (len(cascade_events) - 1),
+            -1.055,
+            1.237,
+        ]
+        return SimpleNamespace(
+            event=event,
+            final_atoms=final,
+            numerically_stable=True,
+            qualification=None,
+            max_force_eV_per_A=0.0,
+            energy_thermostat_eV=0.0,
+            runs=(
+                SimpleNamespace(
+                    energy_drift_eV=0.0, steps=1, dt_min_used_fs=1.0, steps_at_dt_min=0
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(integ.cascade_study, "relax_positions", lambda atoms: 0.0)
+    monkeypatch.setattr(integ.cascade_study, "run_protocol", synthetic_protocol)
+    monkeypatch.setattr(
+        integ.cascade_study,
+        "assess_cascade_boundaries",
+        lambda *args, **kwargs: SimpleNamespace(
+            ok=True, findings=(), damaged_extent_A=0.0, min_cell_length_A=8.58
+        ),
+    )
+    monkeypatch.setattr(runner, "backend_blockers", lambda names: [])
+    dft_calls = _runtime(monkeypatch)
+    real_dispatch = neb_execution.dispatch_neb_workflow
+    endpoint_calls = _mock_calculations(monkeypatch, fail_afm=True)
+
+    run_dir, preview = runner.run(config_path, runs_dir=tmp_path / "runs")
+    assert preview.state == "partial", preview.failure_reason
+    assert preview.summary["defect_discovery"]["state"] == "awaiting_approval"
+    assert len(cascade_events) == 3 and not dft_calls and not endpoint_calls
+    assert all(1.0 <= event.energy_eV <= 2.0 for event in cascade_events)
+
+    _, awaiting_neb = runner.resume(
+        run_dir, options=runner.RunOptions(dispatch=True, approved_by="reviewer")
+    )
+    assert awaiting_neb.state == "partial", awaiting_neb.failure_reason
+    assert awaiting_neb.summary["defect_discovery"]["neb_execution"]["state"] == "awaiting_approval"
+    assert len(cascade_events) == 3 and len(dft_calls) == 9 and not endpoint_calls
+
+    _, failed = runner.resume(
+        run_dir, options=runner.RunOptions(dispatch=True, neb_approved_by="reviewer")
+    )
+    assert failed.state == "partial", failed.failure_reason
+    report = json.loads((run_dir / "cascade" / "report.json").read_text())
+    source = report["cascade_sources"]
+    assert source["pair_sources"]["near"]["cluster_source_template"]["rate_per_s"] == pytest.approx(
+        20
+    )
+    assert [item["counts"]["near"] for item in source["pair_assignments"]] == [1, 1, 1]
+    for observable in ("vacancies", "interstitials"):
+        residual = source["observables"][observable]["cluster_source"]["rate_per_s"]
+        total = source["observables"][observable]["source"]["rate_per_target_atom_per_s"] * 10
+        assert residual + 20 == pytest.approx(total)
+    scenarios = report["cluster_kinetics"]["scenarios"]
+    assert scenarios["nonmagnetic"]["state"] == "complete"
+    assert scenarios["ferromagnetic"]["state"] == "complete"
+    assert scenarios["antiferromagnetic"]["state"] == "partial"
+    assert (
+        scenarios["antiferromagnetic"]["unavailable_neb_paths"][0]["reason"]
+        == "endpoint_check_failed"
+    )
+    for mode in modes:
+        assert scenarios[mode]["sources"][-1]["rate_per_s"] == pytest.approx(20)
+        assert all(
+            pairs[other].key not in scenarios[mode]["final_populations"]
+            for other in modes
+            if other != mode
+        )
+    for mode in modes[:2]:
+        scenario = scenarios[mode]
+        assert scenario["neb_evidence"][0]["forward_barrier_eV"] == pytest.approx(0.8)
+        assert 0 < scenario["final_populations"][pairs[mode].key] < 20
+        assert scenario["final_populations"][pairs[mode].key] + scenario["final_populations"][
+            recombined.key
+        ] == pytest.approx(20)
+    assert scenarios["antiferromagnetic"]["final_populations"][pairs["antiferromagnetic"].key] == (
+        pytest.approx(20)
+    )
+    assert len(cascade_events) == 3 and len(dft_calls) == 9 and len(endpoint_calls) == 15
+
+    monkeypatch.setattr(neb_execution, "dispatch_neb_workflow", real_dispatch)
+    retry_calls = _mock_calculations(monkeypatch, fail_afm=False)
+    _, completed = runner.resume(
+        run_dir, options=runner.RunOptions(dispatch=True, neb_approved_by="reviewer")
+    )
+    assert completed.state == "complete", completed.failure_reason
+    resumed = json.loads((run_dir / "cascade" / "report.json").read_text())
+    assert resumed["cascade_sources"] == source
+    paths = resumed["defect_discovery"]["neb_execution"]["paths"]
+    assert [path["status"] for path in paths] == ["converged_unqualified"] * 9
+    assert all(path["reused"] for path in paths if path["magnetic_state"] != "antiferromagnetic")
+    assert retry_calls == ["antiferromagnetic"] * 6
+    assert len(cascade_events) == 3 and len(dft_calls) == 9
+    assert all(
+        scenario["state"] == "complete"
+        for scenario in resumed["cluster_kinetics"]["scenarios"].values()
+    )
+    afm = resumed["cluster_kinetics"]["scenarios"]["antiferromagnetic"]
+    assert afm["neb_evidence"][0]["forward_barrier_eV"] == pytest.approx(0.8)
+    assert 0 < afm["final_populations"][pairs["antiferromagnetic"].key] < 20
+    assert afm["final_populations"][pairs["antiferromagnetic"].key] + afm["final_populations"][
+        recombined.key
+    ] == pytest.approx(20)

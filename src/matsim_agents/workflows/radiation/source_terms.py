@@ -229,7 +229,7 @@ def _same_evidence(expected: Any, actual: Any) -> bool:
         )
     if isinstance(expected, list):
         return (
-            isinstance(actual, list)
+            isinstance(actual, (list, tuple))
             and len(expected) == len(actual)
             and all(_same_evidence(a, b) for a, b in zip(expected, actual, strict=True))
         )
