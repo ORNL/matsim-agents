@@ -27,26 +27,36 @@ def read_attempts(root: Path, *, kind: str) -> list[dict[str, Any]]:
 
 
 def create_attempt(root: Path, *, iteration: int, kind: str, identity: str) -> Path:
-    """Reserve a unique directory before starting DFT; never reuse an existing directory."""
+    """Atomically publish an initialized reservation before starting DFT."""
     parent = root.resolve() / ATTEMPTS_DIR
     parent.mkdir(parents=True, exist_ok=True)
+    staging = root.resolve() / ".dft_attempt_staging"
+    staging.mkdir(parents=True, exist_ok=True)
     while True:
-        directory = parent / uuid4().hex
+        attempt_id = uuid4().hex
+        directory = parent / attempt_id
+        if directory.exists() or directory.is_symlink():
+            continue
+        pending = staging / attempt_id
         try:
-            directory.mkdir()
+            pending.mkdir()
         except FileExistsError:
+            continue
+        if directory.exists() or directory.is_symlink():
+            pending.rmdir()
             continue
         break
     write_attempt(
-        directory,
+        pending,
         {
-            "attempt_id": directory.name,
+            "attempt_id": attempt_id,
             "iteration": iteration,
             "kind": kind,
             "identity": identity,
             "status": "prepared",
         },
     )
+    pending.rename(directory)
     return directory
 
 

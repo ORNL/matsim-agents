@@ -124,6 +124,75 @@ def test_unsupported_and_magnetic_elements_are_flagged_not_guessed():
     assert any("spin-density wave" in note for note in proposal.review)
 
 
+@pytest.mark.parametrize("backend", ["qe", "vasp"])
+def test_generated_nonmagnetic_reference_overrides_shared_spin_settings(tmp_path, backend):
+    from matsim_agents.backends.dft.config import DFTConfig
+    from matsim_agents.backends.dft.vasp_io import write_incar
+    from matsim_agents.workflows.active_learning.elemental_dft import (
+        ElementalPhaseSpec,
+        _phase_config,
+    )
+
+    proposal = propose_reference_phases({"Cr"}, backend=backend, stress_tolerance_eV_per_A3=0.01)
+    phase = ElementalPhaseSpec.model_validate(
+        next(phase for phase in proposal.phases if phase["magnetic_state"] == "nonmagnetic")
+    )
+    if backend == "qe":
+        cfg = DFTConfig.model_validate(
+            {
+                "backend": "qe",
+                "qe": {
+                    "pw_bin": tmp_path / "pw",
+                    "pw_wrapper": tmp_path / "wrapper",
+                    "pseudo_dir": tmp_path,
+                    "ecutwfc_ry": 50,
+                    "ecutrho_ry": 400,
+                    "kpts": [2, 2, 2],
+                    "occupations": "smearing",
+                    "extra_system": {
+                        "NSPIN": 2,
+                        "starting_magnetization(1)": 0.5,
+                        "tot_magnetization": 1,
+                    },
+                },
+            }
+        )
+        resolved = _phase_config(cfg, phase)
+        assert resolved.qe.extra_system == {"nspin": 1}
+        assert cfg.qe.extra_system["NSPIN"] == 2
+        cfg.qe.extra_system["noncolin"] = True
+        with pytest.raises(ValueError, match="conflicts with spinor settings"):
+            _phase_config(cfg, phase)
+    else:
+        template = tmp_path / "INCAR"
+        template.write_text("ISPIN = 2\n")
+        cfg = DFTConfig.model_validate(
+            {
+                "backend": "vasp",
+                "vasp": {
+                    "vasp_bin": tmp_path / "vasp",
+                    "vasp_wrapper": tmp_path / "wrapper",
+                    "incar_template": template,
+                    "potcar_dir": tmp_path,
+                    "extra_incar": {"ispin": "2"},
+                },
+            }
+        )
+        resolved = _phase_config(cfg, phase)
+        output = tmp_path / "resolved-INCAR"
+        write_incar(template, output, extra=resolved.vasp.extra_incar)
+        assert [
+            line for line in output.read_text().splitlines() if line.upper().startswith("ISPIN")
+        ] == [
+            "ISPIN = 2",
+            "ISPIN = 1",
+        ]
+        assert cfg.vasp.extra_incar == {"ispin": "2"}
+        template.write_text("ISPIN = 2; LSORBIT = .TRUE.\n")
+        with pytest.raises(ValueError, match="conflicts with spinor"):
+            _phase_config(cfg, phase)
+
+
 def test_magnetic_elements_are_configurable_and_afm_is_bcc_only():
     proposal = propose_reference_phases(
         {"Cr", "Ni", "W"},

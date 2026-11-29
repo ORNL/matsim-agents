@@ -189,7 +189,12 @@ def _propose_bulk(
         add(phase_for(base_id, primitive_path, "nonmagnetic"), bulk(element))
         return
 
-    add(phase_for(f"{base_id}-nm", primitive_path, "nonmagnetic"), bulk(element))
+    nonmagnetic = phase_for(f"{base_id}-nm", primitive_path, "nonmagnetic")
+    if backend == "qe":
+        nonmagnetic["qe_magnetic_settings"] = {"nspin": 1}
+    else:
+        nonmagnetic["vasp_magnetic_settings"] = {"ISPIN": "1"}
+    add(nonmagnetic, bulk(element))
     ferromagnetic = phase_for(f"{base_id}-fm", primitive_path, "ferromagnetic")
     if backend == "qe":
         ferromagnetic["qe_magnetic_settings"] = {

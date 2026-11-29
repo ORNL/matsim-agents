@@ -1630,6 +1630,29 @@ def test_attempt_id_collision_cannot_overwrite_existing_work(tmp_path, monkeypat
     assert (existing / "output").read_text() == "preserved"
 
 
+def test_interrupted_attempt_initialization_does_not_block_restart(tmp_path, monkeypatch):
+    from matsim_agents.workflows.active_learning import dft_attempts
+
+    def interrupt(directory, record):
+        (directory / "partial").write_text("preserved")
+        assert dft_attempts.read_attempts(tmp_path, kind="single_point") == []
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dft_attempts, "write_attempt", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            dft_attempts.create_attempt(
+                tmp_path, iteration=0, kind="single_point", identity="first"
+            )
+    assert dft_attempts.read_attempts(tmp_path, kind="single_point") == []
+    assert len(list((tmp_path / ".dft_attempt_staging").glob("*/partial"))) == 1
+    attempt = dft_attempts.create_attempt(
+        tmp_path, iteration=0, kind="single_point", identity="second"
+    )
+    [record] = dft_attempts.read_attempts(tmp_path, kind="single_point")
+    assert record["attempt_id"] == attempt.name and record["identity"] == "second"
+
+
 @pytest.mark.parametrize("candidate_id", ["", ".", "..", "../other", "x/y"])
 def test_candidate_ids_cannot_escape_attempt_directory(candidate_id):
     candidate = _make_candidate(0)

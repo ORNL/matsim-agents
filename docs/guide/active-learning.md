@@ -103,6 +103,9 @@ sbatch --export=ALL,AL_CONFIG=$PWD/campaigns/wtacrvhfmo/al.yaml \
 `al init-campaign` never overwrites an existing campaign directory. Its
 proposals are starting points, and the reference DFT still needs your approval
 (`dft_approved`) before the elemental references are computed.
+Generated nonmagnetic alternatives explicitly disable collinear spin polarization.
+They reject conflicting spinor settings and, for VASP, fixed-magnetization settings;
+review the shared DFT configuration before running those references.
 
 ### Backend toggle
 

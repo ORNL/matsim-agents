@@ -12,13 +12,18 @@ import sys
 import time
 from pathlib import Path
 
+from ase.calculators.calculator import Calculator
+
 from benchmarks.e3 import production as e3
-from matsim_agents.workflows.active_learning.md_sampler import Candidate
-from matsim_agents.workflows.active_learning.config import ALConfig
-from matsim_agents.workflows.active_learning.dft_protocol import path_identity, scientific_dft_payload
-from matsim_agents.workflows.active_learning.loop import IterationState, run_active_learning
 from matsim_agents.backends.mlip.config import MACEConfig
 from matsim_agents.execution.locking import exclusive_lock
+from matsim_agents.workflows.active_learning.config import ALConfig
+from matsim_agents.workflows.active_learning.dft_protocol import (
+    path_identity,
+    scientific_dft_payload,
+)
+from matsim_agents.workflows.active_learning.loop import IterationState, run_active_learning
+from matsim_agents.workflows.active_learning.md_sampler import Candidate
 
 log = logging.getLogger(__name__)
 VARIANT = "e3-mlip-qe-active-learning"
@@ -214,7 +219,9 @@ class E3Sampler:
             ],
         )
 
-    def __call__(self, cfg: ALConfig, iteration: int, it_dir: Path) -> list[Candidate]:
+    def __call__(
+        self, cfg: ALConfig, iteration: int, it_dir: Path, calculator: Calculator
+    ) -> list[Candidate]:
         snapshot = it_dir / "e3-geometry-config.json"
         e3._atomic_json(snapshot, cfg.model_dump(mode="json"))
         command = [

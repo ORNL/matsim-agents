@@ -51,7 +51,7 @@ resources:
   account: LRN110
   qos: normal
   partition: batch
-  gpus: 1
+  gpus: 8
   max_outstanding: 64
   retry_launcher:
     - bash
