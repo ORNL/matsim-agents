@@ -33,11 +33,33 @@ lammps_app = typer.Typer(
     ),
 )
 external_app.add_typer(lammps_app, name="lammps")
+openmc_app = typer.Typer(add_completion=False, help="Optional OpenMC neutron transport interface.")
+external_app.add_typer(openmc_app, name="openmc")
 app.add_typer(external_app, name="external")
 
 CONFIG_OPTION = typer.Option(
     ..., "--config", "-c", exists=True, dir_okay=False, help="YAML config."
 )
+
+
+@openmc_app.command("spectrum")
+def openmc_spectrum(
+    config: Path = CONFIG_OPTION,
+    output_dir: Path = typer.Option(..., "--output-dir", help="New or empty output directory."),
+    execute: bool = typer.Option(False, "--execute", help="Run OpenMC rather than only validate."),
+) -> None:
+    """Produce a neutron spectrum using an explicit fixed-source OpenMC model."""
+    from matsim_agents.backends.external.openmc_activation.transport import (
+        load_transport_spec,
+        run_transport,
+    )
+
+    spec = load_transport_spec(config)
+    if not execute:
+        console.print("Configuration valid; OpenMC was not run.")
+        return
+    result = run_transport(spec, output_dir)
+    console.print(f"Unvalidated neutron spectrum: {result}")
 
 
 def _fail(message: str) -> typer.Exit:

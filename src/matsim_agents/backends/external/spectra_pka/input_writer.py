@@ -13,6 +13,7 @@ which this adapter does not enable. The header names go on the ``columns=`` line
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import shutil
 from dataclasses import dataclass
@@ -151,6 +152,27 @@ def stage_inputs(spec: CampaignSpec, run_dir: Path) -> StagedInputs:
     if not spec.flux.source_path.is_file():
         raise InputError(f"flux file not found: {spec.flux.source_path}")
     spectrum = load_flux_spectrum(spec.flux)
+    if spectrum is not None:
+        provenance = spectrum.detail.get("provenance")
+        if isinstance(provenance, dict) and provenance.get("source") == "matsim-openmc-transport":
+            model = provenance["model"]
+            composition = model["composition"]
+            isotopes = provenance["isotopic_composition"]
+            if set(composition) != set(spec.composition) or any(
+                not math.isclose(composition[element], fraction, abs_tol=1e-6)
+                for element, fraction in spec.composition.items()
+            ):
+                raise InputError("OpenMC tally composition does not match the PKA campaign")
+            for element, expected in spec.isotopic_composition().items():
+                actual = isotopes.get(element, {})
+                if set(actual) != {str(mass) for mass in expected} or any(
+                    not math.isclose(actual[str(mass)], fraction, abs_tol=1e-6)
+                    for mass, fraction in expected.items()
+                ):
+                    raise InputError(
+                        f"OpenMC tally isotope fractions for {element} do not match "
+                        "the PKA campaign"
+                    )
     if spectrum is not None and not spectrum.absolute and spec.flux.rescale_value is None:
         raise InputError("a shape-only spectrum needs flux.rescale_value to become a physical flux")
     flux_text = native_flux_text(spectrum, spec.flux.norm_type) if spectrum else None

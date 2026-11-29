@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from matsim_agents.backends.external.openmc_activation.runner import run_activation
@@ -42,3 +44,185 @@ def test_missing_data_files_are_reported(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENMC_CROSS_SECTIONS", raising=False)
     with pytest.raises(NuclearEvidenceError, match="OPENMC_CHAIN_FILE"):
         run_activation(**GOOD, output_dir=tmp_path)
+
+
+def _transport_config(tmp_path):
+    from matsim_agents.backends.external.openmc_activation.transport import TransportSpec
+
+    cross = tmp_path / "cross_sections.xml"
+    executable = tmp_path / "openmc"
+    cross.write_text("test data index")
+    executable.write_text("test binary")
+    return TransportSpec.model_validate(
+        {
+            "model": {
+                "kind": "slab",
+                "composition": {"Fe": 1.0},
+                "density_g_cm3": 7.8,
+                "dimensions_cm": [4, 4, 4],
+                "domain_dimensions_cm": [10, 10, 10],
+                "source_position_cm": [0, 0, -3],
+                "source_direction": [0, 0, 1],
+                "source_energy_eV": 14.1e6,
+            },
+            "cross_sections": cross,
+            "executable": executable,
+            "energy_boundaries_eV": [1.0, 1e6, 2e7],
+            "source_rate_per_s": 128,
+            "particles": 100,
+            "batches": 4,
+            "seed": 123,
+            "identity": "synthetic",
+        }
+    )
+
+
+def test_transport_config_rejects_source_inside_sample_and_invalid_energy_grid(tmp_path):
+    from matsim_agents.backends.external.openmc_activation.transport import TransportSpec
+
+    data = _transport_config(tmp_path).model_dump(mode="json")
+    data["model"]["source_position_cm"] = [0, 0, 0]
+    with pytest.raises(ValueError, match="outside the slab"):
+        TransportSpec.model_validate(data)
+    data["model"]["source_position_cm"] = [0, 0, -3]
+    data["energy_boundaries_eV"] = [1, 10, 5]
+    with pytest.raises(ValueError, match="strictly increase"):
+        TransportSpec.model_validate(data)
+
+
+def test_transport_cli_dry_run_does_not_execute(tmp_path):
+    import yaml
+    from typer.testing import CliRunner
+
+    from matsim_agents.cli import app
+
+    config = _transport_config(tmp_path)
+    path = tmp_path / "transport.yaml"
+    path.write_text(yaml.safe_dump(config.model_dump(mode="json")))
+    output = tmp_path / "run"
+    result = CliRunner().invoke(
+        app, ["external", "openmc", "spectrum", "-c", str(path), "--output-dir", str(output)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "OpenMC was not run" in result.output
+    assert not output.exists()
+
+
+def test_slab_spectrum_preserves_normalization_and_spectra_pka_format(tmp_path, monkeypatch):
+    openmc = pytest.importorskip("openmc")
+    import numpy as np
+
+    from matsim_agents.backends.external.openmc_activation import transport
+    from matsim_agents.backends.external.spectra_pka.spectrum import load_spectrum_file
+
+    config = _transport_config(tmp_path)
+    monkeypatch.setattr(transport, "_nuclear_data_hashes", lambda *args: {})
+    captured = []
+
+    def run(model, *, cwd, openmc_exec):
+        captured.append(model)
+        path = cwd / "statepoint.h5"
+        path.write_text("synthetic statepoint")
+        return path
+
+    class Statepoint:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get_tally(self, *, name):
+            assert name == "matsim_neutron_flux"
+            return type(
+                "Tally", (), {"mean": np.array([3.0, 4.0]), "std_dev": np.array([0.3, 0.4])}
+            )()
+
+    monkeypatch.setattr(openmc.Model, "run", run)
+    monkeypatch.setattr(openmc, "StatePoint", Statepoint)
+    output = transport.run_transport(config, tmp_path / "output")
+    spectrum = load_spectrum_file(output)
+    assert spectrum.group_flux == pytest.approx((6, 8))
+    assert spectrum.boundaries_eV == (1, 1e6, 2e7)
+    record = json.loads(output.read_text())
+    assert record["provenance"]["flux_standard_deviation"] == pytest.approx([0.6, 0.8])
+    assert record["provenance"]["tally_volume_cm3"] == 64
+    assert any(isinstance(item, openmc.ParticleFilter) for item in captured[0].tallies[0].filters)
+    with pytest.raises(ValueError, match="not empty"):
+        transport.run_transport(config, tmp_path / "output")
+
+
+def test_model_composition_must_match_declared_material(tmp_path):
+    openmc = pytest.importorskip("openmc")
+    from matsim_agents.backends.external.openmc_activation.transport import _validate_model_material
+
+    material = openmc.Material()
+    material.add_element("Fe", 0.9)
+    material.add_element("Cr", 0.1)
+    material.set_density("g/cm3", 7.8)
+    cell = openmc.Cell(fill=material)
+    _validate_model_material(openmc, cell, {"Fe": 0.9, "Cr": 0.1})
+    with pytest.raises(ValueError, match="does not match"):
+        _validate_model_material(openmc, cell, {"Fe": 1.0})
+
+
+def test_imported_model_is_fixed_source_and_matches_cell_material(tmp_path, monkeypatch):
+    openmc = pytest.importorskip("openmc")
+    import numpy as np
+
+    from matsim_agents.backends.external.openmc_activation import transport
+    from matsim_agents.backends.external.spectra_pka.spectrum import load_spectrum_file
+
+    config = _transport_config(tmp_path)
+    original_model, cell = transport._slab_model(openmc, config.model)
+    original_model.settings.particles = 100
+    original_model.settings.batches = 4
+    model_dir = tmp_path / "model"
+    original_model.export_to_xml(directory=model_dir)
+    data = config.model_dump(mode="json")
+    data["model"] = {
+        "kind": "model",
+        "geometry": str(model_dir / "geometry.xml"),
+        "materials": str(model_dir / "materials.xml"),
+        "settings": str(model_dir / "settings.xml"),
+        "tally_cell_id": cell.id,
+        "volume_cm3": 64,
+        "composition": {"Cr": 1.0},
+    }
+    spec = transport.TransportSpec.model_validate(data)
+    with pytest.raises(ValueError, match="does not match"):
+        transport.run_transport(spec, tmp_path / "output")
+    data["model"]["composition"] = {"Fe": 1.0}
+    spec = transport.TransportSpec.model_validate(data)
+    monkeypatch.setattr(transport, "_nuclear_data_hashes", lambda *args: {})
+    captured = []
+
+    def run(model, *, cwd, openmc_exec):
+        captured.append(model)
+        path = cwd / "statepoint.h5"
+        path.write_text("synthetic")
+        return path
+
+    class Statepoint:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get_tally(self, *, name):
+            return type(
+                "Tally", (), {"mean": np.array([3.0, 4.0]), "std_dev": np.array([0.3, 0.4])}
+            )()
+
+    monkeypatch.setattr(openmc.Model, "run", run)
+    monkeypatch.setattr(openmc, "StatePoint", Statepoint)
+    output = transport.run_transport(spec, tmp_path / "output")
+    assert load_spectrum_file(output).group_flux == pytest.approx((6, 8))
+    assert captured[0].geometry.get_all_cells()[cell.id].fill.id == cell.fill.id

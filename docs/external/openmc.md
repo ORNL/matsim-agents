@@ -1,10 +1,81 @@
-# OpenMC activation and transmutation (open alternative to FISPACT-II)
+# OpenMC transport, activation and transmutation
 
 OpenMC (MIT licence) solves the transmutation and decay equations with `openmc.deplete`. Unlike
 FISPACT-II it is open source, so it can be cloned, built and run here. It is not a drop-in
 replacement: it reports atoms per nuclide, and the activity and decay heat follow from the
 depletion chain's decay data. It reports **no uncertainties and no shutdown dose rate**, so the
 evidence it produces omits both.
+
+## Neutron transport spectrum
+
+The existing SPECTRA-PKA `flux.file` or `flux.spectrum_file` accepts a spectrum supplied
+directly by the user. Alternatively, `matsim-agents external openmc spectrum` runs
+fixed-source OpenMC transport and writes `neutron-spectrum.json`, which can be used as
+`flux.spectrum_file` in the SPECTRA-PKA campaign. The result is **unvalidated**; an alloy
+composition by itself does not determine the reactor spectrum.
+
+For example, the following is an **illustrative finite slab in vacuum**, not a reactor model
+or a recommended irradiation condition. Supply actual dimensions, material, source, energy bins,
+source strength and data:
+
+```yaml
+model:
+  kind: slab
+  composition: {Fe: 1.0}
+  density_g_cm3: 7.8
+  dimensions_cm: [4, 4, 4]
+  domain_dimensions_cm: [10, 10, 10]
+  source_position_cm: [0, 0, -3]
+  source_direction: [0, 0, 1]
+  source_energy_eV: 14100000
+cross_sections: /path/to/cross_sections.xml
+executable: /path/to/openmc
+energy_boundaries_eV: [0.00001, 1000000, 10000000, 20000000]
+source_rate_per_s: 1.0e+10
+particles: 10000
+batches: 20
+seed: 123
+identity: illustrative-slab
+```
+
+```bash
+matsim-agents external openmc spectrum -c transport.yaml --output-dir runs/transport
+matsim-agents external openmc spectrum -c transport.yaml --output-dir runs/transport --execute
+```
+
+The first command validates the configuration without running OpenMC. The second needs an
+installed OpenMC Python package and executable, and requires a new or empty output directory.
+The source is a monoenergetic, monodirectional point source; vacuum surrounds the finite
+rectangular sample. Its flux is a volume average over the sample, not the flux at a reactor
+first wall.
+
+For a supplied reactor model, replace the `model` block with:
+
+```yaml
+model:
+  kind: model
+  geometry: /path/to/geometry.xml
+  materials: /path/to/materials.xml
+  settings: /path/to/settings.xml
+  tally_cell_id: 1
+  volume_cm3: 100.0
+  composition: {Fe: 1.0}
+```
+
+The model must have fixed-source mode and explicit independent neutron sources. The tally cell
+must be directly filled by a material whose **elemental atom fractions** match the declared
+composition; isotopic abundances and density are taken from the model. The supplied volume must be the total volume represented by that
+cell tally, including repeated cell instances. The model's existing tallies are not run.
+External geometry/source dependencies are not supported. The input XML, cross-section index,
+used neutron and thermal data, executable and statepoint are hashed.
+
+For either model, a cell-and-energy neutron track-length tally is multiplied by the declared
+source particles per second and divided by the tally volume. The JSON stores integrated
+`n/cm2/s` per energy group and per-group Monte Carlo standard deviations. Confirm the source
+normalization, energy coverage, tally volume, isotope composition and statistical precision
+before using it. Zero sampled bins are not proof of zero physical flux. The current
+SPECTRA-PKA interface does not propagate transport uncertainty. When staging the generated JSON,
+SPECTRA-PKA checks its composition and isotope fractions against the campaign's channels.
 
 ## Status
 

@@ -6,6 +6,7 @@ logic, and contracts. They are NOT nuclear-physics verification of SPECTRA-PKA.
 
 from __future__ import annotations
 
+import json
 import math
 import subprocess
 import sys
@@ -147,6 +148,35 @@ def test_stage_missing_data_raises(campaign, tmp_path):
     campaign.channels[0].pka_file.unlink()
     with pytest.raises(Exception, match="not found"):
         stage_inputs(campaign, tmp_path / "run")
+
+
+def test_openmc_spectrum_rejects_mismatched_composition_or_isotopes(campaign, tmp_path):
+    from matsim_agents.backends.external.spectra_pka.config import FluxSpec
+    from matsim_agents.backends.external.spectra_pka.input_writer import InputError
+
+    path = tmp_path / "transport.json"
+    payload = {
+        "energy_boundaries": [1, 2, 3],
+        "flux": [2, 3],
+        "provenance": {
+            "source": "matsim-openmc-transport",
+            "model": {"composition": {"W": 0.9, "Ta": 0.1}},
+            "isotopic_composition": {"W": {"182": 1.0}, "Ta": {"181": 1.0}},
+        },
+    }
+    flux = FluxSpec(spectrum_file=path, identity="transport", normalization="absolute", norm_type=2)
+    campaign = campaign.model_copy(update={"flux": flux})
+    path.write_text(json.dumps(payload))
+    stage_inputs(campaign, tmp_path / "matching")
+    payload["provenance"]["model"]["composition"] = {"W": 0.8, "Ta": 0.2}
+    path.write_text(json.dumps(payload))
+    with pytest.raises(InputError, match="composition does not match"):
+        stage_inputs(campaign, tmp_path / "wrong-composition")
+    payload["provenance"]["model"]["composition"] = {"W": 0.9, "Ta": 0.1}
+    payload["provenance"]["isotopic_composition"]["W"] = {"184": 1.0}
+    path.write_text(json.dumps(payload))
+    with pytest.raises(InputError, match="isotope fractions"):
+        stage_inputs(campaign, tmp_path / "wrong-isotope")
 
 
 # --- availability ---------------------------------------------------------------------------
