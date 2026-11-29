@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from matsim_agents.backends.dft.pseudo_validation import load_manifest
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
 from matsim_agents.workflows.full_supercell_campaign import FullSupercellCampaign
@@ -54,6 +55,7 @@ def prepare(campaign: Path, out: Path) -> dict:
         )
     )
     q = cfg.qe
+    pseudo_manifest = load_manifest(q.pseudo_manifest) if q.pseudo_manifest else None
     meshes = _test_meshes(cfg)
     manifest = {"natoms": len(atoms), "composition": counts, "cases": {}}
     for full_mesh, mesh in meshes.items():
@@ -71,6 +73,7 @@ def prepare(campaign: Path, out: Path) -> dict:
             conv_thr_ry=q.conv_thr_ry,
             mixing_beta=q.mixing_beta,
             pseudopotentials=dict(q.pseudopotentials),
+            pseudo_manifest=pseudo_manifest,
         )
         write_pw_input(atoms, settings, str(d / "pw.in"), prefix=f"k{mesh}", outdir="./tmp")
         manifest["cases"][f"k{mesh}"] = {"mesh": mesh, "equivalent_full_cell_mesh": full_mesh}

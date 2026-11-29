@@ -31,6 +31,7 @@ from ase import Atoms
 from ase.geometry import get_distances
 from ase.io import write as ase_write
 
+from matsim_agents.backends.dft.pseudo_validation import load_manifest
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file as _sha256
@@ -244,6 +245,7 @@ def prepare_gas_campaign(
     root.mkdir(parents=True, exist_ok=True)
     examples = list(examples) if examples is not None else build_gas_examples(cfg)
     files = {**cfg.qe.pseudopotentials, **(extra_pseudopotentials or {})}
+    pseudo_manifest = load_manifest(cfg.qe.pseudo_manifest) if cfg.qe.pseudo_manifest else None
     n_parent = cfg.parent_supercell.expected_parent_atoms
     resource_blockers = resource_problems(request, limits)
     settings = {
@@ -316,6 +318,7 @@ def prepare_gas_campaign(
             conv_thr_ry=cfg.qe.conv_thr_ry,
             mixing_beta=cfg.qe.mixing_beta,
             pseudopotentials={r.species: r.file for r in pseudo.records},
+            pseudo_manifest=pseudo_manifest,
         )
         path = Path(
             write_pw_input(ex.atoms, qs, str(d / "pw.in"), prefix=ex.calc_id, outdir="./tmp")
