@@ -234,7 +234,8 @@ pseudopotentials to work around that crash.
   is provisional, not a qualified protocol; see `deployments/common/qe-protocols.yaml`.
 - **Convergence runs.** They run on OLCF Frontier. `examples/qe_convergence/frontier_point_defects.yaml`
   drives `workflows/numerical_convergence.py` through `deployments/frontier/launchers/run-pw-gpu-frontier.sh`,
-  one node and one GCD per run (the `execution/slurm_jobs` limit). Cells come from
+  one node and eight allocated GCDs per run. The initial launcher starts one MPI rank;
+  retries start eight. Cells come from
   `workflows/qualification_cells.py`. A run counts only with a `JOB DONE` line and a
   converged SCF, complete finite forces and pressure for every planned case, and (for magnetic
   cases) finite total and absolute magnetization. Below-recommendation cutoff points remain

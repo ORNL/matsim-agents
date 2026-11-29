@@ -12,7 +12,9 @@ docs and have not been run end to end.
 - No single command runs the whole campaign. `matsim-agents run examples/fusion_bcc_1024/application.yaml`
   is a dry check: it reports `complete` but writes only empty `structures/`, `calculations/`,
   `datasets/` and `models/` directories.
-- Everything is software-verified only. Cutoffs (51/650 Ry) and k-points (2x2x2) are unconverged. The measured evidence for better values is in [dft-parameterization.md](../../examples/fusion_bcc_1024/dft-parameterization.md).
+- Everything is software-verified only. The configured cutoffs (100/1200 Ry) and k-points
+  (3x3x3) are provisional and unconverged for the full cell. The supporting scans are in
+  [dft-parameterization.md](../../examples/fusion_bcc_1024/dft-parameterization.md).
 - No converged 1,024-atom QE result exists. The debug QoS cannot run that cell (`RESOURCE_BLOCKED`).
 - Cr starting magnetizations (0.1) come from the Frontier Cr scans, not from verified UPF valence.
 - The 128-atom SCF has not converged yet.

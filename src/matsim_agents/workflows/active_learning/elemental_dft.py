@@ -277,17 +277,20 @@ def _phase_config(dft: DFTConfig, phase: ElementalPhaseSpec) -> DFTConfig:
         if phase.kpts is not None:
             raise ValueError("VASP k-points must be declared in its shared DFT configuration")
         if phase.vasp_magnetic_settings.get("ISPIN") == "1":
-            settings = list(cfg.vasp.extra_incar.items())
-            for line in cfg.vasp.incar_template.read_text().splitlines():
+            lines = cfg.vasp.incar_template.read_text().splitlines()
+            lines.extend(f"{key} = {value}" for key, value in cfg.vasp.extra_incar.items())
+            lines.extend(f"{key} = {value}" for key, value in phase.vasp_magnetic_settings.items())
+            settings: dict[str, str] = {}
+            for line in lines:
                 uncommented = re.split(r"[#!]", line, maxsplit=1)[0]
                 for assignment in uncommented.split(";"):
                     match = re.match(r"^\s*([A-Za-z_]+)\s*=\s*(.*?)\s*$", assignment)
                     if match:
-                        settings.append((match.group(1), match.group(2)))
+                        settings[match.group(1).upper()] = match.group(2)
             if any(
-                (key.upper() in {"LNONCOLLINEAR", "LSORBIT"} and not _false_spin_flag(value))
-                or key.upper() == "NUPDOWN"
-                for key, value in settings
+                (key in {"LNONCOLLINEAR", "LSORBIT"} and not _false_spin_flag(value))
+                or key == "NUPDOWN"
+                for key, value in settings.items()
             ):
                 raise ValueError(
                     f"{phase.phase_id}: nonmagnetic VASP phase conflicts with spinor "

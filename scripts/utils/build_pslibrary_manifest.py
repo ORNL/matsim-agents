@@ -5,7 +5,7 @@ does not state is written as ``unavailable``; nothing is inferred.
 
     python scripts/utils/build_pslibrary_manifest.py DIR --library-id ID --library "PSlibrary" \
         --version 1.0.0 --source-url-template 'https://host/{filename}' \
-        --element W --element Ta --out manifest.yaml
+        --library-dir-var MATSIM_PSEUDO_DIR --element W --element Ta --out manifest.yaml
 """
 
 from __future__ import annotations

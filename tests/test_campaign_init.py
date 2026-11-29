@@ -191,6 +191,29 @@ def test_generated_nonmagnetic_reference_overrides_shared_spin_settings(tmp_path
         template.write_text("ISPIN = 2; LSORBIT = .TRUE.\n")
         with pytest.raises(ValueError, match="conflicts with spinor"):
             _phase_config(cfg, phase)
+        template.write_text(
+            "ISPIN = 2; LSORBIT = .TRUE.; LNONCOLLINEAR = .TRUE. # initial settings\n"
+        )
+        cfg.vasp.extra_incar.update({"lsorbit": ".FALSE.", "lnoncollinear": "F"})
+        resolved = _phase_config(cfg, phase)
+        write_incar(template, output, extra=resolved.vasp.extra_incar)
+        assert "lsorbit = .FALSE." in output.read_text()
+        assert "lnoncollinear = F" in output.read_text()
+        cfg.vasp.extra_incar["LSORBIT"] = ".TRUE."
+        with pytest.raises(ValueError, match="conflicts with spinor"):
+            _phase_config(cfg, phase)
+        cfg.vasp.extra_incar.pop("LSORBIT")
+        template.write_text("lsorbit = .TRUE.; LSORBIT = .FALSE. ! last value wins\n")
+        assert _phase_config(cfg, phase).vasp.extra_incar["ISPIN"] == "1"
+        template.write_text("NUPDOWN = 0\n")
+        with pytest.raises(ValueError, match="fixed-magnetization"):
+            _phase_config(cfg, phase)
+        template.write_text("ISPIN = 2\n")
+        with pytest.raises(ValueError, match="fixed-magnetization"):
+            _phase_config(
+                cfg,
+                phase.model_copy(update={"vasp_magnetic_settings": {"ISPIN": "1", "NUPDOWN": "0"}}),
+            )
 
 
 def test_magnetic_elements_are_configurable_and_afm_is_bcc_only():
