@@ -56,9 +56,17 @@ class QEBackend:
     def _settings_for(self, atoms) -> QESettings:
         """Build a per-job QESettings from cfg + composition-aware defaults."""
         cfg = self.cfg
-        # Auto-fill ecutwfc/ecutrho/kpts/pseudos from element table, then
-        # override with whatever the user pinned in the YAML.
-        s = recommend_settings(atoms, str(cfg.pseudo_dir))
+        # A completely pinned protocol must not depend on pseudopotential autodetection.
+        if (
+            cfg.ecutwfc_ry is not None
+            and cfg.ecutrho_ry is not None
+            and cfg.kpts is not None
+            and cfg.occupations is not None
+            and cfg.pseudopotentials
+        ):
+            s = QESettings(pseudo_dir=str(cfg.pseudo_dir))
+        else:
+            s = recommend_settings(atoms, str(cfg.pseudo_dir))
         s.calculation = "scf"  # AL only needs a single SCF; never relax here
         if cfg.ecutwfc_ry is not None:
             s.ecutwfc_ry = cfg.ecutwfc_ry

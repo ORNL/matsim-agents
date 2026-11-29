@@ -47,6 +47,7 @@ from matsim_agents.science.cascade.qualification import (
 from matsim_agents.science.irradiation.contracts import PKASpectrum
 from matsim_agents.science.magnetism.survey import MagneticSurvey
 from matsim_agents.workflows.radiation import cascade_study
+from matsim_agents.workflows.radiation.neb_execution import NebExecutionSpec
 from matsim_agents.workflows.radiation.source_terms import CascadeSourceSpec, build_cascade_sources
 
 Z_95 = 1.959963984540054
@@ -216,6 +217,7 @@ class DefectDiscoverySpec(BaseModel):
     magnetic_survey: MagneticSurvey
     magnetic_nn_cutoff_A: float = Field(gt=0, allow_inf_nan=False)
     promoted_cascade: PromotedCascadeSpec | None = None
+    neb_execution: NebExecutionSpec | None = None
 
     @model_validator(mode="after")
     def _quotas(self) -> DefectDiscoverySpec:
@@ -484,12 +486,27 @@ def run_investigation(
     *,
     dispatch: bool = False,
     approved_by: str | None = None,
+    neb_approved_by: str | None = None,
 ) -> dict[str, Any]:
     """Execute the full chain and return the report (also written to ``report.json``)."""
+    if neb_approved_by and not dispatch:
+        raise ValueError("NEB approval requires dispatch=True")
+    if neb_approved_by and (
+        cfg.defect_discovery is None or cfg.defect_discovery.neb_execution is None
+    ):
+        raise ValueError("NEB approval requires defect_discovery.neb_execution")
     if cfg.defect_discovery is not None:
         with exclusive_lock(Path(out_dir) / ".cascade-discovery.lock", timeout=0):
-            return _run_investigation(cfg, out_dir, dispatch=dispatch, approved_by=approved_by)
-    return _run_investigation(cfg, out_dir, dispatch=dispatch, approved_by=approved_by)
+            return _run_investigation(
+                cfg,
+                out_dir,
+                dispatch=dispatch,
+                approved_by=approved_by,
+                neb_approved_by=neb_approved_by,
+            )
+    return _run_investigation(
+        cfg, out_dir, dispatch=dispatch, approved_by=approved_by, neb_approved_by=neb_approved_by
+    )
 
 
 def _run_investigation(
@@ -498,6 +515,7 @@ def _run_investigation(
     *,
     dispatch: bool,
     approved_by: str | None,
+    neb_approved_by: str | None = None,
     mlip_calculator: Calculator | None = None,
 ) -> dict[str, Any]:
     out = Path(out_dir)
@@ -1021,6 +1039,8 @@ def _run_investigation(
             magnetic_nn_cutoff_A=spec.magnetic_nn_cutoff_A,
             dispatch=dispatch,
             approved_by=approved_by,
+            neb_execution=spec.neb_execution,
+            neb_approved_by=neb_approved_by,
             round_sampler=sample_round,
         )
     atomic_write_text(out / "report.json", json.dumps(report, indent=2, sort_keys=True))

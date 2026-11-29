@@ -44,6 +44,7 @@ class RunOptions:
     allow_template: bool = False
     dispatch: bool = False
     approved_by: str | None = None
+    neb_approved_by: str | None = None
 
 
 @dataclass
@@ -634,6 +635,11 @@ def _cascade_preflight(path: Path, options: RunOptions) -> Preflight:
     cfg = IntegratedCascadeConfig.from_yaml(path)
     resolution = resolve_gate(cfg)
     blockers = []
+    if options.neb_approved_by:
+        if not options.dispatch:
+            blockers.append("NEB approval requires --dispatch")
+        if cfg.defect_discovery is None or cfg.defect_discovery.neb_execution is None:
+            blockers.append("NEB approval requires defect_discovery.neb_execution")
     try:
         classify(cfg, resolution)
     except GateRefusal as refusal:
@@ -684,7 +690,11 @@ def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOption
             return Outcome("blocked", str(out), {}, failure_reason="; ".join(preflight.blockers))
     try:
         report = run_cascade_investigation(
-            cfg, out, dispatch=options.dispatch, approved_by=options.approved_by
+            cfg,
+            out,
+            dispatch=options.dispatch,
+            approved_by=options.approved_by,
+            neb_approved_by=options.neb_approved_by,
         )
     except GateRefusal as refusal:
         return Outcome("blocked", str(out), {}, failure_reason=str(refusal))
@@ -805,7 +815,10 @@ def _handler(kind: str, path: Path) -> Handler:
 def _preflight(handler: Handler, target: Path, options: RunOptions) -> Preflight:
     """Run a preflight; a config that cannot load for unset ${VAR}s is blocked, not invalid."""
     try:
-        return handler.preflight(target, options)
+        preflight = handler.preflight(target, options)
+        if options.neb_approved_by and handler is not HANDLERS["cascade"]:
+            preflight.blockers.append("NEB approval applies only to integrated cascade runs")
+        return preflight
     except ValueError:
         missing = unset_variables(load_yaml(target))
         if not missing:
@@ -889,6 +902,7 @@ def resume(
         allow_template=options.allow_template,
         dispatch=options.dispatch,
         approved_by=options.approved_by,
+        neb_approved_by=options.neb_approved_by,
     )
     handler = HANDLERS.get(record.kind)
     if (

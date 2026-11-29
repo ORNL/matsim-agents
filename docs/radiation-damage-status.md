@@ -145,9 +145,36 @@ survey supplies separate NM, FM and AFM paths with matching atom-ID-keyed starti
 polarizations at both endpoints. These are initializations, not constraints on the converged
 magnetic state. `max_neb_preparations` counts individual state paths; a geometry is skipped
 unless its entire survey fits in the remaining budget. Preparation does not dispatch NEB.
-Generated endpoints are not relaxed, so endpoint relaxation, QE checks, separately approved
-and budgeted dispatch, and subsequent qualification are not yet integrated. No barrier or
-physical defect yield is established by this workflow.
+
+An optional `defect_discovery.neb_execution` block enables the later checked stage:
+
+```yaml
+neb_execution:
+  max_endpoint_checks: 12
+  max_neb_attempts: 3
+  mlip_fmax_eV_per_A: 0.02
+  mlip_max_steps: 200
+  qe_fmax_eV_per_A: 0.05
+  neb_timeout_sec: 7200
+```
+
+These are illustrative limits, not convergence recommendations. After AL completes, the run
+remains partial until NEB is separately approved with
+`matsim-agents resume RUN_ID --dispatch --neb-approved-by NAME`. The previously recorded AL
+approver remains separate; repeat the NEB approver when resuming this stage. Only AL-selected,
+successfully prepared paths are eligible, and an incomplete discovery blocks this stage.
+Each endpoint is relaxed with the latest promoted AL
+model (or the incumbent if no model was promoted), then checked with a QE SCF using the path's
+own electronic and magnetic settings. The relaxed geometry must retain the intended Frenkel
+pair/recombination, and both endpoint force checks must pass. A failed state is reported without
+preventing other passing states from running. MLIP convergence and QE single-point checks are
+not QE endpoint relaxation or numerical qualification.
+
+The endpoint-check and NEB attempt caps are separate from AL's DFT budget. Failed and interrupted
+attempts count; completed work is reused only after checking recorded artifact hashes. Approval
+is bound to the selected paths, model, input files, execution settings and limits. NEB output is
+at most `converged_unqualified`: image count, supercell, saddle and magnetic-state sensitivity
+still need assessment. No physically qualified barrier or defect yield is established here.
 
 ## Qualification levels
 

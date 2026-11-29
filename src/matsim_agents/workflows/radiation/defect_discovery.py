@@ -39,6 +39,7 @@ from matsim_agents.workflows.active_learning.dft_attempts import read_attempts
 from matsim_agents.workflows.active_learning.labelling import _completed_dft_count
 from matsim_agents.workflows.active_learning.loop import run_active_learning
 from matsim_agents.workflows.neb.workflow import PLAN_FILE, read_neb_plan, run_neb_workflow
+from matsim_agents.workflows.radiation.neb_execution import NebExecutionSpec, run_checked_neb
 
 CascadeRoundSampler = Callable[[ALConfig, int, Calculator], tuple[list[dict], Path, str]]
 
@@ -397,8 +398,12 @@ def run_discovery(
     magnetic_nn_cutoff_A: float,
     dispatch: bool,
     approved_by: str | None,
+    neb_execution: NebExecutionSpec | None = None,
+    neb_approved_by: str | None = None,
     round_sampler: CascadeRoundSampler | None = None,
 ) -> dict[str, Any]:
+    if neb_approved_by and (not dispatch or neb_execution is None):
+        raise ValueError("NEB approval requires dispatch and an NEB execution configuration")
     with exclusive_lock(directory / ".discovery.lock", timeout=0):
         return _run_discovery(
             records,
@@ -416,6 +421,8 @@ def run_discovery(
             magnetic_nn_cutoff_A=magnetic_nn_cutoff_A,
             dispatch=dispatch,
             approved_by=approved_by,
+            neb_execution=neb_execution,
+            neb_approved_by=neb_approved_by,
             round_sampler=round_sampler,
         )
 
@@ -437,6 +444,8 @@ def _run_discovery(
     magnetic_nn_cutoff_A: float,
     dispatch: bool,
     approved_by: str | None,
+    neb_execution: NebExecutionSpec | None,
+    neb_approved_by: str | None,
     round_sampler: CascadeRoundSampler | None,
 ) -> dict[str, Any]:
     directory.mkdir(parents=True, exist_ok=True)
@@ -834,5 +843,17 @@ def _run_discovery(
         else "partial"
     )
     summary["approved_by"] = approved_by
+    if neb_execution is not None:
+        if summary["state"] == "complete":
+            summary["neb_execution"] = run_checked_neb(
+                directory, rounds, al_config, neb_execution, approved_by=neb_approved_by
+            )
+        else:
+            summary["neb_execution"] = {
+                "state": "blocked",
+                "reason": "active-learning discovery is incomplete",
+            }
+        if summary["neb_execution"]["state"] != "complete":
+            summary["state"] = "partial"
     save()
     return summary
