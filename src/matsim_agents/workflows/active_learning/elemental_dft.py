@@ -190,6 +190,10 @@ def _validate_cached_relaxation(
     return relaxed_atoms
 
 
+def _false_spin_flag(value: object) -> bool:
+    return str(value).strip().lower() in {"0", "false", ".false.", "f", ".f."}
+
+
 def _phase_config(dft: DFTConfig, phase: ElementalPhaseSpec) -> DFTConfig:
     cfg = dft.model_copy(deep=True)
     if cfg.backend == "qe":
@@ -237,6 +241,27 @@ def _phase_config(dft: DFTConfig, phase: ElementalPhaseSpec) -> DFTConfig:
             phase.qe_magnetic_settings or phase.qe_site_starting_magnetization
         ):
             raise ValueError("QE template ignores magnetic overrides; use generated inputs")
+        overridden = {key.lower() for key in phase.qe_magnetic_settings}
+        nonmagnetic = phase.qe_magnetic_settings.get("nspin") == 1
+        if nonmagnetic and any(
+            key.lower() in {"noncolin", "lspinorb"} and not _false_spin_flag(value)
+            for key, value in cfg.qe.extra_system.items()
+        ):
+            raise ValueError(
+                f"{phase.phase_id}: nonmagnetic QE phase conflicts with spinor settings"
+            )
+        cfg.qe.extra_system = {
+            key: value
+            for key, value in cfg.qe.extra_system.items()
+            if key.lower() not in overridden
+            and not (
+                nonmagnetic
+                and (
+                    key.lower().startswith("starting_magnetization")
+                    or key.lower() == "tot_magnetization"
+                )
+            )
+        }
         cfg.qe.extra_system.update(phase.qe_magnetic_settings)
         if phase.kpts is not None:
             cfg.qe.kpts = phase.kpts
@@ -251,6 +276,32 @@ def _phase_config(dft: DFTConfig, phase: ElementalPhaseSpec) -> DFTConfig:
             raise ValueError(f"{phase.phase_id}: QE overrides supplied for VASP")
         if phase.kpts is not None:
             raise ValueError("VASP k-points must be declared in its shared DFT configuration")
+        if phase.vasp_magnetic_settings.get("ISPIN") == "1":
+            lines = cfg.vasp.incar_template.read_text().splitlines()
+            lines.extend(f"{key} = {value}" for key, value in cfg.vasp.extra_incar.items())
+            lines.extend(f"{key} = {value}" for key, value in phase.vasp_magnetic_settings.items())
+            settings: dict[str, str] = {}
+            for line in lines:
+                uncommented = re.split(r"[#!]", line, maxsplit=1)[0]
+                for assignment in uncommented.split(";"):
+                    match = re.match(r"^\s*([A-Za-z_]+)\s*=\s*(.*?)\s*$", assignment)
+                    if match:
+                        settings[match.group(1).upper()] = match.group(2)
+            if any(
+                (key in {"LNONCOLLINEAR", "LSORBIT"} and not _false_spin_flag(value))
+                or key == "NUPDOWN"
+                for key, value in settings.items()
+            ):
+                raise ValueError(
+                    f"{phase.phase_id}: nonmagnetic VASP phase conflicts with spinor "
+                    "or fixed-magnetization settings"
+                )
+        overridden = {key.upper() for key in phase.vasp_magnetic_settings}
+        cfg.vasp.extra_incar = {
+            key: value
+            for key, value in cfg.vasp.extra_incar.items()
+            if key.upper() not in overridden
+        }
         cfg.vasp.extra_incar.update(phase.vasp_magnetic_settings)
         if phase.geometry_status == "requires_relaxation" and _relaxes_cell(phase):
             extra_pressure = next(
@@ -350,6 +401,7 @@ def _run_reference_relaxation(
     if cfg.backend == "qe":
         from ase import units as ase_units
 
+        from matsim_agents.backends.dft.pseudo_validation import load_manifest
         from matsim_agents.backends.dft.qe_relax import (
             parse_pw_stdout,
             recommend_settings,
@@ -376,6 +428,9 @@ def _run_reference_relaxation(
                 / ((ase_units.Ry / ase_units.Bohr) * np.sqrt(3))
             ),
             pseudopotentials=qe.pseudopotentials,
+            pseudo_manifest=load_manifest(qe.pseudo_manifest) if qe.pseudo_manifest else None,
+            functional=qe.functional,
+            cutoff_override_reason=qe.cutoff_override_reason,
             extra_control=dict(qe.extra_control),
             extra_system=dict(qe.extra_system),
             extra_electrons=dict(qe.extra_electrons),

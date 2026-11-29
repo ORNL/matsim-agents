@@ -22,13 +22,18 @@ _FILE = typer.Argument(..., exists=True, dir_okay=False, help="A maintained conf
 
 
 def _options(
-    mlip_config: Path | None, allow_template: bool, dispatch: bool, approved_by: str | None
+    mlip_config: Path | None,
+    allow_template: bool,
+    dispatch: bool,
+    approved_by: str | None,
+    neb_approved_by: str | None = None,
 ) -> runner.RunOptions:
     return runner.RunOptions(
         mlip_config=mlip_config,
         allow_template=allow_template,
         dispatch=dispatch,
         approved_by=approved_by,
+        neb_approved_by=neb_approved_by,
     )
 
 
@@ -89,6 +94,9 @@ def run(
         False, "--dispatch", help="Submit or execute external work instead of a dry run."
     ),
     approved_by: str | None = typer.Option(None, "--approved-by", help="Approver identity."),
+    neb_approved_by: str | None = typer.Option(
+        None, "--neb-approved-by", help="Separate approver for cascade endpoint checks and NEB."
+    ),
 ):
     """Execute a config file and record the run.
 
@@ -99,7 +107,7 @@ def run(
     directory, record = runner.run(
         config,
         runs_dir=runs_dir,
-        options=_options(mlip_config, allow_template, dispatch, approved_by),
+        options=_options(mlip_config, allow_template, dispatch, approved_by, neb_approved_by),
     )
     _print_record(directory, record)
     raise typer.Exit(runner.exit_code(record))
@@ -109,12 +117,26 @@ def run(
 def resume(
     run_id: str = typer.Argument(..., help="Run ID or run directory."),
     runs_dir: Path = typer.Option(None, "--runs-dir", help="Directory to search."),
+    dispatch: bool = typer.Option(
+        False, "--dispatch", help="Approve external work for this resume."
+    ),
+    approved_by: str | None = typer.Option(None, "--approved-by", help="Approver identity."),
+    neb_approved_by: str | None = typer.Option(
+        None, "--neb-approved-by", help="Separate approver for cascade endpoint checks and NEB."
+    ),
+    allow_template: bool = typer.Option(
+        False, "--allow-template", help="Allow a repository example."
+    ),
 ):
     """Continue an interrupted run, or retry a blocked one.
 
     When to use: a run was interrupted or blocked and the cause is now fixed.
     """
-    directory, record = runner.resume(run_id, runs_dir=runs_dir)
+    directory, record = runner.resume(
+        run_id,
+        runs_dir=runs_dir,
+        options=_options(None, allow_template, dispatch, approved_by, neb_approved_by),
+    )
     _print_record(directory, record)
     raise typer.Exit(runner.exit_code(record))
 

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from ase import Atoms
+from ase.calculators.emt import EMT
 from ase.io import write
 
 from benchmarks.e3 import production as e3
@@ -48,7 +49,8 @@ def qe_config(tmp_path, monkeypatch):
         "E3_QE_ECUTRHO_RY": "640",
         "E3_QE_KPTS": "[2,2,2]",
         "E3_QE_OCCUPATIONS": "fixed",
-        "E3_QE_SYSTEM": "{input_dft: PBE}",
+        "E3_QE_FUNCTIONAL": "PBE",
+        "E3_QE_SYSTEM": "{nspin: 1}",
         "E3_QE_VALIDATION_SET": heldout,
         "ELEMENTAL_REFERENCE_MANIFEST": references,
         "E3_QE_PROMOTION_APPROVED": "false",
@@ -157,7 +159,7 @@ def test_parent_deadline_terminates_overdue_stage_retaining_evidence(qe_config, 
     monkeypatch.setattr(e3, "_run_supervised_round", run)
     started = time.monotonic()
     with pytest.raises(TimeoutError, match="parent-enforced deadline"):
-        E3Sampler("nb_ta_o")(cfg, 0, current)
+        E3Sampler("nb_ta_o")(cfg, 0, current, calculator=EMT())
     assert time.monotonic() - started < 2.5
     assert marker.read_text() == "partial evidence"
     assert not late.exists()
@@ -501,7 +503,7 @@ def test_e3_sampler_reuses_generation_workers_and_feeds_qe_to_llm(qe_config, mon
         "_run_supervised_round",
         lambda command, **kwargs: E3Sampler("nb_ta_o")._run_geometry(cfg, 1, current),
     )
-    candidates = E3Sampler("nb_ta_o")(cfg, 1, current)
+    candidates = E3Sampler("nb_ta_o")(cfg, 1, current, calculator=EMT())
     assert "hypothesis_assessment" not in captured
     assert len(candidates) == 5000
     assert captured["spec"]["main_target"] == 5000

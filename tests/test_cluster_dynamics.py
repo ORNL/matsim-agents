@@ -121,6 +121,14 @@ def test_source_and_sink_reach_analytic_steady_state():
     assert late[trapped.key] == pytest.approx(10.0, rel=1e-6)
 
 
+def test_small_positive_source_population_is_preserved():
+    net = ClusterNetwork(T)
+    state = cs(1, 0, 0)
+    net.add_state(state)
+    net.add_source(SourceTerm(state_key=state.key, rate_per_s=1e-15, reservoir="beam", basis="b"))
+    assert net.evolve({}, 1.0)[state.key] == pytest.approx(1e-15, rel=1e-12, abs=0)
+
+
 def test_inventory_rate_balances_when_sources_and_sinks_cancel():
     net, free, trapped = two_state(rate=2.0)
     net.add_source(SourceTerm(state_key=free.key, rate_per_s=5.0, reservoir="beam", basis="b"))

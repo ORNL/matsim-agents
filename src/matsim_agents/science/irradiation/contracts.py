@@ -11,7 +11,7 @@ import math
 import re
 from collections.abc import Iterable, Mapping
 from enum import StrEnum
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -71,6 +71,10 @@ class SpeciesSpectrum(_Frozen):
 
     species: RecoilSpecies
     parent: RecoilSpecies | None = None
+    reaction: str | None = None
+    product_kind: Literal["displacement", "transmutation_daughter", "emitted_light_ion"] | None = (
+        None
+    )
     bin_low_mev: tuple[float, ...]
     bin_high_mev: tuple[float, ...]
     rates: tuple[float, ...]
@@ -163,9 +167,14 @@ class PKASpectrum(_Frozen):
             raise ValueError("a PKA spectrum needs at least one species")
         if self.energy_unit != "MeV":
             raise ValueError("energy_unit must be 'MeV'; convert at the adapter boundary")
-        seen: set[tuple[str, str | None]] = set()
+        seen: set[tuple[str, str | None, str | None, str | None]] = set()
         for s in self.spectra:
-            ident = (s.species.key, s.parent.key if s.parent else None)
+            ident = (
+                s.species.key,
+                s.parent.key if s.parent else None,
+                s.reaction,
+                s.product_kind,
+            )
             if ident in seen:
                 raise ValueError(f"duplicate spectrum for {ident}")
             seen.add(ident)

@@ -232,7 +232,7 @@ def _absolute(path: Path | None, base: Path) -> Path | None:
     return path if path.is_absolute() else (base / path).resolve()
 
 
-def load_config_file(path: str | Path) -> ConfigFile:
+def load_config_file(path: str | Path, *, flux_override: FluxSpec | None = None) -> ConfigFile:
     """Parse a YAML file. Relative paths resolve against the file's directory."""
     source = Path(path)
     try:
@@ -241,6 +241,8 @@ def load_config_file(path: str | Path) -> ConfigFile:
         raise ConfigError(str(exc)) from None
     except OSError as exc:
         raise ConfigError(f"{source}: {exc}") from None
+    if flux_override is not None and isinstance(data.get("campaign"), dict):
+        data["campaign"]["flux"] = flux_override.model_dump(mode="json")
     try:
         parsed = ConfigFile(**data)
     except (ValidationError, TypeError) as exc:

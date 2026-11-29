@@ -1,11 +1,14 @@
 """R9: full-size gas/transmutation QE campaign gates, status and dispatch (no job is run)."""
 
+import hashlib
+import importlib.util
 import json
 import re
 from pathlib import Path
 
 import pytest
 
+from matsim_agents.backends.dft.pseudo_validation import PseudopotentialError
 from matsim_agents.execution.budget import BudgetLedger
 from matsim_agents.workflows import full_supercell_campaign as fsc
 from matsim_agents.workflows.hierarchy.qe_plan import ResourceLimits, ResourceRequest
@@ -101,7 +104,8 @@ def test_manifest_records_required_fields(cfg, examples, tmp_path):
     assert v1["config_id"].startswith("gascomplex-")
     assert v1["job_id"] is None
     assert v1["qe_atoms"] == 1023
-    assert v1["settings"]["kpts"] == [2, 2, 2]
+    # The mesh follows the campaign config (provisional recommendation), never a pinned literal.
+    assert v1["settings"]["kpts"] == list(cfg.qe.kpts)
     assert v1["cost"]["requested_node_hours"] == 96.0
     assert v1["cost"]["actual_node_hours"] is None
     assert v1["numerical_qualification"] == "not_run"
@@ -110,6 +114,74 @@ def test_manifest_records_required_fields(cfg, examples, tmp_path):
     assert saved == json.loads(json.dumps(entries))
     text = (tmp_path / "V1" / "pw.in").read_text()
     assert re.search(r"nat\s*=\s*1023", text)
+
+
+@pytest.mark.parametrize("caller", ["gas", "kpoint"])
+@pytest.mark.parametrize("case", ["missing_header_hints", "checksum", "stricter_cutoff"])
+def test_campaign_pseudo_manifest_is_enforced(cfg, examples, tmp_path, caller, case):
+    pdir = tmp_path / "pseudos"
+    files = write_pseudos(pdir, HOST)
+    if case == "missing_header_hints":
+        w_file = pdir / files["W"]
+        w_file.write_text(w_file.read_text().replace('wfc_cutoff="5.0e1" rho_cutoff="4.0e2"', ""))
+    records = {
+        el: {
+            "filename": name,
+            "sha256": hashlib.sha256((pdir / name).read_bytes()).hexdigest(),
+            "recommended_ecutwfc_ry": 50,
+            "recommended_ecutrho_ry": 400,
+        }
+        for el, name in files.items()
+    }
+    if case == "checksum":
+        records["W"]["sha256"] = "0" * 64
+    elif case == "stricter_cutoff":
+        records["W"]["recommended_ecutwfc_ry"] = cfg.qe.ecutwfc_ry + 1
+    manifest = tmp_path / "pseudo-manifest.json"
+    manifest.write_text(json.dumps({"pseudopotentials": records}))
+    qe = cfg.qe.model_copy(
+        update={
+            "pseudo_dir": str(pdir),
+            "pseudo_manifest": str(manifest),
+            "pseudopotentials": files,
+        }
+    )
+    campaign = cfg.model_copy(update={"qe": qe})
+    out = tmp_path / "run"
+
+    def prepare():
+        if caller == "gas":
+            return gq.prepare_gas_campaign(
+                campaign,
+                out,
+                git_revision="x",
+                request=REQUEST,
+                limits=LIMITS_OK,
+                examples=[examples[0]],
+            )
+        script = Path(__file__).parents[1] / "scripts/qe_kpoint_convergence.py"
+        spec = importlib.util.spec_from_file_location("qe_kpoint_convergence", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        config_path = tmp_path / "campaign.json"
+        config_path.write_text(campaign.model_dump_json())
+        return module.prepare(config_path, out)
+
+    if case == "missing_header_hints":
+        result = prepare()
+        if caller == "gas":
+            assert result[0]["status"] == "READY"
+            assert (out / examples[0].calc_id / "pw.in").is_file()
+        else:
+            assert len(result["cases"]) == 3
+            assert all((out / name / "pw.in").is_file() for name in result["cases"])
+    else:
+        message = (
+            "checksum differs" if case == "checksum" else "below the pseudopotential recommendation"
+        )
+        with pytest.raises(PseudopotentialError, match=message):
+            prepare()
+        assert not list(out.rglob("pw.in"))
 
 
 def test_all_ten_ready_when_every_pseudo_exists(cfg, examples, tmp_path):

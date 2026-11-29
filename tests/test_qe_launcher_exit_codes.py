@@ -7,11 +7,13 @@ They verify launcher control flow only; no Quantum ESPRESSO run takes place.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTIER = ROOT / "deployments" / "frontier"
@@ -72,6 +74,16 @@ def test_converged_pw_with_job_done_succeeds(tmp_path):
     result = _run_kconv(tmp_path, body)
     assert result.returncode == 0, result.stderr
     assert result.stdout.count("OK exit 0") == 3
+
+
+def test_frontier_convergence_allocation_matches_launcher_gpu_request():
+    config = yaml.safe_load(
+        (ROOT / "examples/qe_convergence/frontier_point_defects.yaml").read_text()
+    )
+    launcher = (FRONTIER / "launchers/run-pw-gpu-frontier.sh").read_text()
+    requested = [int(value) for value in re.findall(r"--gpus-per-node=(\d+)", launcher)]
+    assert requested
+    assert min(config["resources"]["gpus"], config["resources"]["retry_gpus"]) >= max(requested)
 
 
 @pytest.mark.parametrize("script", PINNED, ids=lambda p: p.name)

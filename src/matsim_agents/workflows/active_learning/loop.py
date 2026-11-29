@@ -36,7 +36,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
+from ase.calculators.calculator import Calculator
 
+from matsim_agents.backends.dft.base import DFTResult
 from matsim_agents.backends.mlip.config import MLIPConfig
 from matsim_agents.backends.mlip.pool import (
     driver_on_mlip_device,
@@ -63,6 +65,7 @@ from matsim_agents.workflows.active_learning.iteration_state import (
     _write_state,
 )
 from matsim_agents.workflows.active_learning.labelling import (
+    CandidateSelector,
     _audit_force_errors,
     _completed_dft_count,
     _label_with_dft,
@@ -92,19 +95,26 @@ from matsim_agents.workflows.active_learning.training import (
 log = logging.getLogger(__name__)
 
 
-CandidateSampler = Callable[[ALConfig, int, Path], list[Candidate]]
+CandidateSampler = Callable[[ALConfig, int, Path, Calculator], list[Candidate]]
+CandidateExpander = Callable[[list[Candidate]], list[Candidate]]
+ResultFilter = Callable[[list[Candidate], list[DFTResult]], tuple[list[Candidate], list[DFTResult]]]
 
 
 def run_active_learning(
     cfg: ALConfig,
     *,
     candidate_sampler: CandidateSampler | None = None,
+    candidate_selector: CandidateSelector | None = None,
+    candidate_expander: CandidateExpander | None = None,
+    result_filter: ResultFilter | None = None,
+    attempt_budget: int | None = None,
     iteration_assessor: IterationAssessor | None = None,
 ) -> None:
     """Run AL; an optional sampler replaces MD, including MD seed resolution.
 
     The sampler receives the current (possibly promoted) config, zero-based
-    iteration and iteration directory, and returns exact geometries to label.
+    iteration, iteration directory and incumbent calculator, and returns exact
+    geometries to label.
     An assessor must persist scientific revisions before an iteration is committed,
     including final iterations and iterations where training is deferred.
     """
@@ -183,7 +193,9 @@ def run_active_learning(
             start_iter, resumed_logdir = _scan_resume(root)
             if start_iter > 0:
                 log.info("Resuming AL loop at iteration %d (logdir=%s)", start_iter, resumed_logdir)
-                if resumed_logdir is not None and resumed_logdir.exists():
+                if resumed_logdir is not None:
+                    if not resumed_logdir.exists():
+                        raise ValueError(f"promoted model is missing on resume: {resumed_logdir}")
                     _apply_model_override(cfg, str(resumed_logdir))
 
         completed_dft = _completed_dft_count(cfg, root)
@@ -210,6 +222,10 @@ def run_active_learning(
                 comparison_enabled=comparison_enabled,
                 foundation_mlip=foundation_mlip,
                 candidate_sampler=candidate_sampler,
+                candidate_selector=candidate_selector,
+                candidate_expander=candidate_expander,
+                result_filter=result_filter,
+                attempt_budget=attempt_budget,
                 iteration_assessor=iteration_assessor,
             )
         finally:
@@ -231,6 +247,10 @@ def _run_iterations(
     comparison_enabled: bool,
     foundation_mlip: MLIPConfig,
     candidate_sampler: CandidateSampler | None = None,
+    candidate_selector: CandidateSelector | None = None,
+    candidate_expander: CandidateExpander | None = None,
+    result_filter: ResultFilter | None = None,
+    attempt_budget: int | None = None,
     iteration_assessor: IterationAssessor | None = None,
 ) -> None:
     """Iterations ``start_iter`` .. ``cfg.loop.n_iterations - 1`` of the AL loop."""
@@ -257,7 +277,13 @@ def _run_iterations(
             t0 = time.time()
             neb_pathways: list = []
             if candidate_sampler is not None:
-                candidates = candidate_sampler(cfg, i, it_dir)
+                candidates = candidate_sampler(cfg, i, it_dir, primary_calc)
+                candidate_elements = {
+                    symbol
+                    for candidate in candidates
+                    for symbol in candidate.atoms.get_chemical_symbols()
+                }
+                check_reference_coverage(cfg.trainer, candidate_elements)
             else:
                 from matsim_agents.workflows.active_learning.sampling import sample_strategies
 
@@ -293,8 +319,29 @@ def _run_iterations(
 
             # --- 3. Score & select --------------------------------------------
             selected = _select_for_labelling(
-                cfg, candidates, primary_calc, ensemble_calcs, i, completed_dft, state
+                cfg,
+                candidates,
+                primary_calc,
+                ensemble_calcs,
+                i,
+                completed_dft,
+                state,
+                selector=candidate_selector,
             )
+            if candidate_expander is not None:
+                selected = candidate_expander(selected)
+                if (
+                    cfg.loop.max_dft_calculations is not None
+                    and len(selected) > cfg.loop.max_dft_calculations - completed_dft
+                ):
+                    raise ValueError("expanded candidates exceed the remaining DFT budget")
+                state.selected_candidate_ids = [candidate.candidate_id for candidate in selected]
+                state.n_selected = len(selected)
+                state.candidate_uncertainty = {
+                    candidate.candidate_id: candidate.uncertainty
+                    for candidate in selected
+                    if candidate.uncertainty is not None
+                }
             predicted_forces = {}
             if cfg.trainer.force_error_trigger_eV_per_A is not None:
                 for candidate in selected:
@@ -319,8 +366,12 @@ def _run_iterations(
             )
 
             # --- 4. DFT labelling (VASP or QE) --------------------------------
-            results, backend = _label_with_dft(cfg, selected, it_dir, i, state, placement)
+            results, backend = _label_with_dft(
+                cfg, selected, it_dir, i, state, placement, attempt_budget=attempt_budget
+            )
             completed_dft += len(results)
+            if result_filter is not None:
+                selected, results = result_filter(selected, results)
             if cfg.trainer.force_error_trigger_eV_per_A is not None:
                 state.dft_force_errors_eV_per_A = _audit_force_errors(
                     selected, results, predicted_forces

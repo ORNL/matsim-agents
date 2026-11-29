@@ -6,15 +6,17 @@ that calls the native workflow. The CLI and agents are thin callers of this modu
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.core.yamlio import load_yaml_mapping
 from matsim_agents.execution.capabilities import check, get_capability
@@ -28,6 +30,9 @@ from matsim_agents.workflows.run_records import (
     start_run,
     write_record,
 )
+
+if TYPE_CHECKING:
+    from matsim_agents.workflows.radiation.integrated import IntegratedCascadeConfig
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +49,7 @@ class RunOptions:
     allow_template: bool = False
     dispatch: bool = False
     approved_by: str | None = None
+    neb_approved_by: str | None = None
 
 
 @dataclass
@@ -620,6 +626,165 @@ def _investigation_execute(path: Path, run: ScientificRunDirectory, options: Run
     )
 
 
+# --- integrated cascade -----------------------------------------------------------------
+
+
+def _cascade_preflight(path: Path, options: RunOptions) -> Preflight:
+    from matsim_agents.workflows.radiation.integrated import (
+        GateRefusal,
+        IntegratedCascadeConfig,
+        classify,
+        resolve_gate,
+    )
+
+    cfg = IntegratedCascadeConfig.from_yaml(path)
+    resolution = resolve_gate(cfg)
+    blockers = []
+    if options.neb_approved_by:
+        if not options.dispatch:
+            blockers.append("NEB approval requires --dispatch")
+        if cfg.defect_discovery is None or cfg.defect_discovery.neb_execution is None:
+            blockers.append("NEB approval requires defect_discovery.neb_execution")
+    try:
+        classify(cfg, resolution)
+    except GateRefusal as refusal:
+        blockers.append(str(refusal))
+    if cfg.defect_discovery is not None and options.dispatch:
+        if options.mlip_config is not None:
+            blockers.append(
+                "cascade discovery uses the MLIP declared in its active-learning config"
+            )
+        if not options.approved_by or not options.approved_by.strip():
+            blockers.append("cascade DFT dispatch requires --approved-by")
+        blockers.extend(
+            _al_preflight(cfg.defect_discovery.active_learning_config_file, options).blockers
+        )
+    return Preflight(
+        {
+            "campaign_id": cfg.campaign_id,
+            "classification": cfg.classification,
+            "qualification_level": resolution.level.name,
+            "element": cfg.material.element,
+            "pka_energy_eV": cfg.pka.energy_eV,
+            "pka_source": (
+                "nuclear"
+                if cfg.pka.nuclear is not None
+                else "spectrum"
+                if cfg.pka.spectrum_file is not None
+                else "imposed"
+            ),
+            "max_realizations": cfg.ensemble.max_realizations,
+        },
+        blockers,
+    )
+
+
+def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOptions) -> Outcome:
+    from matsim_agents.execution.locking import exclusive_lock
+    from matsim_agents.workflows.radiation.integrated import IntegratedCascadeConfig
+
+    cfg = IntegratedCascadeConfig.from_yaml(path)
+    if cfg.pka.nuclear is not None and options.dispatch:
+        with exclusive_lock(Path(run.path) / "cascade" / ".nuclear-campaign.lock", timeout=0):
+            return _cascade_execute_unlocked(path, run, options, cfg)
+    return _cascade_execute_unlocked(path, run, options, cfg)
+
+
+def _cascade_execute_unlocked(
+    path: Path,
+    run: ScientificRunDirectory,
+    options: RunOptions,
+    cfg: IntegratedCascadeConfig,
+) -> Outcome:
+    from matsim_agents.workflows.radiation.integrated import (
+        GateRefusal,
+        read_discovery_approval,
+    )
+    from matsim_agents.workflows.radiation.integrated import (
+        run_investigation as run_cascade_investigation,
+    )
+
+    out = Path(run.path) / "cascade"
+    if cfg.defect_discovery is not None and options.dispatch:
+        if not options.approved_by:
+            prior = read_discovery_approval(out)
+            if prior is not None:
+                options = replace(options, approved_by=prior["approved_by"])
+        preflight = _cascade_preflight(path, options)
+        if preflight.blockers:
+            return Outcome("blocked", str(out), {}, failure_reason="; ".join(preflight.blockers))
+    nuclear_report = None
+    if cfg.pka.nuclear is not None:
+        if not options.dispatch:
+            return Outcome(
+                "partial",
+                str(out),
+                {"nuclear": {"state": "awaiting_dispatch"}},
+            )
+        from matsim_agents.workflows.radiation.nuclear import prepare_nuclear_source
+
+        spectrum_path, nuclear_report = prepare_nuclear_source(
+            cfg.pka.nuclear, out / "nuclear", cfg.potential
+        )
+        if spectrum_path is None:
+            return Outcome("partial", str(out), {"nuclear": nuclear_report})
+        cfg = cfg.model_copy(
+            update={
+                "pka": cfg.pka.model_copy(update={"nuclear": None, "spectrum_file": spectrum_path})
+            }
+        )
+    try:
+        report = run_cascade_investigation(
+            cfg,
+            out,
+            dispatch=options.dispatch,
+            approved_by=options.approved_by,
+            neb_approved_by=options.neb_approved_by,
+        )
+    except GateRefusal as refusal:
+        return Outcome("blocked", str(out), {}, failure_reason=str(refusal))
+    summary = {
+        "classification": report["classification"],
+        "qualification_level": report["gate"]["level"],
+        "n_usable": report["statistics"]["n_usable"],
+        "mean_surviving_frenkel_pairs": report["statistics"]["mean"],
+        "stopping": report["statistics"]["stopping"],
+        "hypothesis_status": report["hypothesis_status"],
+    }
+    state = "complete" if report["statistics"]["n_usable"] else "partial"
+    if nuclear_report is not None:
+        report["nuclear"] = nuclear_report
+        atomic_write_text(out / "report.json", json.dumps(report, indent=2, sort_keys=True))
+        summary["nuclear"] = nuclear_report
+        if nuclear_report["state"] != "complete":
+            state = "partial"
+    if report.get("cascade_sources", {}).get("status") == "unavailable":
+        summary["cascade_sources"] = report["cascade_sources"]
+        state = "partial"
+    elif cfg.cascade_sources is not None and (
+        (cfg.spectrum_coverage is not None and cfg.spectrum_coverage.strategy == "rate_first")
+        or cfg.cascade_sources.species_interstitial_sources
+        or cfg.cascade_sources.species_substitutional_sources
+    ):
+        fractions = [
+            item["source"]["excluded_rate_fraction"]
+            for item in report["cascade_sources"]["observables"].values()
+        ]
+        excluded_fraction = max(fractions, default=0.0)
+        if excluded_fraction > 0:
+            summary["cascade_source_coverage"] = {"excluded_rate_fraction": excluded_fraction}
+            state = "partial"
+    if "defect_discovery" in report:
+        summary["defect_discovery"] = report["defect_discovery"]
+        if report["defect_discovery"]["state"] in {"awaiting_approval", "partial"}:
+            state = "partial"
+    if "cluster_kinetics" in report:
+        summary["cluster_kinetics"] = report["cluster_kinetics"]
+        if report["cluster_kinetics"]["state"] != "complete":
+            state = "partial"
+    return Outcome(state, str(out), summary)
+
+
 # --- registry ---------------------------------------------------------------------------
 
 HANDLERS: dict[str, Handler] = {
@@ -635,6 +800,7 @@ HANDLERS: dict[str, Handler] = {
     "explore": Handler(_explore_preflight, _explore_execute, _explore_resume),
     "alloy-spec": Handler(_alloy_preflight, _alloy_execute),
     "investigation": Handler(_investigation_preflight, _investigation_execute),
+    "cascade": Handler(_cascade_preflight, _cascade_execute, rerun_resumes=True),
 }
 
 # Files that configure something else; `run` explains what to use instead.
@@ -668,6 +834,7 @@ def detect_kind(path: str | Path) -> str:
         return "workflow"
     rules: list[tuple[Callable[[set[str]], bool], str]] = [
         (lambda k: "phase_policy" in k, "investigation"),
+        (lambda k: {"material", "pka", "ensemble", "potential"} <= k, "cascade"),
         (lambda k: "external_tools" in k, "external"),
         (lambda k: k == {"evaluation"}, "finetune-eval"),
         (lambda k: {"selection", "candidates", "reference_alloy"} <= k, "selection-example"),
@@ -719,7 +886,10 @@ def _handler(kind: str, path: Path) -> Handler:
 def _preflight(handler: Handler, target: Path, options: RunOptions) -> Preflight:
     """Run a preflight; a config that cannot load for unset ${VAR}s is blocked, not invalid."""
     try:
-        return handler.preflight(target, options)
+        preflight = handler.preflight(target, options)
+        if options.neb_approved_by and handler is not HANDLERS["cascade"]:
+            preflight.blockers.append("NEB approval applies only to integrated cascade runs")
+        return preflight
     except ValueError:
         missing = unset_variables(load_yaml(target))
         if not missing:
@@ -785,17 +955,35 @@ def _apply(record: RunRecord, outcome: Outcome, handler: Handler) -> None:
     record.resumable = handler.resumable and outcome.state in {"partial", "failed"}
 
 
-def resume(reference: str | Path, *, runs_dir: str | Path | None = None) -> tuple[Path, RunRecord]:
+def resume(
+    reference: str | Path,
+    *,
+    runs_dir: str | Path | None = None,
+    options: RunOptions | None = None,
+) -> tuple[Path, RunRecord]:
     """Continue a resumable run, or re-run a blocked one once its blockers are resolved."""
     roots = [runs_dir] if runs_dir else None
     directory = find_run(reference, roots)
     record = load_record(directory)
+    options = options or RunOptions()
+    handler = HANDLERS.get(record.kind)
+    if options.neb_approved_by and handler is not HANDLERS["cascade"]:
+        raise ValueError("NEB approval applies only to integrated cascade runs")
     if record.state == "complete":
         return directory, record
-    options = RunOptions(mlip_config=Path(record.mlip_config) if record.mlip_config else None)
-    if record.state == "blocked" and record.source:
+    options = RunOptions(
+        mlip_config=Path(record.mlip_config) if record.mlip_config else None,
+        allow_template=options.allow_template,
+        dispatch=options.dispatch,
+        approved_by=options.approved_by,
+        neb_approved_by=options.neb_approved_by,
+    )
+    if (
+        record.state == "blocked"
+        and record.source
+        and not (handler is not None and handler.rerun_resumes and record.native_run_directory)
+    ):
         return run(record.source, runs_dir=directory.parent, options=options)
-    handler = HANDLERS.get(record.kind)
     if handler is None or not handler.resumable:
         raise ValueError(f"{record.kind} runs cannot be resumed; start a new run instead")
     if handler.rerun_resumes:

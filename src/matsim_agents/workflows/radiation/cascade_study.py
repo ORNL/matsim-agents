@@ -12,18 +12,21 @@ import json
 import math
 import time
 from collections.abc import Callable
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
-from ase import Atoms
+from ase import Atom, Atoms
 from ase.build import bulk
 from ase.calculators.calculator import Calculator
 from ase.optimize import LBFGS
 
 from matsim_agents.core.fileio import atomic_write_text
+from matsim_agents.core.hashing import sha256_file
 from matsim_agents.core.seeding import numpy_rng, stream_seed
 from matsim_agents.science.cascade.boundaries import assess_cascade_boundaries
-from matsim_agents.science.cascade.events import CascadeEvent, structure_hash
+from matsim_agents.science.cascade.dynamics import StepControl
+from matsim_agents.science.cascade.events import CascadeEvent, event_from_pka, structure_hash
 from matsim_agents.science.cascade.protocol import (
     analyze_cascade,
     default_phases,
@@ -36,7 +39,8 @@ from matsim_agents.science.cascade.recoil import (
     isotropic_direction,
     sample_family_direction,
 )
-from matsim_agents.science.irradiation.contracts import RecoilSpecies
+from matsim_agents.science.irradiation.contracts import PKASpectrum, RecoilSpecies
+from matsim_agents.science.irradiation.pka_sampling import sample_pka_events
 
 PHASE_DURATIONS_FS = {"threshold": (150.0, 500.0, 1000.0), "cascade": (200.0, 2000.0, 5000.0)}
 SHELL_FRACTION = 0.05
@@ -84,11 +88,35 @@ def relax_positions(atoms: Atoms, fmax: float = 0.02, steps: int = 200) -> float
     return float(np.max(np.linalg.norm(atoms.get_forces(), axis=1)))
 
 
-def run_task(task: dict, calculators: dict[str, Calculator], out_dir: Path) -> dict:
+def run_task(
+    task: dict,
+    calculators: dict[str, Calculator],
+    out_dir: Path,
+    *,
+    spectrum: PKASpectrum | None = None,
+) -> dict:
     """Run one task, write ``task-<id>.json`` and return the record."""
     path = out_dir / f"task-{task['id']:05d}.json"
     if path.exists():
-        return json.loads(path.read_text())
+        cached = json.loads(path.read_text())
+        if "execution_fingerprint" in task and (
+            cached.get("execution_fingerprint") != task["execution_fingerprint"]
+        ):
+            raise ValueError(
+                f"{path} was generated with different settings; use a new output directory"
+            )
+        if task.get("retain_defect_structures"):
+            artifacts = cached.get("defect_structures")
+            if not isinstance(artifacts, dict) or set(artifacts) != {"reference", "final"}:
+                raise ValueError(f"{path} lacks the requested defect structures")
+            for name, artifact in artifacts.items():
+                structure_path = out_dir / artifact["path"]
+                if (
+                    not structure_path.is_file()
+                    or sha256_file(structure_path) != artifact["sha256"]
+                ):
+                    raise ValueError(f"{path}: missing or changed {name} defect structure")
+        return cached
     t0 = time.time()
     seed = int(task["seed"])
     rng = numpy_rng(seed, "task")
@@ -99,32 +127,118 @@ def run_task(task: dict, calculators: dict[str, Calculator], out_dir: Path) -> d
     thermalize(atoms, task["temperature_K"], seed)
     reference = atoms.copy()
     reference.set_velocities(np.zeros((len(atoms), 3)))
-    pka = choose_pka(atoms, task["pka_symbol"], rng)
-    direction = direction_vector(atoms, task["direction"], rng)
-    event = CascadeEvent(
-        event_id=f"study-{task['id']}",
-        parent_material_id=task["label"],
-        parent_structure_hash=structure_hash(atoms),
-        kind="displacement",
-        recoil_species=RecoilSpecies(element=task["pka_symbol"]),
-        parent_species=None,
-        site_index=pka,
-        energy_eV=float(task["energy_eV"]),
-        scenario_id=task["study"],
-        channel="elastic",
-        seed=seed,
-        nuclear_data_provenance="imposed PKA energy for a verification run; no nuclear data",
-        rate_or_probability=1.0,
-        rate_or_probability_basis="imposed, not a physical rate",
-        direction_source="user",
-        direction=tuple(float(x) for x in direction),
-    )
-    ball, spike, cool = PHASE_DURATIONS_FS[task["phase_set"]]
+    if spectrum is None:
+        pka = choose_pka(atoms, task["pka_symbol"], rng)
+        direction = direction_vector(atoms, task["direction"], rng)
+        event = CascadeEvent(
+            event_id=f"study-{task['id']}",
+            parent_material_id=task["label"],
+            parent_structure_hash=structure_hash(atoms),
+            kind="displacement",
+            recoil_species=RecoilSpecies(element=task["pka_symbol"]),
+            parent_species=None,
+            site_index=pka,
+            energy_eV=float(task["energy_eV"]),
+            scenario_id=task["study"],
+            channel="elastic",
+            seed=seed,
+            nuclear_data_provenance="imposed PKA energy for a verification run; no nuclear data",
+            rate_or_probability=1.0,
+            rate_or_probability_basis="imposed, not a physical rate",
+            direction_source="user",
+            direction=tuple(float(x) for x in direction),
+        )
+    else:
+        direction = direction_vector(atoms, task["direction"], rng)
+        sample = sample_pka_events(
+            spectrum,
+            1,
+            seed=seed,
+            lattice_elements=atoms.get_chemical_symbols(),
+            target_bin=tuple(task["target_spectrum_bin"])
+            if "target_spectrum_bin" in task
+            else None,
+        )
+        if sample.excluded_rate_fraction > 1e-12:
+            raise ValueError(f"spectrum includes unplaceable species: {sample.excluded_species}")
+        sampled = sample.events[0]
+        if sampled.site_element is None:
+            raise ValueError("sampled PKA event has no host element")
+        spectrum_index, bin_index = sample.spectrum_bins[0]
+        spectrum_entry = spectrum.spectra[spectrum_index]
+        parent_site = choose_pka(atoms, sampled.site_element, rng)
+        pka = parent_site
+        kind = spectrum_entry.product_kind or "displacement"
+        channel = task["spectrum_channel"]
+        if kind == "emitted_light_ion":
+            offset = task.get("emission_offset_A")
+            if offset is None:
+                raise ValueError("an emitted ion requires an explicit emission offset")
+            atoms.append(
+                Atom(
+                    sampled.species.element,
+                    position=atoms.positions[parent_site] + offset * direction,
+                )
+            )
+            pka = len(atoms) - 1
+        if kind != "displacement":
+            channel = spectrum_entry.reaction
+        elif channel == "reaction_products":
+            channel = "elastic" if spectrum_entry.reaction == "(n,elastic)" else "inelastic"
+        if channel is None:
+            raise ValueError("reaction product has no reaction channel")
+        sampled = sampled.model_copy(update={"site_index": pka})
+        event = event_from_pka(
+            sampled,
+            atoms,
+            parent_material_id=task["label"],
+            channel=channel,
+            seed=seed,
+            nuclear_data_provenance=f"saved spectrum sha256:{task['spectrum_sha256']}",
+            scenario_id=spectrum.scenario.scenario_id,
+            rate_basis="sampled_species_energy_bin_probability",
+            kind=kind,
+            parent_species=spectrum_entry.parent if kind != "displacement" else None,
+            parent_site_index=parent_site if kind != "displacement" else None,
+            emission_offset_A=task.get("emission_offset_A")
+            if kind == "emitted_light_ion"
+            else None,
+        )
+        task = {
+            **task,
+            "pka_symbol": event.recoil_species.element,
+            "energy_eV": event.energy_eV,
+            "recoil_species": event.recoil_species.key,
+            "event_probability": event.rate_or_probability,
+            "event_probability_basis": event.rate_or_probability_basis,
+            "event_id": event.event_id,
+            "spectrum_bin": list(sample.spectrum_bins[0]),
+            "spectrum_bin_low_mev": spectrum_entry.bin_low_mev[bin_index],
+            "spectrum_bin_high_mev": spectrum_entry.bin_high_mev[bin_index],
+            **(
+                {
+                    "reaction": spectrum_entry.reaction,
+                    "product_kind": kind,
+                    "parent_species": spectrum_entry.parent.key,
+                    "parent_site_index": parent_site,
+                }
+                if spectrum_entry.product_kind is not None and spectrum_entry.parent is not None
+                else {}
+            ),
+        }
+    boundary_reference = atoms.copy()
+    ball, spike, cool = task.get("phase_durations_fs") or PHASE_DURATIONS_FS[task["phase_set"]]
+    phases = default_phases(ball, spike, cool)
+    if "step_controls" in task:
+        controls = task["step_controls"]
+        phases = tuple(
+            replace(phase, control=StepControl(**controls[phase.name])) for phase in phases
+        )
     result = run_protocol(
         atoms,
         event,
         direction=tuple(float(x) for x in direction),
-        phases=default_phases(ball, spike, cool),
+        phases=phases,
         boundary_mask=shell_mask(atoms),
         boundary_target_K=float(task["temperature_K"]),
         require_level=None,
@@ -138,7 +252,7 @@ def run_task(task: dict, calculators: dict[str, Calculator], out_dir: Path) -> d
         cluster_justification="second-neighbour distance of the cubic host, a modelling choice",
     )
     bounds = assess_cascade_boundaries(
-        reference, result.final_atoms, pka_index=pka, boundary_mask=shell_mask(atoms)
+        boundary_reference, result.final_atoms, pka_index=pka, boundary_mask=shell_mask(atoms)
     )
     s = analysis.summary
     record = {
@@ -167,6 +281,21 @@ def run_task(task: dict, calculators: dict[str, Calculator], out_dir: Path) -> d
         "caveats": list(analysis.caveats),
         "wall_s": time.time() - t0,
     }
+    if task.get("retain_defect_structures"):
+        from ase.io.jsonio import encode
+
+        structures = out_dir / f"task-{task['id']:05d}-structures"
+        structures.mkdir(parents=True, exist_ok=True)
+        artifacts = {}
+        for name, atoms_to_save in (("reference", reference), ("final", result.final_atoms)):
+            destination = structures / f"{name}.json"
+            atomic_write_text(destination, encode(atoms_to_save))
+            artifacts[name] = {
+                "path": str(destination.relative_to(out_dir)),
+                "sha256": sha256_file(destination),
+            }
+        record["defect_structures"] = artifacts
+        record["wigner_seitz"] = asdict(analysis.ws)
     atomic_write_text(path, json.dumps(record))
     return record
 
@@ -216,7 +345,7 @@ def plan_cascades(
     element: str,
     a: float,
     sizes: list[int],
-    energy_eV: float,
+    energy_eV: float | None,
     realizations: int,
     short_range: str,
     *,

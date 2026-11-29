@@ -30,6 +30,7 @@ class SamplingResult:
     excluded_rate_fraction: float
     excluded_species: tuple[str, ...]
     time_basis: str
+    spectrum_bins: tuple[tuple[int, int], ...]
 
 
 def _site_lookup(lattice_elements: Sequence[str]) -> dict[str, np.ndarray]:
@@ -48,12 +49,16 @@ def sample_pka_events(
     neighbors: Sequence[Sequence[int]] | None = None,
     within_bin: Literal["uniform", "log"] = "uniform",
     stream: str = "pka",
+    target_bin: tuple[int, int] | None = None,
 ) -> SamplingResult:
     """Draw ``n_events`` PKAs on a lattice.
 
     ``lattice_elements[i]`` is the element at site ``i``. Spectrum entries whose parent element
     has no site in the lattice (for example emitted H or He) cannot be placed; they are excluded
-    and the excluded share of the total rate is reported rather than hidden.
+    and the excluded share of the total rate is reported rather than hidden. ``target_bin``
+    selects an explicit (spectrum index, bin index) for coverage, not a physical event sample;
+    its event probability remains the spectrum probability normalized over placeable species,
+    and no event times are given.
     """
     if n_events < 0:
         raise ValueError("n_events must be non-negative")
@@ -84,9 +89,21 @@ def sample_pka_events(
     probabilities = weights / weights.sum()
 
     rng = numpy_rng(seed, stream)
-    choices = rng.choice(len(probabilities), size=n_events, p=probabilities)
+    if target_bin is None:
+        choices = rng.choice(len(probabilities), size=n_events, p=probabilities)
+    else:
+        species_index, bin_index = target_bin
+        if not 0 <= species_index < len(spectrum.spectra):
+            raise ValueError(f"invalid target spectrum index {species_index}")
+        entry = spectrum.spectra[species_index]
+        if entry not in placeable:
+            raise ValueError("target spectrum species cannot be placed on the lattice")
+        key = (placeable.index(entry), bin_index)
+        if key not in flat_index:
+            raise ValueError(f"target bin {target_bin} is absent or has zero production")
+        choices = np.full(n_events, flat_index.index(key), dtype=int)
 
-    per_atom = spectrum.rate_basis == RATE_BASIS_PER_ATOM_PER_S
+    per_atom = spectrum.rate_basis == RATE_BASIS_PER_ATOM_PER_S and target_bin is None
     event_rate = kept_total * len(lattice_elements) if per_atom else None
 
     events: list[PKAEvent] = []
@@ -126,7 +143,20 @@ def sample_pka_events(
         events=tuple(events),
         excluded_rate_fraction=1.0 - kept_total / total_all,
         excluded_species=tuple(sorted({s.species.key for s in excluded})),
-        time_basis="per_target_atom_per_s" if per_atom else "unspecified",
+        time_basis=(
+            "targeted_not_physical_time"
+            if target_bin is not None
+            else "per_target_atom_per_s"
+            if per_atom
+            else "unspecified"
+        ),
+        spectrum_bins=tuple(
+            (
+                spectrum.spectra.index(placeable[flat_index[int(choice)][0]]),
+                flat_index[int(choice)][1],
+            )
+            for choice in choices
+        ),
     )
 
 

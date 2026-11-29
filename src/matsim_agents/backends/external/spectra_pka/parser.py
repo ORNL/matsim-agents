@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from matsim_agents.backends.external.spectra_pka.config import CampaignSpec
 from matsim_agents.science.irradiation.contracts import (
     RATE_BASIS_PER_ATOM_PER_S,
     ContractError,
@@ -38,7 +39,7 @@ _FLOAT = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eEdD][+-]?\d+)?$")
 # bracketed daughter is the recoiling nuclide. The "<el> [ daughter ] from [ parent ]" form is
 # kept for older outputs.
 _CHANNEL = re.compile(
-    r"^#\s*(?:\((?P<rxn>[^)]*)\)\s*[A-Za-z]+\s+matrix|(?P<pka>[A-Za-z]+))\s*"
+    r"^#\s*(?:\((?P<rxn>[^)]*)\)\s*(?P<product>[A-Za-z0-9]+)\s+matrix|(?P<pka>[A-Za-z]+))\s*"
     r"\[\s*(?P<dau>[A-Za-z]+)(?P<dnum>\d*)\s*\]\s*"
     r"from\s*\[\s*(?P<par>[A-Za-z]+)(?P<pnum>\d+)\s*\]",
 )
@@ -82,6 +83,7 @@ class Block:
     parent_mass_number: int | None = None
     daughter: str | None = None
     reaction: str | None = None
+    product: str | None = None
     mt: int | None = None
 
 
@@ -103,6 +105,95 @@ class ParsedOutput:
 
     def of_kind(self, kind: BlockKind) -> tuple[Block, ...]:
         return tuple(b for b in self.blocks if b.kind is kind)
+
+
+@dataclass(frozen=True)
+class ReactionProduct:
+    """One raw reaction-product spectrum, weighted by its parent atom fraction.
+
+    Individual entries are not necessarily exclusive: inclusive and partial reaction
+    matrices may overlap. They must not be summed without resolving that overlap.
+    """
+
+    index: int
+    reaction: str
+    product: str
+    parent: RecoilSpecies
+    species: RecoilSpecies | None
+    bin_low_mev: tuple[float, ...]
+    bin_high_mev: tuple[float, ...]
+    rates_per_target_atom_per_s: tuple[float, ...]
+
+
+def reaction_products(parsed: ParsedOutput, campaign: CampaignSpec) -> tuple[ReactionProduct, ...]:
+    """Recover product identity and whole-material weighting from raw channel blocks.
+
+    Rates remain separate, not a sampleable event distribution. In particular, output labels
+    do not establish that inclusive and partial matrices are mutually exclusive.
+    """
+    if campaign.derive_channels or campaign.options.do_mtd_sums:
+        raise ParseError("reaction products require explicit channels and do_mtd_sums=false")
+    if campaign.flux.norm_type == 3:
+        raise ParseError("reaction product rates require flux_norm_type 1 or 2")
+    if not campaign.flux.absolute and campaign.flux.rescale_value is None:
+        raise ParseError("reaction product rates require an absolute flux or rescale_value")
+    fractions = {
+        (channel.parent_ele, channel.parent_num): float(f"{channel.atom_fraction:.10f}")
+        for channel in campaign.channels
+    }
+    total = math.fsum(fractions.values())
+    if total <= 0:
+        raise ParseError("staged parent atom fractions have zero total")
+    result = []
+    seen: set[int] = set()
+    for block in parsed.of_kind(BlockKind.CHANNEL):
+        if block.index is None or block.index in seen:
+            raise ParseError("reaction product blocks require unique indexes")
+        seen.add(block.index)
+        if block.parent_element is None or block.parent_mass_number is None:
+            raise ParseError(f"parent identity missing from block {block.index}")
+        key = (block.parent_element, block.parent_mass_number)
+        if key not in fractions:
+            raise ParseError(f"unconfigured parent in reaction block: {key}")
+        if block.reaction is None or block.product is None:
+            raise ParseError(f"reaction/product identity missing from block {block.index}")
+        if not block.rows:
+            raise ParseError(f"reaction product block {block.index} has no rows")
+        try:
+            species = (
+                RecoilSpecies(element=block.recoil_element, mass_number=block.recoil_mass_number)
+                if block.recoil_element not in (None, "unknown")
+                and block.recoil_mass_number is not None
+                else None
+            )
+            parent = RecoilSpecies(element=key[0], mass_number=key[1])
+            weighted = tuple(row[2] * fractions[key] / total for row in block.rows)
+            if any(not math.isfinite(rate) or rate < 0 for rate in weighted):
+                raise ValueError("invalid reaction product rate")
+            SpeciesSpectrum(
+                species=species or parent,
+                parent=parent,
+                bin_low_mev=tuple(row[0] for row in block.rows),
+                bin_high_mev=tuple(row[1] for row in block.rows),
+                rates=weighted,
+            )
+            result.append(
+                ReactionProduct(
+                    index=block.index,
+                    reaction=block.reaction,
+                    product=block.product,
+                    parent=parent,
+                    species=species,
+                    bin_low_mev=tuple(row[0] for row in block.rows),
+                    bin_high_mev=tuple(row[1] for row in block.rows),
+                    rates_per_target_atom_per_s=weighted,
+                )
+            )
+        except ValueError as exc:
+            raise ParseError(f"invalid reaction product block {block.index}: {exc}") from exc
+    if not result:
+        raise ParseError("no reaction product blocks")
+    return tuple(result)
 
 
 def parse_number(token: str) -> float:
@@ -154,6 +245,7 @@ def _classify(comments: list[str]) -> tuple[BlockKind, dict]:
             }
             if m["rxn"] is not None:
                 ident["reaction"] = f"({m['rxn']})"
+                ident["product"] = m["product"].lower()
                 if m["dnum"]:
                     ident["recoil_mass_number"] = int(m["dnum"])
             return BlockKind.CHANNEL, ident
@@ -341,9 +433,11 @@ __all__ = [
     "IndexEntry",
     "ParseError",
     "ParsedOutput",
+    "ReactionProduct",
     "parse_indexes",
     "parse_number",
     "parse_output_file",
     "parse_output_text",
+    "reaction_products",
     "to_pka_spectrum",
 ]

@@ -349,6 +349,8 @@ def load_spectrum_file(
         value_kind = doc.get("value_kind", value_kind)
         absolute = doc.get("normalization", "absolute" if absolute else "normalized") == "absolute"
         identity = doc.get("identity", identity)
+        if isinstance(doc.get("provenance"), dict):
+            meta["provenance"] = doc["provenance"]
     else:
         raise SpectrumError(f"{source}: unsupported spectrum format {kind!r}")
     return from_groups(

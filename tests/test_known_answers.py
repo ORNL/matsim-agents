@@ -161,21 +161,69 @@ def test_invalid_tier_is_rejected_before_running(tmp_path):
 
 
 def test_live_tier_uses_the_launcher_override(tmp_path):
+    suite = _copy_suite(tmp_path)
+    contract_path = suite / "contracts" / "si-step-limited.yaml"
+    contract = yaml.safe_load(contract_path.read_text())
+    original = contract["methods"]["dft"]["pseudo_dir"]
+    pseudo = str(suite / "replay" / "pseudopotentials")
+    contract["methods"]["dft"]["pseudo_dir"] = pseudo
+    contract_path.write_text(yaml.safe_dump(contract, sort_keys=False))
     fake = tmp_path / "fake_pw.py"
-    replay = SUITE / "replay" / "si-step-limited"
+    replay = suite / "replay" / "si-step-limited"
     fake.write_text(
         "import runpy, sys\n"
-        f"sys.argv = [sys.argv[0], {str(replay)!r}, *sys.argv[1:]]\n"
+        f"sys.argv = [sys.argv[0], {str(replay)!r}, *sys.argv[1:], {original!r}, {pseudo!r}]\n"
         f"runpy.run_path({str(REPLAYER)!r}, run_name='__main__')\n"
     )
     result = run_known_answers(
-        SUITE,
+        suite,
         tier="live",
         output_dir=tmp_path / "out",
         cases=["si-step-limited"],
         launcher=[sys.executable, str(fake), "{work_dir}", "{input}"],
     )
     assert result.tier == "live" and result.passed
+
+
+def test_replay_rejects_non_path_input_changes_with_relocated_pseudopotentials(tmp_path):
+    recorded = SUITE / "replay" / "si-step-limited" / "relax-dft-000"
+    work = tmp_path / recorded.name
+    work.mkdir()
+    original = "/global/common/software/nersc9/espresso/pseudo"
+    pseudo = str(tmp_path / "pseudo")
+    input_path = work / "pw.in"
+    input_path.write_text(
+        (recorded / "pw.in")
+        .read_text()
+        .replace(original, pseudo)
+        .replace("ecutwfc     = 45", "ecutwfc     = 46")
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPLAYER),
+            str(recorded.parent),
+            str(work),
+            str(input_path),
+            original,
+            pseudo,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0 and "differs from the recorded" in proc.stderr
+
+
+def test_replay_fails_if_synthetic_pseudopotential_is_missing(tmp_path):
+    suite = _copy_suite(tmp_path)
+    (suite / "replay" / "pseudopotentials" / "Si.pbe-nl-rrkjus_psl.1.0.0.UPF").unlink()
+    result = run_known_answers(
+        suite, tier="replay", output_dir=tmp_path / "out", cases=["si-step-limited"]
+    )
+    assert not result.passed
+    assert result.verdicts[0].status.value == "failed_infrastructure"
+    assert any("pseudopotential" in reason.lower() for reason in result.verdicts[0].reasons)
 
 
 def test_out_of_window_observable_fails(tmp_path):

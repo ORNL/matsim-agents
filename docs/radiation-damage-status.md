@@ -4,6 +4,380 @@ This page separates what is implemented and unit-tested from what is scientifica
 Nothing here is numerically validated: no production DFT or MLIP result, no validated SPECTRA-PKA
 result (one software smoke run only), and no kinetic prediction exists. Unit tests establish software behaviour only.
 
+## Pure-W integrated workflow smoke test
+
+The [pure-W example](../examples/radiation_damage/integrated_w_eam4_demo.yaml) uses the
+[Marinica et al. 2013 EAM4 potential](https://doi.org/10.1088/0953-8984/25/39/395502),
+developed for radiation defects and dislocations in tungsten. The
+[NIST entry](https://www.ctcms.nist.gov/potentials/entry/2013--Marinica-M-C-Ventelon-L-Gilbert-M-R-et-al--W-4/)
+identifies the distributed `w_eam4.fs` as the EAM4 parameter set and says the author
+permitted NIST to post it. The file is not bundled here; that permission is not a general
+redistribution license. Its SHA-256 is
+`f7347150e02cae5def044eab6a0044cfb08603a951e9e1c5dd692b6ce2f2874e`.
+It covers W only, not W alloys or gas species. ASE reads the original EAM/FS file without
+an added ZBL correction; the collision-region behavior has not been qualified.
+
+To reproduce from the repository root, copy the example to a work directory and download
+the original alongside it:
+
+```bash
+mkdir -p w-eam4-demo
+cp examples/radiation_damage/integrated_w_eam4_demo.yaml w-eam4-demo/
+curl -fL 'https://www.ctcms.nist.gov/potentials/Download/2013--Marinica-M-C-Ventelon-L-Gilbert-M-R-et-al--W-4/1/w_eam4.fs' -o w-eam4-demo/w_eam4.fs
+sha256sum w-eam4-demo/w_eam4.fs
+matsim-agents run w-eam4-demo/integrated_w_eam4_demo.yaml --runs-dir w-eam4-demo/runs --dispatch
+```
+
+The loader checks the hash and elemental coverage before running. Task records carry a
+configuration fingerprint so incompatible cached tasks are refused. The report links to
+the evidence ledger and hypothesis revision; the potential hash is in the ledger's method
+record. All executions of this integration are exploratory; production is refused even
+when a supplied qualification record claims the necessary level.
+
+A real-file software smoke run completed through the generic runner: two 54-atom, 10 eV
+recoils, three phases of 0.1 fs each, with the gate `UNASSESSED` and the stopping budget
+exhausted. Both passed the implemented numerical and boundary checks and produced zero
+detected Frenkel pairs. These tiny, unequilibrated, imposed-recoil runs have no electronic
+stopping and are far too short to establish a surviving-defect yield or validate a
+potential, boundary condition, ensemble or cascade prediction. A passing heuristic is
+not independent scientific qualification. A fusion-spectrum source and production readiness
+remain unestablished.
+
+The exploratory cascade runner also accepts `potential.backend: mlip` with an `mlip` block.
+Its `checkpoint` must equal the configured MLIP's model identifier. Declare whether the model
+has native short-range repulsion using `native_short_range`; additive `zbl` additionally needs
+`short_range_justification` and is refused for a model declaring native repulsion. Local model
+files are hashed for restart and provenance. This is not a cascade qualification, and does not
+by itself enable active learning.
+
+The integrated runner can alternatively read a saved JSON `DisplacementSpectrum` through
+`pka.spectrum_file` instead of `pka.energy_eV`. The JSON has a `channel` (`elastic` or
+`inelastic`) and a `spectrum` containing the structured `PKASpectrum` contract. The channel
+must be established by the source, not guessed: each species must identify the same explicit
+parent and recoil isotope, and the scenario composition must match the simulated cell.
+The global SPECTRA-PKA spectrum omits parent and channel information, so it is refused rather
+than automatically labelled elastic. This saved-spectrum path does not launch nuclear software.
+The source hash, channel and sampled events are recorded; a changed file prevents task reuse.
+Sampling uses elemental masses and assigns sites by element, not isotope. Recoils are placed
+on a matching element in the central 40% of each cell axis, outside the thermostatted shell;
+if no such site exists the run fails rather than changing the spectrum. Spectrum-based runs
+created before central-site placement must start in a new directory. Excluding unstable or
+boundary-contaminated trajectories may bias spectrum-averaged statistics. This path is
+exploratory, and its source declaration is not independently validated.
+
+Alternatively, `pka.nuclear` prepares a reaction-resolved spectrum automatically:
+
+```yaml
+pka:
+  temperature_K: 300
+  direction: iso
+  nuclear:
+    spectra_pka_config: spectra-pka.yaml
+    openmc_config: transport.yaml  # omit to use the flux in spectra-pka.yaml
+    emission_offset_A: 1.0       # illustrative only; justify for the chosen system
+    emission_justification: illustrative independent-product placement
+```
+
+Paths are relative to the cascade config. For a supplied spectrum, configure `campaign.flux`
+in the SPECTRA-PKA file. For OpenMC, `campaign.flux` can be omitted: the generated tally
+replaces it. Set `do_mtd_sums: false`, `do_global_sums: true`, and local SPECTRA-PKA execution.
+`matsim-agents run CONFIG` only previews the nuclear stage;
+`matsim-agents resume RUN_ID --dispatch` launches it and cascades. Existing separate DFT and
+NEB approval requirements still apply. OpenMC requires its Python package, executable and
+nuclear data in the runtime environment.
+
+The runner records a nuclear report, raw outputs and restart hashes. Changed inputs or preserved
+artifacts are refused on resume. Unknown or unsupported products and known potential-coverage
+gaps are reported and make the run partial; if no products remain, no cascades are launched.
+Inclusive or overlapping matrices are not summed, and the report's excluded block rates must
+not be added indiscriminately. MLIP element coverage may be unknown rather than verified.
+For emitted H/He, an explicit positive offset and justification are required. The ion is
+placed separately from its parent along its sampled direction; daughter and emitted-ion
+cascades are independent, uncorrelated approximations. They do not reconstruct a full nuclear
+event. Elemental average masses, not isotope masses, are used. OpenMC flux uncertainty,
+reaction-product correlations, and cascade model error are not propagated. None of these
+calculations is scientifically qualified.
+
+For optional supplementary rare-bin coverage, set
+`spectrum_coverage.coverage_cascades` to a positive maximum number of extra cascades.
+After the rate-sampled ensemble, the runner targets positive-rate bins not represented by
+a stable, boundary-clean trajectory, rarest first. A failed or boundary-contaminated
+targeted run does not cover its bin and may be retried within the budget; the report lists
+bins still uncovered. When `cascade_sources` is configured, coverage instead targets the
+requested minimum number of usable realizations per bin. These targeted
+runs are excluded from the ensemble statistics. Both sets of runs retain reference and
+final geometries and Wigner-Seitz assignments, with checksums verified on restart. The
+geometries are unqualified and may contain thermal or ambiguous assignments.
+
+For rate-weighted coverage, set `spectrum_coverage.strategy: rate_first` and optionally
+`max_failed_attempts_per_bin` (default 2). The highest-rate bins needing usable realizations
+are tried first; after the failure limit the scheduler moves on. The report records failures
+and uncovered bins. The default `legacy` strategy preserves the original rarest-first behavior.
+With rate-first coverage or species sources, the generic runner marks a source with excluded
+rates as partial. No strategy makes uncovered rates disappear from source uncertainty or
+qualification.
+
+The optional `step_controls` block sets `max_displacement_A`, `dt_min_fs`, `dt_max_fs`, and
+`max_steps` separately for `ballistic`, `thermal_spike`, and `cooling`. All three phases
+must be supplied. A smaller time-step floor can permit high-energy recoils to satisfy the
+displacement criterion but may require many more steps; hitting the floor while violating
+the criterion still marks the trajectory unstable. These controls are fingerprinted for
+restart and are numerical settings, not physical validation or a substitute for electronic
+stopping, a qualified potential, or a sufficiently large cell.
+
+Optional `cascade_sources` derives per-energy-bin yields from all stable, boundary-clean
+cascades, including zero-defect and supplementary targeted runs—not just selected DFT
+candidates. Configure `observables` (`vacancies`, `interstitials`, or `frenkel_pairs`),
+`minimum_bin_realizations` (at least two), `on_uncovered` (`error` or `exclude`), and
+`spectrum_relative_sigma`. The spectrum must provide a per-target-atom-per-second rate basis.
+The report includes bin estimates, source uncertainty and the excluded rate fraction. It
+refuses multiple isotope spectra for the same element on the legacy element-only path;
+reaction-resolved yields instead match each parent/reaction/product spectrum separately.
+Excluding bad cascades and
+adaptive stopping can bias yields or intervals; no model error is propagated.
+
+An optional `cluster_sources` mapping can turn a reported observable into the existing
+cluster-dynamics source contract. Each mapping supplies a matching unit-defect `state`,
+`n_target_atoms`, and `reservoir`. Frenkel-pair counts cannot be mapped to a paired cluster
+state by themselves because the count does not establish a bound pair. This prepares a source;
+it does not run cluster dynamics, and the cluster-source contract does not carry the yield uncertainty.
+Unit-defect mappings are refused if a contributing cascade contains a cluster of that defect
+type; the underlying cluster assignment uses the cascade-analysis cutoff.
+Species-free interstitial mappings are unavailable for spectra with gas or element-changing
+transmutation products unless explicit species mappings are supplied. Gas-containing pair
+classes are not mapped to species-free pair states. The affected source and kinetics are
+reported partial rather than treating gas as a host interstitial.
+
+For exploratory species-aware sources, configure `species_interstitial_sources` and
+`species_substitutional_sources` under `cascade_sources`. For example, in a host without
+He or Cr, mappings may contain:
+
+```yaml
+species_interstitial_sources:
+  He:
+    state: {n_vacancies: 0, n_helium: 1, n_hydrogen: 0, environment: interstitial}
+    n_target_atoms: 1000
+    reservoir: cascade
+  Cr:
+    state: {n_vacancies: 0, n_interstitials: 1, n_helium: 0, n_hydrogen: 0, solutes: {Cr: 1}, environment: interstitial}
+    n_target_atoms: 1000
+    reservoir: cascade
+species_substitutional_sources:
+  Cr:
+    state: {n_vacancies: 0, n_helium: 0, n_hydrogen: 0, solutes: {Cr: 1}, environment: substitutional}
+    n_target_atoms: 1000
+    reservoir: cascade
+```
+
+Request the `interstitials` observable and include all mapped states in `cluster_kinetics.states`;
+select all configured classes via `cluster_kinetics.species_source_classes`, for example
+`[interstitial:He, interstitial:Cr, substitutional:Cr]`. Their target-atom counts must match
+the other selected sources. Transmutation products require both interstitial and substitutional
+mappings; an emitted ion that occupies a substitutional site also requires its substitutional
+mapping. Mapped elements must be absent from the host composition: otherwise product and host
+atoms cannot be separated by element. Ambiguous assignments, unmapped species, clustered
+interstitials, and combination with geometric pair sources are refused. The raw interstitial
+observable remains total; the mapped host-interstitial source excludes separately counted
+species. Substitutional states do not track the displaced host inventory. These geometric
+assignments and linear kinetics are unqualified; omitted spectrum rates make species kinetics
+partial, and isotope identity and source covariance are not represented.
+
+An optional `cascade_sources.pair_source` classifies multiple Wigner-Seitz pairs per cascade.
+For example:
+
+```yaml
+pair_source:
+  n_target_atoms: 1000
+  reservoir: cascade
+  justification: illustrative geometric classes, not evidence of binding
+  classes:
+    - name: near
+      vacancy_element: Fe
+      interstitial_element: Fe
+      min_separation_A: 2.0
+      max_separation_A: 4.0
+```
+
+Classes use half-open separation intervals and must not overlap for the same element pair.
+These numbers are illustrative. Structures and Wigner-Seitz evidence are checked against
+retained artifacts; ambiguous site assignments or classified members of larger like-defect
+clusters are refused. The existing minimum-total-distance matching is geometric, can be
+non-unique, and does not prove binding or common origin. Pairs outside the classes remain
+unpaired for this model. Reports retain total defect yields but subtract every classified pair
+once from each configured unit-vacancy and unit-interstitial source. Pair-class estimates use
+all eligible cascades in each covered spectrum bin, not only AL-selected paths.
+
+Optional `defect_discovery` connects these structures to resumable active-learning
+iterations. It requires `spectrum_coverage` and an `active_learning_config_file` (relative
+paths are resolved against the cascade config). Set `max_dft_candidates`, `rare_bin_quota`,
+`high_damage_quota`, `max_neb_preparations`, `magnetic_survey`, `magnetic_nn_cutoff_A`, and
+`neb` (QE NEB settings, illustrated by the `qe` block in [the NEB example](../examples/radiation_damage/neb_vacancy_hop.example.yaml)). The
+rare-bin and high-damage quotas must each be positive and together leave at least one
+uncertainty slot. The AL config must use QE, resumable iterations, a non-random
+uncertainty strategy and `min_uncertainty_eV_per_A: 0`. Its `n_select` is a geometry
+budget and must cover those slots. Its `max_dft_calculations` is a hard attempt budget,
+including failed and interrupted attempts, and must cover all magnetic states for every
+reserved geometry. Increase it in advance if retries are needed. Training references must
+be supplied as a precomputed manifest: automatic elemental-reference DFT is refused here
+because it is not counted by this campaign's attempt budget.
+
+For multiple iterations, `promoted_cascade` must explicitly declare `native_short_range`
+and `short_range` (`none` or `zbl`); additive ZBL also requires
+`short_range_justification`. Later rounds use the promoted AL model for cascades; if no model
+has been promoted they retain the initial cascade potential. If a later promotion is refused,
+the last promoted model remains in use. Each round has separate cascade files and seed streams,
+while DFT attempts and the hard budget are shared across the campaign. A round stops before
+running cascades when the remaining attempt budget cannot cover the required selection quotas
+and their magnetic states. Promotion retains the existing training and comparison gates.
+
+The pipeline excludes unstable or boundary-contaminated cascades, ambiguous Wigner-Seitz
+assignments and structures without observed defects. It first reserves the rarest represented
+bins, then the largest observed defect counts, and selects remaining slots by AL uncertainty.
+The rare and damage reservations intentionally override the normal acquisition diversity
+filter; uncertainty must actually be available for the remaining slots. Rate-sampled
+trajectories are not weighted a second time. Targeted coverage trajectories and selected
+structures are never used as an unbiased spectrum average. `discovery.json` records
+unselected represented bins and reasons for rejected structures.
+
+`magnetic_survey.elements` supplies per-element `moment_muB` and
+`qe_starting_magnetization`; `magnetic_nn_cutoff_A` defines the parent nearest-neighbour
+graph. A structure containing a surveyed element is labelled from nonmagnetic,
+ferromagnetic and two-sublattice antiferromagnetic starting states. If the parent graph
+cannot support that AFM initialization, the calculation fails explicitly. Only the lowest
+energy state is added to the dataset, and only after all three states converge; all attempts
+and their magnetic identities remain archived. This is a collinear starting-state survey,
+not proof of the magnetic ground state. With no surveyed element in the structure, only
+the nonmagnetic state is run. Existing training, elemental-reference and promotion gates
+still apply; enabling this handoff does not itself enable training.
+
+The initial `matsim-agents run` prepares a preview and does not dispatch DFT. After review,
+use `matsim-agents resume RUN_ID --dispatch --approved-by NAME` to run the approved
+campaign. The approval is recorded against the campaign inputs and attempt budget and applies
+to all its rounds; an interrupted run can be continued with `resume RUN_ID --dispatch`.
+A dispatched run can also be started directly with both options.
+Only unambiguous single Frenkel pairs whose interstitial and vacancy atom identities match
+are proposed for direct recombination; other mechanisms are explicitly reported unsupported.
+The NEB base config must be nonmagnetic (`nspin: 1` without starting magnetizations); the
+survey supplies separate NM, FM and AFM paths with matching atom-ID-keyed starting
+polarizations at both endpoints. These are initializations, not constraints on the converged
+magnetic state. `max_neb_preparations` counts individual state paths; a geometry is skipped
+unless its entire survey fits in the remaining budget. Preparation does not dispatch NEB.
+
+An optional `defect_discovery.neb_execution` block enables the later checked stage:
+
+```yaml
+neb_execution:
+  max_endpoint_checks: 12
+  max_neb_attempts: 3
+  mlip_fmax_eV_per_A: 0.02
+  mlip_max_steps: 200
+  qe_fmax_eV_per_A: 0.05
+  neb_timeout_sec: 7200
+```
+
+These are illustrative limits, not convergence recommendations. After AL completes, the run
+remains partial until NEB is separately approved with
+`matsim-agents resume RUN_ID --dispatch --neb-approved-by NAME`. The previously recorded AL
+approver remains separate; repeat the NEB approver when resuming this stage. Only AL-selected,
+successfully prepared paths are eligible, and an incomplete discovery blocks this stage.
+Each endpoint is relaxed with the latest promoted AL
+model (or the incumbent if no model was promoted), then checked with a QE SCF using the path's
+own electronic and magnetic settings. The relaxed geometry must retain the intended Frenkel
+pair/recombination, and both endpoint force checks must pass. A failed state is reported without
+preventing other passing states from running. MLIP convergence and QE single-point checks are
+not QE endpoint relaxation or numerical qualification.
+
+The endpoint-check and NEB attempt caps are separate from AL's DFT budget. Failed and interrupted
+attempts count; completed work is reused only after checking recorded artifact hashes. Approval
+is bound to the selected paths, model, input files, execution settings and limits. NEB output is
+at most `converged_unqualified`: image count, supercell, saddle and magnetic-state sensitivity
+still need assessment. No physically qualified barrier or defect yield is established here.
+
+### Exploratory cluster kinetics
+
+Optional `cluster_kinetics` runs the existing fixed-temperature, linear cluster master
+equation using explicitly mapped `cascade_sources.cluster_sources`. For example, with a
+vacancy source already configured for the `bulk` unit-vacancy state:
+
+```yaml
+cluster_kinetics:
+  source_round: 0
+  states:
+    - {n_vacancies: 1, n_interstitials: 0, n_helium: 0, n_hydrogen: 0, environment: bulk}
+  source_observables: [vacancies]
+  initial_populations: {}
+  duration_s: 100
+  sinks:
+    - {state_key: "V1He0H0@bulk", rate_per_s: 0.01, sink: surface, basis: illustrative}
+```
+
+The source mapping must use the same state and target-atom count for every selected source.
+Durations, initial populations, sinks, and any `reactions` are user-supplied; the numbers
+above are illustrative, not physical recommendations. Reactions require explicit rate or
+barrier evidence and pass the existing inventory and temperature checks. `source_round` is
+required: `0` selects the initial cascade ensemble, and a positive value selects that completed
+active-learning feedback round. `cascade_source_rounds` reports each round separately with its
+potential identity and execution fingerprint; rounds are never pooled. A selected round that
+has not completed or lacks the coverage required by `on_uncovered` leaves kinetics partial
+without substituting another round. An explicit `exclude` policy can still omit uncovered bins,
+and its excluded rate fraction is reported. A promotion after the last cascade round does not
+itself create a source for the newly promoted model.
+
+To use checked NEB evidence, add states for a single Frenkel pair and its recombined endpoint,
+then add a mapping for each intended magnetic path:
+
+```yaml
+neb_mappings:
+  - selection_index: 0
+    magnetic_state: nonmagnetic
+    initial_state_key: "V1He0H0I1@pair-nm"
+    final_state_key: "V0He0H0@recombined"
+    attempt_frequency_hz: 1.0e12
+    prefactor_note: illustrative user-supplied frequency
+```
+
+`selection_index` is zero-based among unique candidates in the checked NEB report's `paths`,
+including unprepared candidates; alternatively specify a `candidate_id` instead. Each mapped
+path needs its own initial cluster state, so magnetic alternatives are not silently combined.
+Its checked artifact hashes, pathway and barrier are verified before import. Missing or failed
+mapped paths are reported and make kinetics partial; available paths still run. The recombined
+state counts completed pair events, not the physical number of pristine lattice sites.
+
+To inject geometric pair classes, set `pair_source_classes` to all configured class names and
+provide one `neb_mappings` entry per class for **each** of `nonmagnetic`, `ferromagnetic`,
+and `antiferromagnetic`. Each entry also supplies `pair_class` and a
+`representative_justification`, and maps to its own pair state. For example, extend the
+nonmagnetic mapping above with:
+
+```yaml
+pair_source_classes: [near]
+neb_mappings:
+  - selection_index: 0
+    magnetic_state: nonmagnetic
+    initial_state_key: "V1He0H0I1@pair-nm"
+    final_state_key: "V0He0H0@recombined"
+    attempt_frequency_hz: 1.0e12
+    prefactor_note: illustrative user-supplied frequency
+    pair_class: near
+    representative_justification: illustrative, requires material-specific assessment
+  # Also configure FM and AFM entries and their distinct initial states.
+```
+
+The original cascade geometry
+of each representative must contain a single matching pair; checked NEB artifacts are verified
+before its rate is used. The pair and recombined states cannot contain additional gas or solute
+species. Pair-class source rates are injected separately into three independent
+magnetic scenarios. Their populations are alternatives, **not** contributions to sum; no spin
+population fractions are inferred. A missing, failed, or mismatched representative makes only
+its scenario partial and is reported explicitly.
+
+Separate vacancy and interstitial sources alone do not create a pair population. The geometric
+classification and transfer of a representative barrier to every pair in its class are explicit
+modelling assumptions, not proof of physical correlation or equivalence. The solver is linear:
+it does not model concentration-dependent vacancy-interstitial association or propagate
+cascade-source uncertainty. Results remain `exploratory_unqualified`, including when the solver
+reports `complete`.
+
 ## Qualification levels
 
 | Level | Meaning |
@@ -26,7 +400,7 @@ result (one software smoke run only), and no kinetic prediction exists. Unit tes
 | 6 | Mechanism registry and NEB preparation | `kinetics/gas_mechanisms.py` | `IMPLEMENTED_TESTED` | No barriers computed. |
 | 7 | Cluster-dynamics bridge | `kinetics/cluster_dynamics.py` | `IMPLEMENTED_TESTED` | Bubble physics rejected as future work; bubble kinetics `NOT_ESTABLISHED`. |
 | 8 | Transfer-driven gas acquisition | `campaign/gas_transfer.py` | `IMPLEMENTED_TESTED` | Not shown to beat random selection on any real data. |
-| 9 | 1,024-site QE campaign | `campaign/gas_qe_campaign.py` | `IMPLEMENTED_TESTED` | Re/Os/H/He PSlibrary 1.0.0 PAW files are now in the Frontier cache, checksummed, with headers inspected (see `SOURCE.txt` there). Cutoffs are not convergence-tested (the Os suggestion of 53.8 Ry exceeds the campaign `ecutwfc`). No QE run with them yet. Own dispatch, not `slurm_jobs`. |
+| 9 | 1,024-site QE campaign | `campaign/gas_qe_campaign.py` | `IMPLEMENTED_TESTED` | Re/Os/H/He PSlibrary 1.0.0 PAW files are now in the Frontier cache, checksummed, with headers inspected (see `SOURCE.txt` there). The campaign cutoffs (100/1200 Ry, from the 54-site convergence scans) clear the PSlibrary recommended maxima (wfc 53.8 Ry for Os, rho 645 Ry for V), enforced by `backends/dft/pseudo_validation.py`, but are provisional and not shown converged. The convergence workflow (`workflows/numerical_convergence.py`, Frontier config `examples/qe_convergence/frontier_point_defects.yaml`) produced the scans recorded in `examples/fusion_bcc_1024/dft-parameterization.md`; all 7 protocols in `deployments/common/qe-protocols.yaml` remain `unqualified`. No QE run with them yet. Own dispatch, not `slurm_jobs`. |
 | 10 | External SPECTRA-PKA adapter | `integrations/external/spectra_pka/` | `EXTERNAL_SMOKE_RUN` | Built on Frontier; PKA data archive (`pkas.zip`) cached, extracted per campaign. One real run (W-182, upstream PWR test spectrum) gave `STRUCTURALLY_VALID`, after the `columns=` line and parser layout were fixed. Not validated against a reference. |
 | 11 | PKA-informed ranking | `campaign/pka_acquisition.py` | `IMPLEMENTED_TESTED` | Policy only; no per-PKA jobs. |
 | 12 | Surviving-defect production | `irradiation/contracts.py` | `NOT_ESTABLISHED` | Default `NoCascadeModel`; a PKA is not a surviving defect. |
@@ -93,9 +467,12 @@ WP1 (`science/cascade/`, `workflows/radiation/cascade_candidates.py`) has recoil
   check for `convergence has been achieved` and `JOB DONE`.
 * See [multiproperty-selection.md](multiproperty-selection.md) for the property, selection,
   and acquisition workflow. All of it is software-verified only.
-* The 2x2x2 k-mesh and the 51/650 Ry cutoffs used for the 1,024-atom input are unconverged.
+* The 1,024-atom input uses the provisional recommendation from the 54-site scans (100/1200 Ry,
+  3x3x3 from the 0.10 k-spacing, MV 0.010, `conv_thr` 1e-7); the cutoff is not shown converged
+  and no protocol is qualified. See
+  [dft-parameterization.md](../examples/fusion_bcc_1024/dft-parameterization.md).
 * Debug QoS is not sufficient for production 1,024-atom QE.
-* `pristine_ferromagnetic` stays `INPUT_BLOCKED`; gas examples are nonmagnetic (`nspin: 1`).
+* With the `magnetism` block of `examples/fusion_bcc_1024/campaign.yaml`, every structure is prepared nonmagnetic, ferromagnetic and antiferromagnetic (`<structure>_<state>`); gas examples are nonmagnetic (`nspin: 1`).
 
 ## Tests
 

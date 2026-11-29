@@ -37,9 +37,15 @@ from an earlier run. `--ledger` appends to an existing ledger. The default
 ledger is `known-answer-ledger.jsonl` in that run directory.
 
 On the replay tier the launcher is replaced by
-`matsim_agents/campaign/_replay_pw.py`. It returns the recorded `pw.out` only
-if the `pw.in` the pipeline wrote matches the recorded input exactly. If input
-generation changes, the replay tier fails instead of grading stale output.
+`matsim_agents/workflows/evaluation/replay_pw.py`. It returns the recorded `pw.out` only
+if the `pw.in` the pipeline wrote matches the recorded input except for
+`pseudo_dir`. Replay uses the explicitly synthetic headers in
+`replay/pseudopotentials/` to exercise input validation offline; they are not
+usable for DFT and do not identify the real pseudopotentials used in the
+recorded calculations. The live tier never uses them. If any other input
+changes, the replay tier fails instead of grading stale output. Replay verdicts
+test the characterization pipeline against historical outputs; they are not new
+DFT calculations.
 
 Changing a number by even one digit in the written `pw.in` breaks every replay.
 This includes unit constants. The eV/Å to Ry/bohr factor `25.71104309541616` in

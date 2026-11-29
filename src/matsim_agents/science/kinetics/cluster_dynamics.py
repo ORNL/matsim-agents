@@ -178,7 +178,7 @@ class SourceTerm(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     state_key: str = Field(min_length=1)
-    rate_per_s: float = Field(gt=0, allow_inf_nan=False)
+    rate_per_s: float = Field(ge=0, allow_inf_nan=False)
     reservoir: str = Field(min_length=1)
     basis: str = Field(min_length=1)
 
@@ -335,7 +335,7 @@ class ClusterNetwork:
         augmented[:n, n] = gen
         x0 = np.append(self._vector(populations, keys), 1.0)
         x = expm(augmented * t_s) @ x0
-        return {k: 0.0 if abs(v) < 1e-12 else float(v) for k, v in zip(keys, x[:n], strict=True)}
+        return {k: 0.0 if -1e-12 < v < 0 else float(v) for k, v in zip(keys, x[:n], strict=True)}
 
     def evolve(self, populations: Mapping[str, float], t_s: float) -> dict[str, float]:
         """Exact solution of ``dN/dt = A N + g`` by matrix exponential."""

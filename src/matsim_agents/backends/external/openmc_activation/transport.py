@@ -1,0 +1,347 @@
+"""Fixed-source neutron transport with an explicitly specified OpenMC model."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from matsim_agents.backends.external.spectra_pka.spectrum import from_groups
+from matsim_agents.core.fileio import atomic_write_text
+from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.yamlio import load_yaml_mapping
+
+
+class SlabSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["slab"]
+    composition: dict[str, float]
+    density_g_cm3: float = Field(gt=0, allow_inf_nan=False)
+    dimensions_cm: tuple[float, float, float]
+    domain_dimensions_cm: tuple[float, float, float]
+    source_position_cm: tuple[float, float, float]
+    source_direction: tuple[float, float, float]
+    source_energy_eV: float = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _valid(self) -> SlabSpec:
+        if not self.composition or any(
+            not math.isfinite(value) or value <= 0 for value in self.composition.values()
+        ):
+            raise ValueError("composition must contain positive finite atom fractions")
+        if not math.isclose(sum(self.composition.values()), 1, abs_tol=1e-6):
+            raise ValueError("composition atom fractions must sum to 1")
+        if any(
+            not math.isfinite(value) or value <= 0
+            for value in (*self.dimensions_cm, *self.domain_dimensions_cm)
+        ):
+            raise ValueError("slab dimensions must be positive and finite")
+        if any(a >= b for a, b in zip(self.dimensions_cm, self.domain_dimensions_cm, strict=True)):
+            raise ValueError("domain must be larger than the slab on every axis")
+        if any(
+            not math.isfinite(value) for value in (*self.source_position_cm, *self.source_direction)
+        ):
+            raise ValueError("source coordinates and direction must be finite")
+        if not any(self.source_direction):
+            raise ValueError("source direction must be nonzero")
+        if any(
+            abs(position) >= size / 2
+            for position, size in zip(
+                self.source_position_cm, self.domain_dimensions_cm, strict=True
+            )
+        ):
+            raise ValueError("source position must be strictly inside the domain")
+        if all(
+            abs(position) <= size / 2
+            for position, size in zip(self.source_position_cm, self.dimensions_cm, strict=True)
+        ):
+            raise ValueError("source position must be outside the slab")
+        return self
+
+
+class ModelSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["model"]
+    geometry: Path
+    materials: Path
+    settings: Path
+    tally_cell_id: int = Field(gt=0)
+    volume_cm3: float = Field(gt=0, allow_inf_nan=False)
+    composition: dict[str, float]
+
+    @model_validator(mode="after")
+    def _valid(self) -> ModelSpec:
+        if not self.composition or any(
+            not math.isfinite(value) or value <= 0 for value in self.composition.values()
+        ):
+            raise ValueError("composition must contain positive finite atom fractions")
+        if not math.isclose(sum(self.composition.values()), 1, abs_tol=1e-6):
+            raise ValueError("composition atom fractions must sum to 1")
+        return self
+
+
+class TransportSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: SlabSpec | ModelSpec = Field(discriminator="kind")
+    cross_sections: Path
+    executable: Path
+    energy_boundaries_eV: tuple[float, ...] = Field(min_length=2)
+    source_rate_per_s: float = Field(gt=0, allow_inf_nan=False)
+    particles: int = Field(gt=0, strict=True)
+    batches: int = Field(ge=2, strict=True)
+    seed: int = Field(gt=0, strict=True)
+    identity: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _valid(self) -> TransportSpec:
+        if any(not math.isfinite(value) or value <= 0 for value in self.energy_boundaries_eV):
+            raise ValueError("energy boundaries must be positive and finite")
+        if any(
+            a >= b
+            for a, b in zip(self.energy_boundaries_eV, self.energy_boundaries_eV[1:], strict=False)
+        ):
+            raise ValueError("energy boundaries must strictly increase")
+        return self
+
+
+def load_transport_spec(path: Path) -> TransportSpec:
+    data = load_yaml_mapping(path)
+    base = path.resolve().parent
+
+    def absolute(value: str) -> str:
+        candidate = Path(os.path.expandvars(value))
+        return str(candidate if candidate.is_absolute() else (base / candidate).resolve())
+
+    for field in ("cross_sections", "executable"):
+        if field in data:
+            data[field] = absolute(data[field])
+    model = data.get("model")
+    if isinstance(model, dict) and model.get("kind") == "model":
+        for field in ("geometry", "materials", "settings"):
+            if field in model:
+                model[field] = absolute(model[field])
+    return TransportSpec.model_validate(data)
+
+
+def _slab_model(openmc, spec: SlabSpec):
+    material = openmc.Material()
+    for element, fraction in spec.composition.items():
+        material.add_element(element, fraction, percent_type="ao")
+    material.set_density("g/cm3", spec.density_g_cm3)
+    width, height, depth = spec.dimensions_cm
+    region = (
+        +openmc.XPlane(x0=-width / 2)
+        & -openmc.XPlane(x0=width / 2)
+        & +openmc.YPlane(y0=-height / 2)
+        & -openmc.YPlane(y0=height / 2)
+        & +openmc.ZPlane(z0=-depth / 2)
+        & -openmc.ZPlane(z0=depth / 2)
+    )
+    cell = openmc.Cell(fill=material, region=region)
+    outer_width, outer_height, outer_depth = spec.domain_dimensions_cm
+    domain = (
+        +openmc.XPlane(x0=-outer_width / 2, boundary_type="vacuum")
+        & -openmc.XPlane(x0=outer_width / 2, boundary_type="vacuum")
+        & +openmc.YPlane(y0=-outer_height / 2, boundary_type="vacuum")
+        & -openmc.YPlane(y0=outer_height / 2, boundary_type="vacuum")
+        & +openmc.ZPlane(z0=-outer_depth / 2, boundary_type="vacuum")
+        & -openmc.ZPlane(z0=outer_depth / 2, boundary_type="vacuum")
+    )
+    outside = openmc.Cell(region=domain & ~region)
+    settings = openmc.Settings()
+    settings.run_mode = "fixed source"
+    settings.source = openmc.IndependentSource(
+        space=openmc.stats.Point(spec.source_position_cm),
+        angle=openmc.stats.Monodirectional(spec.source_direction),
+        energy=openmc.stats.Discrete([spec.source_energy_eV], [1.0]),
+    )
+    return openmc.Model(
+        openmc.Geometry([cell, outside]), openmc.Materials([material]), settings
+    ), cell
+
+
+def _validate_model_material(openmc, cell, expected: dict[str, float]) -> None:
+    if not isinstance(cell.fill, openmc.Material):
+        raise ValueError("tally cell must be directly filled by a material")
+    numbers = cell.fill.get_nuclide_atom_densities()
+    by_element: dict[str, float] = {}
+    for nuclide, density in numbers.items():
+        symbol = openmc.data.ATOMIC_SYMBOL[openmc.data.zam(nuclide)[0]]
+        by_element[symbol] = by_element.get(symbol, 0.0) + density
+    total = sum(by_element.values())
+    if total <= 0 or set(by_element) != set(expected):
+        raise ValueError("tally cell material does not match the declared composition")
+    if any(
+        not math.isclose(by_element[element] / total, fraction, abs_tol=1e-6)
+        for element, fraction in expected.items()
+    ):
+        raise ValueError("tally cell material does not match the declared composition")
+
+
+def _isotopic_composition(openmc, material) -> dict[str, dict[str, float]]:
+    grouped: dict[str, dict[str, float]] = {}
+    for name, density in material.get_nuclide_atom_densities().items():
+        number, mass, state = openmc.data.zam(name)
+        if state:
+            raise ValueError("metastable nuclides are not supported in the tally material")
+        symbol = openmc.data.ATOMIC_SYMBOL[number]
+        grouped.setdefault(symbol, {})[str(mass)] = density
+    return {
+        element: {mass: float(density / sum(values.values())) for mass, density in values.items()}
+        for element, values in grouped.items()
+    }
+
+
+def _nuclear_data_hashes(openmc, model, cross_sections: Path) -> dict[str, str]:
+    needed: set[tuple[str, str]] = set()
+    for material in model.geometry.get_all_materials().values():
+        needed.update(("neutron", name) for name in material.get_nuclides())
+        needed.update(
+            ("thermal", element.attrib["name"])
+            for element in material.to_xml_element().findall("sab")
+        )
+    if not needed:
+        raise ValueError("transport model has no nuclide data")
+    hashes = {}
+    resolved: set[tuple[str, str]] = set()
+    for library in openmc.data.DataLibrary.from_xml(str(cross_sections)).libraries:
+        provided = {(library["type"], name) for name in library["materials"]} & needed
+        if provided:
+            if provided & resolved:
+                raise ValueError(f"duplicate nuclear data entries: {sorted(provided & resolved)}")
+            path = Path(library["path"]).resolve()
+            if not path.is_file():
+                raise ValueError(f"nuclear data file is missing: {path}")
+            hashes[str(path)] = sha256_file(path)
+            resolved.update(provided)
+    if needed - resolved:
+        raise ValueError(f"nuclear data are missing for {sorted(needed - resolved)}")
+    return hashes
+
+
+def run_transport(spec: TransportSpec, output_dir: Path) -> Path:
+    """Run fixed-source transport and write group-integrated flux in SPECTRA-PKA JSON format."""
+    for path in (spec.cross_sections, spec.executable):
+        if not path.is_file():
+            raise ValueError(f"required OpenMC input is missing: {path}")
+    output_dir = Path(output_dir)
+    if output_dir.exists() and any(output_dir.iterdir()):
+        raise ValueError(f"transport output directory is not empty: {output_dir}")
+    import openmc
+
+    inputs = {
+        "cross_sections.xml": sha256_file(spec.cross_sections),
+        "openmc_executable": sha256_file(spec.executable),
+    }
+    if isinstance(spec.model, SlabSpec):
+        model, cell = _slab_model(openmc, spec.model)
+        volume = math.prod(spec.model.dimensions_cm)
+    else:
+        for path in (spec.model.geometry, spec.model.materials, spec.model.settings):
+            if not path.is_file():
+                raise ValueError(f"OpenMC model input is missing: {path}")
+            inputs[str(path)] = sha256_file(path)
+        model = openmc.Model.from_xml(
+            geometry=spec.model.geometry,
+            materials=spec.model.materials,
+            settings=spec.model.settings,
+            tallies=output_dir / "no-tallies.xml",
+            plots=output_dir / "no-plots.xml",
+        )
+        if model.settings.run_mode != "fixed source":
+            raise ValueError("OpenMC model must use fixed-source mode")
+        if any(
+            isinstance(universe, openmc.DAGMCUniverse)
+            for universe in model.geometry.get_all_universes().values()
+        ):
+            raise ValueError("external DAGMC geometry is not supported")
+        if model.settings.weight_windows_file or model.settings.surf_source_read:
+            raise ValueError(
+                "external OpenMC weight-window or surface-source files are not supported"
+            )
+        cell = model.geometry.get_all_cells().get(spec.model.tally_cell_id)
+        if cell is None:
+            raise ValueError("tally cell ID is not in the supplied OpenMC model")
+        _validate_model_material(openmc, cell, spec.model.composition)
+        volume = spec.model.volume_cm3
+    model.materials.cross_sections = str(spec.cross_sections.resolve())
+    sources = model.settings.source
+    if not sources or any(
+        not isinstance(source, openmc.IndependentSource) or source.particle != "neutron"
+        for source in sources
+    ):
+        raise ValueError("transport requires explicitly declared independent neutron sources")
+    inputs.update(_nuclear_data_hashes(openmc, model, spec.cross_sections))
+    model.settings.particles = spec.particles
+    model.settings.batches = spec.batches
+    model.settings.seed = spec.seed
+    model.settings.statepoint = {"batches": [spec.batches]}
+    tally = openmc.Tally(name="matsim_neutron_flux")
+    tally.filters = [
+        openmc.CellFilter(cell),
+        openmc.EnergyFilter(spec.energy_boundaries_eV),
+        openmc.ParticleFilter(["neutron"]),
+    ]
+    tally.scores = ["flux"]
+    model.tallies = openmc.Tallies([tally])
+    output_dir.mkdir(parents=True, exist_ok=True)
+    statepoint = Path(model.run(cwd=output_dir, openmc_exec=str(spec.executable.resolve())))
+    with openmc.StatePoint(statepoint) as result:
+        saved = result.get_tally(name="matsim_neutron_flux")
+        mean = np.asarray(saved.mean).reshape(-1)
+        deviation = np.asarray(saved.std_dev).reshape(-1)
+    for path, digest in inputs.items():
+        if path not in {"cross_sections.xml", "openmc_executable"} and (
+            not Path(path).is_file() or sha256_file(path) != digest
+        ):
+            raise ValueError(f"transport input changed during execution: {path}")
+    if sha256_file(spec.cross_sections) != inputs["cross_sections.xml"]:
+        raise ValueError("OpenMC cross-section index changed during execution")
+    if sha256_file(spec.executable) != inputs["openmc_executable"]:
+        raise ValueError("OpenMC executable changed during execution")
+    if len(mean) != len(spec.energy_boundaries_eV) - 1 or len(deviation) != len(mean):
+        raise ValueError("OpenMC tally dimensions do not match energy bins")
+    if not np.all(np.isfinite(deviation)) or np.any(deviation < 0):
+        raise ValueError("OpenMC tally uncertainty is invalid")
+    scale = spec.source_rate_per_s / volume
+    spectrum = from_groups(
+        spec.energy_boundaries_eV,
+        mean * scale,
+        identity=spec.identity,
+        source="external_transport",
+    )
+    doc = {
+        "identity": spec.identity,
+        "energy_boundaries": list(spectrum.boundaries_eV),
+        "energy_units": "eV",
+        "flux": list(spectrum.group_flux),
+        "flux_units": "n/cm2/s",
+        "value_kind": "integrated",
+        "normalization": "absolute",
+        "provenance": {
+            "source": "matsim-openmc-transport",
+            "openmc_version": openmc.__version__,
+            "input_sha256": inputs,
+            "statepoint_sha256": sha256_file(statepoint),
+            "source_rate_per_s": spec.source_rate_per_s,
+            "tally_volume_cm3": volume,
+            "flux_standard_deviation": (deviation * scale).tolist(),
+            "model": spec.model.model_dump(mode="json"),
+            "isotopic_composition": _isotopic_composition(openmc, cell.fill),
+            "particles": spec.particles,
+            "batches": spec.batches,
+            "seed": spec.seed,
+            "qualification": "unvalidated",
+        },
+    }
+    destination = output_dir / "neutron-spectrum.json"
+    atomic_write_text(destination, json.dumps(doc, indent=2, sort_keys=True) + "\n")
+    return destination

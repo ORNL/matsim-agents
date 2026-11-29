@@ -126,21 +126,30 @@ def active_learning_loop_contract(structure: Path, output: Path) -> dict[str, An
     candidates = [
         Candidate(f"candidate-{index}", atoms.copy(), str(structure), index) for index in range(4)
     ]
-    labelled = [
-        DFTResult(
-            backend="qe",
-            work_dir=str(output / "dft" / candidate.candidate_id),
-            return_code=0,
-            converged=True,
-            energy_eV=-10.0 + index * 0.1,
-            forces_eV_per_A=np.zeros((len(atoms), 3)),
-            stress_eV_per_A3=None,
-            n_atoms=len(atoms),
-            wall_time_sec=0.01,
-            final_atoms=atoms.copy(),
-        )
-        for index, candidate in enumerate(candidates[:2])
-    ]
+
+    def fake_batch(specs, backend, pool, on_complete):
+        results = []
+        for index, spec in enumerate(specs):
+            work = Path(spec.work_dir)
+            work.mkdir(parents=True, exist_ok=True)
+            (work / "pw.in").write_text("synthetic input")
+            (work / "pw.out").write_text("synthetic output")
+            result = DFTResult(
+                backend="qe",
+                work_dir=str(work),
+                return_code=0,
+                converged=True,
+                energy_eV=-10.0 + index * 0.1,
+                forces_eV_per_A=np.zeros((len(atoms), 3)),
+                stress_eV_per_A3=None,
+                n_atoms=len(atoms),
+                wall_time_sec=0.01,
+                final_atoms=atoms.copy(),
+            )
+            on_complete(spec, result)
+            results.append(result)
+        return results
+
     cfg = ALConfig.model_validate(
         {
             "random_seed": 0,
@@ -194,7 +203,8 @@ def active_learning_loop_contract(structure: Path, output: Path) -> dict[str, An
             return_value=SimpleNamespace(name="qe"),
         ),
         patch(
-            "matsim_agents.workflows.active_learning.labelling.run_dft_batch", return_value=labelled
+            "matsim_agents.workflows.active_learning.labelling.run_dft_batch",
+            side_effect=fake_batch,
         ),
         # The loop is mocked; resolve its CPU-only plan on a local allocation so a real
         # Slurm/PBS GPU allocation around the benchmark does not contradict it.
