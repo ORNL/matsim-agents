@@ -6,15 +6,17 @@ that calls the native workflow. The CLI and agents are thin callers of this modu
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.core.yamlio import load_yaml_mapping
 from matsim_agents.execution.capabilities import check, get_capability
@@ -28,6 +30,9 @@ from matsim_agents.workflows.run_records import (
     start_run,
     write_record,
 )
+
+if TYPE_CHECKING:
+    from matsim_agents.workflows.radiation.integrated import IntegratedCascadeConfig
 
 log = logging.getLogger(__name__)
 
@@ -661,7 +666,13 @@ def _cascade_preflight(path: Path, options: RunOptions) -> Preflight:
             "qualification_level": resolution.level.name,
             "element": cfg.material.element,
             "pka_energy_eV": cfg.pka.energy_eV,
-            "pka_source": "spectrum" if cfg.pka.spectrum_file is not None else "imposed",
+            "pka_source": (
+                "nuclear"
+                if cfg.pka.nuclear is not None
+                else "spectrum"
+                if cfg.pka.spectrum_file is not None
+                else "imposed"
+            ),
             "max_realizations": cfg.ensemble.max_realizations,
         },
         blockers,
@@ -669,16 +680,30 @@ def _cascade_preflight(path: Path, options: RunOptions) -> Preflight:
 
 
 def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOptions) -> Outcome:
+    from matsim_agents.execution.locking import exclusive_lock
+    from matsim_agents.workflows.radiation.integrated import IntegratedCascadeConfig
+
+    cfg = IntegratedCascadeConfig.from_yaml(path)
+    if cfg.pka.nuclear is not None and options.dispatch:
+        with exclusive_lock(Path(run.path) / "cascade" / ".nuclear-campaign.lock", timeout=0):
+            return _cascade_execute_unlocked(path, run, options, cfg)
+    return _cascade_execute_unlocked(path, run, options, cfg)
+
+
+def _cascade_execute_unlocked(
+    path: Path,
+    run: ScientificRunDirectory,
+    options: RunOptions,
+    cfg: IntegratedCascadeConfig,
+) -> Outcome:
     from matsim_agents.workflows.radiation.integrated import (
         GateRefusal,
-        IntegratedCascadeConfig,
         read_discovery_approval,
     )
     from matsim_agents.workflows.radiation.integrated import (
         run_investigation as run_cascade_investigation,
     )
 
-    cfg = IntegratedCascadeConfig.from_yaml(path)
     out = Path(run.path) / "cascade"
     if cfg.defect_discovery is not None and options.dispatch:
         if not options.approved_by:
@@ -688,6 +713,26 @@ def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOption
         preflight = _cascade_preflight(path, options)
         if preflight.blockers:
             return Outcome("blocked", str(out), {}, failure_reason="; ".join(preflight.blockers))
+    nuclear_report = None
+    if cfg.pka.nuclear is not None:
+        if not options.dispatch:
+            return Outcome(
+                "partial",
+                str(out),
+                {"nuclear": {"state": "awaiting_dispatch"}},
+            )
+        from matsim_agents.workflows.radiation.nuclear import prepare_nuclear_source
+
+        spectrum_path, nuclear_report = prepare_nuclear_source(
+            cfg.pka.nuclear, out / "nuclear", cfg.potential
+        )
+        if spectrum_path is None:
+            return Outcome("partial", str(out), {"nuclear": nuclear_report})
+        cfg = cfg.model_copy(
+            update={
+                "pka": cfg.pka.model_copy(update={"nuclear": None, "spectrum_file": spectrum_path})
+            }
+        )
     try:
         report = run_cascade_investigation(
             cfg,
@@ -707,6 +752,15 @@ def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOption
         "hypothesis_status": report["hypothesis_status"],
     }
     state = "complete" if report["statistics"]["n_usable"] else "partial"
+    if nuclear_report is not None:
+        report["nuclear"] = nuclear_report
+        atomic_write_text(out / "report.json", json.dumps(report, indent=2, sort_keys=True))
+        summary["nuclear"] = nuclear_report
+        if nuclear_report["state"] != "complete":
+            state = "partial"
+    if report.get("cascade_sources", {}).get("status") == "unavailable":
+        summary["cascade_sources"] = report["cascade_sources"]
+        state = "partial"
     if "defect_discovery" in report:
         summary["defect_discovery"] = report["defect_discovery"]
         if report["defect_discovery"]["state"] in {"awaiting_approval", "partial"}:

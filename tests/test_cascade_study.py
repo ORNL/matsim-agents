@@ -1,11 +1,20 @@
 import numpy as np
 import pytest
+from ase.calculators.lj import LennardJones
 
 from matsim_agents.science.cascade.damage_functions import (
     arc_dpa_displacements,
     arc_dpa_efficiency,
     nrt_displacements,
 )
+from matsim_agents.science.irradiation.contracts import (
+    IrradiationScenario,
+    PKASourceProvenance,
+    PKASpectrum,
+    RecoilSpecies,
+    SpeciesSpectrum,
+)
+from matsim_agents.workflows.radiation import cascade_study
 from matsim_agents.workflows.radiation.cascade_study import (
     build_cell,
     choose_pka,
@@ -49,6 +58,61 @@ def test_shell_and_pka_selection():
     frac = atoms.get_scaled_positions(wrap=True)[pka]
     assert np.all(np.abs(frac - 0.5) < 0.2)
     assert not mask[pka]
+
+
+@pytest.mark.parametrize(
+    "species,reaction,kind,offset",
+    [("Ni", "(n,p)", "transmutation_daughter", None), ("He", "(n,a)", "emitted_light_ion", 1.5)],
+)
+def test_product_cascade_uses_parent_site_and_retains_pristine_reference(
+    tmp_path, monkeypatch, species, reaction, kind, offset
+):
+    parent = RecoilSpecies(element="Cu", mass_number=63)
+    spectrum = PKASpectrum(
+        scenario=IrradiationScenario(
+            scenario_id="synthetic",
+            parent_alloy_id="synthetic",
+            composition={"Cu": 1.0},
+            neutron_spectrum_identity="synthetic",
+            flux_normalization="synthetic",
+        ),
+        spectra=(
+            SpeciesSpectrum(
+                species=RecoilSpecies(element=species, mass_number=4 if species == "He" else 63),
+                parent=parent,
+                reaction=reaction,
+                product_kind=kind,
+                bin_low_mev=(1e-8,),
+                bin_high_mev=(2e-8,),
+                rates=(1.0,),
+            ),
+        ),
+        rate_unit="synthetic",
+        provenance=PKASourceProvenance(source="synthetic", nuclear_data_identity="synthetic"),
+    )
+    task = cascade_study.plan_cascades("test", "Cu", 3.6, [3], None, 1, "none", base_seed=1)[0]
+    task.update(
+        spectrum_sha256="synthetic",
+        spectrum_channel="reaction_products",
+        phase_durations_fs=[0.001, 0.001, 0.001],
+        retain_defect_structures=True,
+    )
+    if offset is not None:
+        task["emission_offset_A"] = offset
+    monkeypatch.setattr(cascade_study, "relax_positions", lambda atoms: 0.0)
+    result = cascade_study.run_task(
+        task, {"none": LennardJones(sigma=2.2, epsilon=0.1)}, tmp_path, spectrum=spectrum
+    )
+    from ase.io.jsonio import decode
+
+    reference = decode((tmp_path / result["defect_structures"]["reference"]["path"]).read_text())
+    final = decode((tmp_path / result["defect_structures"]["final"]["path"]).read_text())
+    assert len(reference) == 108
+    assert len(final) == 108 + (kind == "emitted_light_ion")
+    assert result["product_kind"] == kind
+    assert result["reaction"] == reaction
+    assert final[result["pka_index"]].symbol == species
+    assert reference[result["parent_site_index"]].symbol == "Cu"
 
 
 def test_plan_threshold_is_complete_and_has_distinct_seeds():

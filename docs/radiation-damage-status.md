@@ -55,8 +55,8 @@ The integrated runner can alternatively read a saved JSON `DisplacementSpectrum`
 `inelastic`) and a `spectrum` containing the structured `PKASpectrum` contract. The channel
 must be established by the source, not guessed: each species must identify the same explicit
 parent and recoil isotope, and the scenario composition must match the simulated cell.
-The global SPECTRA-PKA spectrum currently omits parent and channel information, so it is
-refused rather than automatically labelled elastic. No nuclear calculation is launched.
+The global SPECTRA-PKA spectrum omits parent and channel information, so it is refused rather
+than automatically labelled elastic. This saved-spectrum path does not launch nuclear software.
 The source hash, channel and sampled events are recorded; a changed file prevents task reuse.
 Sampling uses elemental masses and assigns sites by element, not isotope. Recoils are placed
 on a matching element in the central 40% of each cell axis, outside the thermostatted shell;
@@ -64,6 +64,39 @@ if no such site exists the run fails rather than changing the spectrum. Spectrum
 created before central-site placement must start in a new directory. Excluding unstable or
 boundary-contaminated trajectories may bias spectrum-averaged statistics. This path is
 exploratory, and its source declaration is not independently validated.
+
+Alternatively, `pka.nuclear` prepares a reaction-resolved spectrum automatically:
+
+```yaml
+pka:
+  temperature_K: 300
+  direction: iso
+  nuclear:
+    spectra_pka_config: spectra-pka.yaml
+    openmc_config: transport.yaml  # omit to use the flux in spectra-pka.yaml
+    emission_offset_A: 1.0       # illustrative only; justify for the chosen system
+    emission_justification: illustrative independent-product placement
+```
+
+Paths are relative to the cascade config. For a supplied spectrum, configure `campaign.flux`
+in the SPECTRA-PKA file. For OpenMC, `campaign.flux` can be omitted: the generated tally
+replaces it. Set `do_mtd_sums: false`, `do_global_sums: true`, and local SPECTRA-PKA execution.
+`matsim-agents run CONFIG` only previews the nuclear stage;
+`matsim-agents resume RUN_ID --dispatch` launches it and cascades. Existing separate DFT and
+NEB approval requirements still apply. OpenMC requires its Python package, executable and
+nuclear data in the runtime environment.
+
+The runner records a nuclear report, raw outputs and restart hashes. Changed inputs or preserved
+artifacts are refused on resume. Unknown or unsupported products and known potential-coverage
+gaps are reported and make the run partial; if no products remain, no cascades are launched.
+Inclusive or overlapping matrices are not summed, and the report's excluded block rates must
+not be added indiscriminately. MLIP element coverage may be unknown rather than verified.
+For emitted H/He, an explicit positive offset and justification are required. The ion is
+placed separately from its parent along its sampled direction; daughter and emitted-ion
+cascades are independent, uncorrelated approximations. They do not reconstruct a full nuclear
+event. Elemental average masses, not isotope masses, are used. OpenMC flux uncertainty,
+reaction-product correlations, and cascade model error are not propagated. None of these
+calculations is scientifically qualified.
 
 For optional supplementary rare-bin coverage, set
 `spectrum_coverage.coverage_cascades` to a positive maximum number of extra cascades.
@@ -82,7 +115,9 @@ candidates. Configure `observables` (`vacancies`, `interstitials`, or `frenkel_p
 `minimum_bin_realizations` (at least two), `on_uncovered` (`error` or `exclude`), and
 `spectrum_relative_sigma`. The spectrum must provide a per-target-atom-per-second rate basis.
 The report includes bin estimates, source uncertainty and the excluded rate fraction. It
-currently refuses multiple isotope spectra for the same element. Excluding bad cascades and
+refuses multiple isotope spectra for the same element on the legacy element-only path;
+reaction-resolved yields instead match each parent/reaction/product spectrum separately.
+Excluding bad cascades and
 adaptive stopping can bias yields or intervals; no model error is propagated.
 
 An optional `cluster_sources` mapping can turn a reported observable into the existing
@@ -92,6 +127,10 @@ state by themselves because the count does not establish a bound pair. This prep
 it does not run cluster dynamics, and the cluster-source contract does not carry the yield uncertainty.
 Unit-defect mappings are refused if a contributing cascade contains a cluster of that defect
 type; the underlying cluster assignment uses the cascade-analysis cutoff.
+Species-free interstitial mappings are unavailable for spectra with gas or element-changing
+transmutation products; gas-containing pair classes are likewise not mapped to species-free
+pair states. The affected source and kinetics are reported partial rather than treating gas as
+a host interstitial.
 
 An optional `cascade_sources.pair_source` classifies multiple Wigner-Seitz pairs per cascade.
 For example:

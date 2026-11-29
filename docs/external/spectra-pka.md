@@ -101,8 +101,9 @@ matsim-agents external spectra-pka fetch-data --dest data --library TENDL2023n \
   --elements W,Ta --archive "$C/pkas.zip"
 ```
 
-The neutron spectrum is always supplied by the user. The upstream `manual/test/fluxes_specter.dat`
-(709-group PWR spectrum) is suitable for build checks only.
+For the standalone interface the neutron spectrum is supplied by the user, including a spectrum
+previously computed by OpenMC. The upstream `manual/test/fluxes_specter.dat` (709-group PWR
+spectrum) is suitable for build checks only.
 
 Then point the campaign YAML at the build:
 
@@ -207,6 +208,15 @@ otherwise. Zero-PKA bins stay absent, `unknown` daughters are kept, energies are
 are per target atom per second for the global matrices. Raw files and their SHA-256 hashes are
 preserved; parsing never rewrites them. Collection is restartable from the raw files
 (`import`).
+
+The integrated cascade runner can use raw reaction-product blocks, retaining parent, reaction,
+product and daughter and weighting rates by the staged parent fraction. MT identifiers are read
+from the input matrices. It excludes known overlapping partial matrices, inclusive MT 5,
+unsupported MTs, unknown products and products outside known potential coverage, recording each
+excluded block. MT 5 and unresolved products make the run partial; overlapping excluded rates
+must not be added together. The supported selection is exploratory, not proof of completeness.
+Product spectra are marginals: daughter and light-ion cascades are independent approximations,
+not correlated reaction events. See [the integrated workflow status](../radiation-damage-status.md).
 
 ## 8. Validation
 

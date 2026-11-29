@@ -39,6 +39,7 @@ from matsim_agents.workflows.radiation.source_terms import (
     ClusterSourceSpec,
     PairClass,
     PairSourceSpec,
+    UnsupportedProductSource,
     build_cascade_sources,
     classify_pair_record,
 )
@@ -140,6 +141,78 @@ def pair_data(tmp_path):
         ),
     )
     return tasks, records, spectrum, source_spec, vacancy, interstitial
+
+
+def test_reaction_sources_use_only_their_own_cascade_yields(pair_data):
+    _, records, original, _, _, _ = pair_data
+    entry = original.spectra[0]
+    elastic = entry.model_copy(update={"reaction": "(n,elastic)", "product_kind": "displacement"})
+    daughter = entry.model_copy(
+        update={
+            "species": RecoilSpecies(element="Fe", mass_number=55),
+            "reaction": "(n,2n)",
+            "product_kind": "transmutation_daughter",
+            "rates": (3.0,),
+        }
+    )
+    spectrum = original.model_copy(update={"spectra": (elastic, daughter)})
+    samples = []
+    for index in range(4):
+        samples.append(
+            {
+                **records[index % 2],
+                "id": index,
+                "event_id": f"reaction-{index}",
+                "spectrum_bin": [index // 2, 0],
+                "n_vacancies": 1 if index < 2 else 5,
+            }
+        )
+    spec = CascadeSourceSpec(
+        observables=("vacancies",),
+        minimum_bin_realizations=2,
+        on_uncovered="error",
+        spectrum_relative_sigma=0,
+    )
+    report = build_cascade_sources(
+        spectrum, samples, spec, temperature_K=300, cascade_provenance="synthetic"
+    )
+    source = report["observables"]["vacancies"]
+    assert source["source"]["rate_per_target_atom_per_s"] == pytest.approx(17.0)
+    assert {item["spectrum_index"] for item in source["yield_bins"]} == {0, 1}
+
+
+@pytest.mark.parametrize(
+    ("element", "kind"), [("He", "emitted_light_ion"), ("Cr", "transmutation_daughter")]
+)
+def test_species_blind_interstitial_source_rejects_reaction_products(pair_data, element, kind):
+    _, records, original, _, _, _ = pair_data
+    entry = original.spectra[0].model_copy(
+        update={
+            "species": RecoilSpecies(element=element, mass_number=4 if element == "He" else 55),
+            "reaction": "(n,x)",
+            "product_kind": kind,
+        }
+    )
+    spectrum = original.model_copy(update={"spectra": (entry,)})
+    spec = CascadeSourceSpec(
+        observables=("interstitials",),
+        minimum_bin_realizations=2,
+        on_uncovered="error",
+        spectrum_relative_sigma=0,
+        cluster_sources={
+            "interstitials": ClusterSourceSpec(
+                state=ClusterState(
+                    n_vacancies=0, n_interstitials=1, n_helium=0, n_hydrogen=0, environment="bulk"
+                ),
+                n_target_atoms=100,
+                reservoir="cascade",
+            )
+        },
+    )
+    with pytest.raises(UnsupportedProductSource, match="species-free"):
+        build_cascade_sources(
+            spectrum, records, spec, temperature_K=300, cascade_provenance="synthetic"
+        )
 
 
 def _sources(pair_data):

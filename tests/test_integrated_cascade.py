@@ -379,6 +379,7 @@ def test_saved_channel_spectrum_runs_through_runner_and_ledger(cfg, tmp_path):
     identity = config.model_dump(
         mode="json", exclude={"spectrum_coverage", "defect_discovery", "cluster_kinetics"}
     )
+    identity["pka"].pop("nuclear")
     identity["spectrum_pka_placement"] = "central-40-percent-v1"
     assert all(
         t["execution_fingerprint"]
@@ -507,6 +508,7 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
     monkeypatch.setattr(integ.cascade_study, "run_task", fake_task)
     report = integ.run_investigation(config, tmp_path / "cascade")
     identity = config.model_dump(mode="json", exclude={"spectrum_coverage", "defect_discovery"})
+    identity["pka"].pop("nuclear")
     identity["spectrum_pka_placement"] = "central-40-percent-v1"
     identity["cascade_sources"].pop("pair_source")
     identity["cluster_kinetics"].pop("pair_source_classes")

@@ -93,7 +93,7 @@ def build_candidates(
                     "cascade_task_id": record["id"],
                     "pka_event_id": record["event_id"],
                     "pka_spectrum_sha256": record["spectrum_sha256"],
-                    "pka_channel": record["spectrum_channel"],
+                    "pka_channel": record.get("reaction") or record["spectrum_channel"],
                     "pka_recoil_species": record["recoil_species"],
                     "pka_energy_eV": record["energy_eV"],
                     "pka_bin_probability": record["event_probability"],

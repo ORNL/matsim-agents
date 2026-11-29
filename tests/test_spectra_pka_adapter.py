@@ -31,8 +31,10 @@ from matsim_agents.backends.external.spectra_pka.parser import (
     ParseError,
     parse_number,
     parse_output_text,
+    reaction_products,
     to_pka_spectrum,
 )
+from matsim_agents.backends.external.spectra_pka.reaction_channels import select_products
 from matsim_agents.backends.external.spectra_pka.validation import validate_output
 from matsim_agents.science.irradiation.contracts import (
     ContractError,
@@ -275,6 +277,7 @@ def test_parse_real_output_excerpt():
     spectrum, channel, iso, elem, _ = parsed.blocks
     assert spectrum.footer == {"total_flux": 2.4608e14, "fluence": 2.4608e14}
     assert channel.reaction == "(n,np)"
+    assert channel.product == "proton"
     assert (channel.recoil_element, channel.recoil_mass_number) == ("H", 1)
     assert (channel.parent_element, channel.parent_mass_number) == ("W", 182)
     assert channel.footer["average_pka_energy_ev"] == 2.8131e6
@@ -284,6 +287,76 @@ def test_parse_real_output_excerpt():
     assert parsed.indexes[1].description == "(n,np) proton matrix [ H1 ] from [ W182 ]"
     assert parsed.indexes[1].pka_file == "pka_W182.asc"
     assert parsed.indexes[2].pka_file is None
+
+
+def test_reaction_products_preserve_parent_and_weight_individual_blocks(campaign):
+    text = SYNTHETIC_OUT.replace(
+        "#  W [ W183 ] from [ W182 ]", "# (n,2n) recoil matrix [ W181 ] from [ W182 ]"
+    ).replace(
+        "#  Ta [ unknown ] from [ Ta181 ]", "# (n,x) recoil matrix [ unknown ] from [ Ta181 ]"
+    )
+    products = reaction_products(parse_output_text(text), campaign)
+    assert len(products) == 2
+    daughter, unknown = products
+    assert (daughter.reaction, daughter.product, daughter.parent.key, daughter.species.key) == (
+        "(n,2n)",
+        "recoil",
+        "W182",
+        "W181",
+    )
+    assert daughter.rates_per_target_atom_per_s == pytest.approx((0.0018, 0.0018))
+    assert unknown.species is None
+    assert unknown.parent.key == "Ta181"
+    assert unknown.rates_per_target_atom_per_s == pytest.approx((0.0001,))
+
+
+def test_reaction_products_refuse_unidentified_or_summed_blocks(campaign):
+    with pytest.raises(ParseError, match="identity missing"):
+        reaction_products(parse_output_text(SYNTHETIC_OUT), campaign)
+    summed = campaign.model_copy(
+        update={"options": campaign.options.model_copy(update={"do_mtd_sums": True})}
+    )
+    with pytest.raises(ParseError, match="do_mtd_sums=false"):
+        reaction_products(parse_output_text(SYNTHETIC_OUT), summed)
+    unscaled = campaign.model_copy(
+        update={"flux": campaign.flux.model_copy(update={"absolute": False})}
+    )
+    with pytest.raises(ParseError, match="absolute flux"):
+        reaction_products(parse_output_text(SYNTHETIC_OUT), unscaled)
+
+
+def test_select_products_excludes_overlapping_and_unknown_channels(campaign):
+    campaign.channels[0].pka_file.write_text(
+        " (n,p) recoil matrix 103 rest\n"
+        " (n,p01) recoil matrix 600 rest\n"
+        " (n,np) proton matrix 28 rest\n"
+        " (n,x) recoil matrix 5 rest\n"
+    )
+    campaign.channels[1].pka_file.write_text(" (n,3n) recoil matrix 17 rest\n")
+    title = "#  W [ W183 ] from [ W182 ]"
+    text = SYNTHETIC_OUT.replace(title, "# (n,p) recoil matrix [ Ta182 ] from [ W182 ]")
+    channel = text[text.index("### index 1") : text.index("### index 2")]
+    partial = channel.replace("index 1", "index 6").replace("(n,p) recoil", "(n,p01) recoil")
+    proton = channel.replace("index 1", "index 7").replace(
+        "(n,p) recoil matrix [ Ta182 ]", "(n,np) proton matrix [ H1 ]"
+    )
+    inclusive = channel.replace("index 1", "index 8").replace(
+        "(n,p) recoil matrix [ Ta182 ]", "(n,x) recoil matrix [ unknown ]"
+    )
+    text = text.replace("### index 2", partial + proton + inclusive + "### index 2")
+    text = text.replace(
+        "#  Ta [ unknown ] from [ Ta181 ]", "# (n,3n) recoil matrix [ unknown ] from [ Ta181 ]"
+    )
+    selection = select_products(parse_output_text(text), campaign)
+    assert {(item.mt, item.kind) for item in selection.selected} == {
+        (103, "transmutation_daughter"),
+        (28, "emitted_light_ion"),
+    }
+    assert {(item.mt, item.overlapping) for item in selection.excluded} == {
+        (600, True),
+        (5, True),
+        (17, False),
+    }
 
 
 def test_input_columns_on_one_line(campaign):

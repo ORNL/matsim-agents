@@ -1,6 +1,8 @@
+import dataclasses
+
 import numpy as np
 import pytest
-from ase import Atoms
+from ase import Atom, Atoms
 from ase.build import bulk
 
 from matsim_agents.science.cascade.boundaries import (
@@ -138,6 +140,32 @@ def test_transmutation_daughter_must_sit_on_parent_site():
         validate_event(CascadeEvent(site_index=1, parent_site_index=0, **base), atoms)
     with pytest.raises(EventError, match="needs its parent"):
         validate_event(CascadeEvent(site_index=0, **base), atoms)
+
+
+def test_independent_light_ion_requires_explicit_parent_and_offset():
+    atoms = _w()
+    atoms.append(Atom("He", position=atoms.positions[0] + [0.5, 0, 0]))
+    event = CascadeEvent(
+        event_id="e",
+        parent_material_id="m",
+        parent_structure_hash=structure_hash(atoms),
+        kind="emitted_light_ion",
+        recoil_species=RecoilSpecies(element="He", mass_number=4),
+        parent_species=RecoilSpecies(element="W", mass_number=182),
+        site_index=len(atoms) - 1,
+        parent_site_index=0,
+        emission_offset_A=0.5,
+        energy_eV=100.0,
+        scenario_id="s",
+        channel="(n,a)",
+        seed=1,
+        nuclear_data_provenance="x",
+        rate_or_probability=1.0,
+        rate_or_probability_basis="p",
+    )
+    validate_event(event, atoms)
+    with pytest.raises(EventError, match="offset"):
+        validate_event(dataclasses.replace(event, emission_offset_A=0.6), atoms)
 
 
 def _record(passing, domain=None, checkpoint="ck1"):

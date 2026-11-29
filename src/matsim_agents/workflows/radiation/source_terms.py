@@ -46,6 +46,10 @@ class InsufficientSourceCoverage(ContractError):
     """The available cascades cannot produce a source under the configured coverage policy."""
 
 
+class UnsupportedProductSource(InsufficientSourceCoverage):
+    """A species-blind source mapping cannot represent these reaction products."""
+
+
 class ClusterSourceSpec(BaseModel):
     """Explicit mapping of one defect observable into a cluster state."""
 
@@ -277,14 +281,36 @@ def build_cascade_sources(
     ):
         raise ValueError("source terms require unique cascade event IDs")
     elements = [entry.species.element for entry in spectrum.spectra]
-    if len(set(elements)) != len(elements):
+    indexed = any(entry.product_kind is not None for entry in spectrum.spectra)
+    if indexed and any(entry.product_kind is None for entry in spectrum.spectra):
+        raise ValueError("reaction-resolved and legacy spectra cannot be mixed")
+    if "interstitials" in spec.cluster_sources and any(
+        entry.product_kind == "emitted_light_ion"
+        or (
+            entry.product_kind == "transmutation_daughter"
+            and entry.parent is not None
+            and entry.parent.element != entry.species.element
+        )
+        for entry in spectrum.spectra
+    ):
+        raise UnsupportedProductSource(
+            "reaction-product cascades can contain gas or transmutant interstitials; total "
+            "interstitial counts cannot be mapped to a species-free lattice-interstitial state"
+        )
+    if spec.pair_source is not None and any(
+        item.interstitial_element in {"H", "He"} for item in spec.pair_source.classes
+    ):
+        raise UnsupportedProductSource(
+            "gas-containing pair classes cannot be mapped to species-free pair states"
+        )
+    if not indexed and len(set(elements)) != len(elements):
         raise ValueError("source terms cannot combine multiple isotope spectra for one element")
     if spectrum.rate_basis != RATE_BASIS_PER_ATOM_PER_S:
         raise ContractError(
             f"spectrum rate_basis is {spectrum.rate_basis!r}; a source term needs "
             f"{RATE_BASIS_PER_ATOM_PER_S!r}"
         )
-    bins: dict[tuple[str, float, float], list[dict]] = {}
+    bins: dict[tuple[str, float, float, int | None], list[dict]] = {}
     for record in records:
         if not record["numerically_stable"] or not record["boundary_ok"]:
             continue
@@ -299,12 +325,17 @@ def build_cascade_sources(
         ):
             raise ValueError(f"cascade {record['id']} has an invalid spectrum bin")
         entry = spectrum.spectra[species_index]
-        key = (entry.species.element, entry.bin_low_mev[bin_index], entry.bin_high_mev[bin_index])
+        key = (
+            entry.species.element,
+            entry.bin_low_mev[bin_index],
+            entry.bin_high_mev[bin_index],
+            species_index if indexed else None,
+        )
         bins.setdefault(key, []).append(record)
 
     positive_bins = [
-        (entry.species.element, low, high)
-        for entry in spectrum.spectra
+        (entry.species.element, low, high, index if indexed else None)
+        for index, entry in enumerate(spectrum.spectra)
         for low, high, rate in zip(entry.bin_low_mev, entry.bin_high_mev, entry.rates, strict=True)
         if rate > 0
     ]
@@ -317,9 +348,10 @@ def build_cascade_sources(
         )
     uncovered = [key for key in positive_bins if key not in covered]
     if uncovered and spec.on_uncovered == "error":
-        element, low, high = uncovered[0]
+        element, low, high, index = uncovered[0]
         raise InsufficientSourceCoverage(
-            f"no yield covers {element} recoils in [{low:g}, {high:g}] MeV "
+            f"no yield covers {element} recoils"
+            f"{f' (spectrum index {index})' if indexed else ''} in [{low:g}, {high:g}] MeV "
             f"with {spec.minimum_bin_realizations} usable cascades"
         )
 
@@ -343,8 +375,9 @@ def build_cascade_sources(
                 low_mev=low,
                 high_mev=high,
                 estimate=weighted_estimate([float(values(record)) for record in group]),
+                spectrum_index=index,
             )
-            for (element, low, high), group in sorted(bins.items())
+            for (element, low, high, index), group in sorted(bins.items())
             if len(group) >= spec.minimum_bin_realizations
         ]
         if not estimates:
@@ -365,6 +398,12 @@ def build_cascade_sources(
             spectrum_relative_sigma=spec.spectrum_relative_sigma,
         )
         return estimates, source
+
+    def yield_dict(item: YieldBin) -> dict[str, Any]:
+        data = asdict(item)
+        if item.spectrum_index is None:
+            data.pop("spectrum_index")
+        return data
 
     results = {}
     for observable in spec.observables:
@@ -394,7 +433,7 @@ def build_cascade_sources(
             observable, lambda record, field=_FIELDS[observable]: record[field]
         )
         results[observable] = {
-            "yield_bins": [asdict(item) for item in estimates],
+            "yield_bins": [yield_dict(item) for item in estimates],
             "source": asdict(source),
         }
         if observable in spec.cluster_sources:
@@ -406,7 +445,7 @@ def build_cascade_sources(
                         record[field] - sum(classified[record["id"]]["counts"].values())
                     ),
                 )
-                results[observable]["unpaired_yield_bins"] = [asdict(item) for item in unpaired]
+                results[observable]["unpaired_yield_bins"] = [yield_dict(item) for item in unpaired]
                 results[observable]["unpaired_source"] = asdict(source)
             cluster_source = cluster_source_term(
                 source,
@@ -437,7 +476,7 @@ def build_cascade_sources(
             )
             pair_sources[pair_class.name] = {
                 "definition": pair_class.model_dump(mode="json"),
-                "yield_bins": [asdict(item) for item in estimates],
+                "yield_bins": [yield_dict(item) for item in estimates],
                 "source": asdict(source),
                 "n_target_atoms": spec.pair_source.n_target_atoms,
                 "reservoir": spec.pair_source.reservoir,

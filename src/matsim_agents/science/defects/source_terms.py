@@ -49,6 +49,7 @@ class YieldBin:
     low_mev: float
     high_mev: float
     estimate: EnsembleEstimate
+    spectrum_index: int | None = None
 
     def __post_init__(self) -> None:
         values = (self.low_mev, self.high_mev, self.estimate.mean, self.estimate.standard_error)
@@ -58,6 +59,12 @@ class YieldBin:
             raise ValueError("each yield bin needs 0 <= low < high")
         if self.estimate.mean < 0 or self.estimate.standard_error < 0:
             raise ValueError("a yield and its standard error must be non-negative")
+        if self.spectrum_index is not None and (
+            isinstance(self.spectrum_index, bool)
+            or not isinstance(self.spectrum_index, int)
+            or self.spectrum_index < 0
+        ):
+            raise ValueError("spectrum_index must be a non-negative integer")
 
 
 @dataclass(frozen=True)
@@ -79,9 +86,13 @@ class YieldTable:
             raise ValueError("temperature_K must be positive and finite")
         if not self.bins:
             raise ValueError("a yield table needs at least one bin")
-        by_element: dict[str, list[YieldBin]] = {}
+        if any(b.spectrum_index is not None for b in self.bins) and any(
+            b.spectrum_index is None for b in self.bins
+        ):
+            raise ValueError("yield bins cannot mix indexed and element-only matching")
+        by_element: dict[tuple[str, int | None], list[YieldBin]] = {}
         for b in self.bins:
-            by_element.setdefault(b.element, []).append(b)
+            by_element.setdefault((b.element, b.spectrum_index), []).append(b)
         for element, items in by_element.items():
             items.sort(key=lambda b: b.low_mev)
             for prev, nxt in zip(items, items[1:], strict=False):
@@ -153,16 +164,26 @@ def _positive(value: float, name: str) -> None:
 
 
 def _find(
-    table: dict[str, list[YieldBin]], element: str, low: float, high: float
+    table: dict[tuple[str, int | None], list[YieldBin]],
+    element: str,
+    spectrum_index: int | None,
+    low: float,
+    high: float,
 ) -> YieldBin | None:
-    for b in table.get(element, ()):
+    for b in table.get((element, spectrum_index), ()):
         if low >= b.low_mev - _EDGE_TOL and high <= b.high_mev + _EDGE_TOL:
             return b
     return None
 
 
-def _nearest(table: dict[str, list[YieldBin]], element: str, low: float, high: float):
-    items = table.get(element)
+def _nearest(
+    table: dict[tuple[str, int | None], list[YieldBin]],
+    element: str,
+    spectrum_index: int | None,
+    low: float,
+    high: float,
+):
+    items = table.get((element, spectrum_index))
     if not items:
         return None
     mid = 0.5 * (low + high)
@@ -187,9 +208,17 @@ def pka_weighted_source(
     if not math.isfinite(spectrum_relative_sigma) or spectrum_relative_sigma < 0:
         raise ValueError("spectrum_relative_sigma must be non-negative and finite")
 
-    table: dict[str, list[YieldBin]] = {}
+    table: dict[tuple[str, int | None], list[YieldBin]] = {}
     for b in yields.bins:
-        table.setdefault(b.element, []).append(b)
+        table.setdefault((b.element, b.spectrum_index), []).append(b)
+    indexed = yields.bins[0].spectrum_index is not None
+    if indexed and any(
+        b.spectrum_index >= len(spectrum.spectra)
+        or spectrum.spectra[b.spectrum_index].species.element != b.element
+        for b in yields.bins
+        if b.spectrum_index is not None
+    ):
+        raise ContractError("indexed yield bins do not match the PKA spectrum")
 
     contributions: list[SourceContribution] = []
     variances: list[float] = []
@@ -197,21 +226,24 @@ def pka_weighted_source(
     yield_rates: dict[int, tuple[float, float]] = {}
     excluded = 0.0
     extrapolated = 0.0
-    for s in spectrum.spectra:
+    for spectrum_index, s in enumerate(spectrum.spectra):
         element = s.species.element
         for lo, hi, rate in zip(s.bin_low_mev, s.bin_high_mev, s.rates, strict=True):
             if rate == 0.0:
                 continue
-            chosen = _find(table, element, lo, hi)
+            index = spectrum_index if indexed else None
+            chosen = _find(table, element, index, lo, hi)
             was_extrapolated = False
             if chosen is None:
                 if on_uncovered == "error":
                     raise ContractError(
-                        f"no yield covers {element} recoils in [{lo:g}, {hi:g}] MeV; "
+                        f"no yield covers {element} recoils"
+                        f"{f' (spectrum index {spectrum_index})' if indexed else ''} "
+                        f"in [{lo:g}, {hi:g}] MeV; "
                         "use on_uncovered to exclude or extrapolate explicitly"
                     )
                 if on_uncovered == "hold_nearest":
-                    chosen = _nearest(table, element, lo, hi)
+                    chosen = _nearest(table, element, index, lo, hi)
                     was_extrapolated = chosen is not None
                 if chosen is None:
                     excluded += rate

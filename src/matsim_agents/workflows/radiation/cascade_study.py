@@ -16,7 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
-from ase import Atoms
+from ase import Atom, Atoms
 from ase.build import bulk
 from ase.calculators.calculator import Calculator
 from ase.optimize import LBFGS
@@ -163,20 +163,46 @@ def run_task(
         sampled = sample.events[0]
         if sampled.site_element is None:
             raise ValueError("sampled PKA event has no host element")
-        pka = choose_pka(atoms, sampled.site_element, rng)
+        spectrum_index, bin_index = sample.spectrum_bins[0]
+        spectrum_entry = spectrum.spectra[spectrum_index]
+        parent_site = choose_pka(atoms, sampled.site_element, rng)
+        pka = parent_site
+        kind = spectrum_entry.product_kind or "displacement"
+        channel = task["spectrum_channel"]
+        if kind == "emitted_light_ion":
+            offset = task.get("emission_offset_A")
+            if offset is None:
+                raise ValueError("an emitted ion requires an explicit emission offset")
+            atoms.append(
+                Atom(
+                    sampled.species.element,
+                    position=atoms.positions[parent_site] + offset * direction,
+                )
+            )
+            pka = len(atoms) - 1
+        if kind != "displacement":
+            channel = spectrum_entry.reaction
+        elif channel == "reaction_products":
+            channel = "elastic" if spectrum_entry.reaction == "(n,elastic)" else "inelastic"
+        if channel is None:
+            raise ValueError("reaction product has no reaction channel")
         sampled = sampled.model_copy(update={"site_index": pka})
         event = event_from_pka(
             sampled,
             atoms,
             parent_material_id=task["label"],
-            channel=task["spectrum_channel"],
+            channel=channel,
             seed=seed,
             nuclear_data_provenance=f"saved spectrum sha256:{task['spectrum_sha256']}",
             scenario_id=spectrum.scenario.scenario_id,
             rate_basis="sampled_species_energy_bin_probability",
+            kind=kind,
+            parent_species=spectrum_entry.parent if kind != "displacement" else None,
+            parent_site_index=parent_site if kind != "displacement" else None,
+            emission_offset_A=task.get("emission_offset_A")
+            if kind == "emitted_light_ion"
+            else None,
         )
-        spectrum_index, bin_index = sample.spectrum_bins[0]
-        spectrum_entry = spectrum.spectra[spectrum_index]
         task = {
             **task,
             "pka_symbol": event.recoil_species.element,
@@ -188,7 +214,18 @@ def run_task(
             "spectrum_bin": list(sample.spectrum_bins[0]),
             "spectrum_bin_low_mev": spectrum_entry.bin_low_mev[bin_index],
             "spectrum_bin_high_mev": spectrum_entry.bin_high_mev[bin_index],
+            **(
+                {
+                    "reaction": spectrum_entry.reaction,
+                    "product_kind": kind,
+                    "parent_species": spectrum_entry.parent.key,
+                    "parent_site_index": parent_site,
+                }
+                if spectrum_entry.product_kind is not None and spectrum_entry.parent is not None
+                else {}
+            ),
         }
+    boundary_reference = atoms.copy()
     ball, spike, cool = task.get("phase_durations_fs") or PHASE_DURATIONS_FS[task["phase_set"]]
     result = run_protocol(
         atoms,
@@ -208,7 +245,7 @@ def run_task(
         cluster_justification="second-neighbour distance of the cubic host, a modelling choice",
     )
     bounds = assess_cascade_boundaries(
-        reference, result.final_atoms, pka_index=pka, boundary_mask=shell_mask(atoms)
+        boundary_reference, result.final_atoms, pka_index=pka, boundary_mask=shell_mask(atoms)
     )
     s = analysis.summary
     record = {

@@ -76,6 +76,9 @@ normalization, energy coverage, tally volume, isotope composition and statistica
 before using it. Zero sampled bins are not proof of zero physical flux. The current
 SPECTRA-PKA interface does not propagate transport uncertainty. When staging the generated JSON,
 SPECTRA-PKA checks its composition and isotope fractions against the campaign's channels.
+The integrated cascade runner can invoke both stages automatically with `pka.nuclear`; see
+[the integrated workflow status](../radiation-damage-status.md). That path needs an explicit
+dispatch and currently runs SPECTRA-PKA locally, not through its standalone Slurm interface.
 
 ## Status
 

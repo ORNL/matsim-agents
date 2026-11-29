@@ -56,6 +56,7 @@ from matsim_agents.workflows.radiation.neb_execution import NebExecutionSpec
 from matsim_agents.workflows.radiation.source_terms import (
     CascadeSourceSpec,
     InsufficientSourceCoverage,
+    UnsupportedProductSource,
     build_cascade_sources,
 )
 
@@ -80,31 +81,62 @@ class MaterialSpec(BaseModel):
     )
 
 
+class NuclearSourceSpec(BaseModel):
+    """Run SPECTRA-PKA with a supplied flux or an OpenMC transport configuration."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    spectra_pka_config: Path
+    openmc_config: Path | None = None
+    emission_offset_A: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    emission_justification: str | None = None
+
+
 class PKASpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     symbol: str | None = None
     energy_eV: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     spectrum_file: Path | None = None
+    nuclear: NuclearSourceSpec | None = None
     direction: str = "iso"
     temperature_K: float = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _source(self) -> PKASpec:
-        if (self.energy_eV is None) == (self.spectrum_file is None):
-            raise ValueError("specify exactly one of energy_eV or spectrum_file")
-        if self.spectrum_file is not None and self.symbol:
-            raise ValueError("spectrum_file forbids symbol")
+        if (
+            sum(source is not None for source in (self.energy_eV, self.spectrum_file, self.nuclear))
+            != 1
+        ):
+            raise ValueError("specify exactly one of energy_eV, spectrum_file or nuclear")
+        if (self.spectrum_file is not None or self.nuclear is not None) and self.symbol:
+            raise ValueError("spectrum sources forbid symbol")
         return self
 
 
 class DisplacementSpectrum(BaseModel):
-    """A saved spectrum explicitly identified as one non-transmuting channel."""
+    """A saved displacement spectrum or an explicitly resolved product spectrum."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    channel: Literal["elastic", "inelastic"]
+    channel: Literal["elastic", "inelastic", "reaction_products"]
     spectrum: PKASpectrum
+    emission_offset_A: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    emission_justification: str | None = None
+
+    @model_validator(mode="after")
+    def _emission(self) -> DisplacementSpectrum:
+        emitted = any(s.product_kind == "emitted_light_ion" for s in self.spectrum.spectra)
+        if emitted and (
+            self.channel != "reaction_products"
+            or self.emission_offset_A is None
+            or not self.emission_justification
+            or not self.emission_justification.strip()
+        ):
+            raise ValueError("emitted products require an explicit offset and justification")
+        if not emitted and (self.emission_offset_A is not None or self.emission_justification):
+            raise ValueError("emission settings require emitted products")
+        return self
 
 
 class PhaseDurations(BaseModel):
@@ -254,11 +286,19 @@ class IntegratedCascadeConfig(BaseModel):
 
     @model_validator(mode="after")
     def _coverage_requires_spectrum(self) -> IntegratedCascadeConfig:
-        if self.spectrum_coverage is not None and self.pka.spectrum_file is None:
+        if (
+            self.spectrum_coverage is not None
+            and self.pka.spectrum_file is None
+            and self.pka.nuclear is None
+        ):
             raise ValueError("spectrum_coverage requires a saved PKA spectrum")
         if self.defect_discovery is not None and self.spectrum_coverage is None:
             raise ValueError("defect_discovery requires spectrum_coverage")
-        if self.cascade_sources is not None and self.pka.spectrum_file is None:
+        if (
+            self.cascade_sources is not None
+            and self.pka.spectrum_file is None
+            and self.pka.nuclear is None
+        ):
             raise ValueError("cascade_sources requires a saved PKA spectrum")
         if self.cluster_kinetics is not None:
             if self.cascade_sources is None:
@@ -293,6 +333,21 @@ class IntegratedCascadeConfig(BaseModel):
                     )
                 }
             )
+        if cfg.pka.nuclear is not None:
+            nuclear = cfg.pka.nuclear
+            nuclear_updates = {}
+            for name in ("spectra_pka_config", "openmc_config"):
+                value = getattr(nuclear, name)
+                if value is not None and not value.is_absolute():
+                    nuclear_updates[name] = (Path(path).parent / value).resolve()
+            if nuclear_updates:
+                cfg = cfg.model_copy(
+                    update={
+                        "pka": cfg.pka.model_copy(
+                            update={"nuclear": nuclear.model_copy(update=nuclear_updates)}
+                        )
+                    }
+                )
         if cfg.defect_discovery is not None:
             al_path = cfg.defect_discovery.active_learning_config_file
             neb = cfg.defect_discovery.neb
@@ -361,7 +416,7 @@ def _n_atoms(material: MaterialSpec) -> int:
 
 def resolve_gate(cfg: IntegratedCascadeConfig) -> Resolution:
     """Resolve the qualification level of this exact query; no record means UNASSESSED."""
-    if cfg.pka.spectrum_file is not None:
+    if cfg.pka.spectrum_file is not None or cfg.pka.nuclear is not None:
         return Resolution(
             Level.UNASSESSED,
             ("spectrum-sampled events have not been individually qualified",),
@@ -539,6 +594,8 @@ def _run_investigation(
     mlip_calculator: Calculator | None = None,
     feedback_round: bool = False,
 ) -> dict[str, Any]:
+    if cfg.pka.nuclear is not None:
+        raise ValueError("nuclear sources must be prepared by the campaign runner before cascades")
     out = Path(out_dir)
     tasks_dir = out / "tasks"
     tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -575,11 +632,13 @@ def _run_investigation(
     spectrum = None
     spectrum_sha256 = None
     spectrum_channel = None
+    emission_offset_A = None
     if cfg.pka.spectrum_file is not None:
         spectrum_sha256 = sha256_file(cfg.pka.spectrum_file)
         source = DisplacementSpectrum.model_validate_json(cfg.pka.spectrum_file.read_text())
         spectrum = source.spectrum
         spectrum_channel = source.channel
+        emission_offset_A = source.emission_offset_A
         if spectrum.provenance.numerical_validation.value == "STRUCTURALLY_INVALID":
             raise ValueError("spectrum provenance reports structurally invalid data")
         counts = cfg.material.counts or {cfg.material.element: _n_atoms(cfg.material)}
@@ -591,6 +650,26 @@ def _run_investigation(
         ):
             raise ValueError("spectrum composition does not match the simulated material")
         for entry in spectrum.spectra:
+            if spectrum_channel == "reaction_products":
+                if (
+                    entry.parent is None
+                    or entry.parent.mass_number is None
+                    or entry.parent.element not in counts
+                    or entry.species.mass_number is None
+                    or entry.product_kind is None
+                    or not entry.reaction
+                ):
+                    raise ValueError("reaction product lacks explicit parent, isotope or channel")
+                if entry.product_kind == "displacement" and entry.parent != entry.species:
+                    raise ValueError("displacement products must preserve the parent isotope")
+                if entry.product_kind == "transmutation_daughter" and entry.parent == entry.species:
+                    raise ValueError("transmutation daughters must differ from the parent isotope")
+                if entry.product_kind == "emitted_light_ion" and entry.species.element not in {
+                    "H",
+                    "He",
+                }:
+                    raise ValueError("emitted light ions must be H or He")
+                continue
             if (
                 entry.parent is None
                 or entry.parent.mass_number is None
@@ -607,6 +686,8 @@ def _run_investigation(
     if cfg.potential.backend == "mlip":
         assert cfg.potential.mlip is not None
         elements = set(cfg.material.counts or {cfg.material.element: 1})
+        if spectrum is not None:
+            elements.update(entry.species.element for entry in spectrum.spectra)
         missing = cfg.potential.mlip.unsupported_elements(elements)
         if missing:
             raise ValueError(f"potential does not cover elements: {', '.join(sorted(missing))}")
@@ -614,6 +695,8 @@ def _run_investigation(
     if cfg.potential.backend == "eam_fs":
         elements = set(cfg.material.counts or {cfg.material.element: 1})
         elements.add(cfg.pka.symbol or cfg.material.element)
+        if spectrum is not None:
+            elements.update(entry.species.element for entry in spectrum.spectra)
         missing = elements - set(calculator.elements)
         if missing:
             raise ValueError(f"potential does not cover elements: {', '.join(sorted(missing))}")
@@ -622,6 +705,7 @@ def _run_investigation(
     config_identity = cfg.model_dump(
         mode="json", exclude={"pka": {"spectrum_file"}} if spectrum is None else None
     )
+    config_identity["pka"].pop("nuclear", None)
     if spectrum is not None:
         config_identity["spectrum_pka_placement"] = "central-40-percent-v1"
     mlip_file_sha256 = None
@@ -720,6 +804,8 @@ def _run_investigation(
         else:
             task["spectrum_sha256"] = spectrum_sha256
             task["spectrum_channel"] = spectrum_channel
+            if emission_offset_A is not None:
+                task["emission_offset_A"] = emission_offset_A
             records.append(cascade_study.run_task(task, calculators, tasks_dir, spectrum=spectrum))
         if len(records) >= cfg.ensemble.initial_realizations:
             usable_so_far = [r for r in records if r["numerically_stable"] and r["boundary_ok"]]
@@ -784,6 +870,8 @@ def _run_investigation(
                 spectrum_channel=spectrum_channel,
                 target_spectrum_bin=[si, bi],
             )
+            if emission_offset_A is not None:
+                task["emission_offset_A"] = emission_offset_A
             record = cascade_study.run_task(task, calculators, tasks_dir, spectrum=spectrum)
             coverage_records.append(record)
             if record["numerically_stable"] and record["boundary_ok"]:
@@ -1001,7 +1089,11 @@ def _run_investigation(
                 tasks_dir=tasks_dir,
             )
         except InsufficientSourceCoverage as error:
-            if cfg.cluster_kinetics is None and not feedback_round:
+            if (
+                cfg.cluster_kinetics is None
+                and not feedback_round
+                and not isinstance(error, UnsupportedProductSource)
+            ):
                 raise
             report["cascade_sources"] = {"status": "unavailable", "reason": str(error)}
     if cfg.defect_discovery is not None:
