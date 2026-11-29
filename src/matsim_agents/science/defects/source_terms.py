@@ -282,8 +282,6 @@ def cluster_source_term(
     cannot be reused at a different cell size by accident.
     """
     _positive(n_target_atoms, "n_target_atoms")
-    if source.rate_per_target_atom_per_s <= 0:
-        raise ContractError("source rate is zero; a cluster source term must be positive")
     return SourceTerm(
         state_key=state_key,
         rate_per_s=source.rate_per_target_atom_per_s * n_target_atoms,

@@ -176,6 +176,56 @@ is bound to the selected paths, model, input files, execution settings and limit
 at most `converged_unqualified`: image count, supercell, saddle and magnetic-state sensitivity
 still need assessment. No physically qualified barrier or defect yield is established here.
 
+### Exploratory cluster kinetics
+
+Optional `cluster_kinetics` runs the existing fixed-temperature, linear cluster master
+equation using explicitly mapped `cascade_sources.cluster_sources`. For example, with a
+vacancy source already configured for the `bulk` unit-vacancy state:
+
+```yaml
+cluster_kinetics:
+  states:
+    - {n_vacancies: 1, n_interstitials: 0, n_helium: 0, n_hydrogen: 0, environment: bulk}
+  source_observables: [vacancies]
+  initial_populations: {}
+  duration_s: 100
+  sinks:
+    - {state_key: "V1He0H0@bulk", rate_per_s: 0.01, sink: surface, basis: illustrative}
+```
+
+The source mapping must use the same state and target-atom count for every selected source.
+Durations, initial populations, sinks, and any `reactions` are user-supplied; the numbers
+above are illustrative, not physical recommendations. Reactions require explicit rate or
+barrier evidence and pass the existing inventory and temperature checks. The source comes
+from the initial cascade ensemble and coverage runs; later active-learning feedback rounds
+are not aggregated into it.
+
+To use checked NEB evidence, add states for a single Frenkel pair and its recombined endpoint,
+then add a mapping for each intended magnetic path:
+
+```yaml
+neb_mappings:
+  - selection_index: 0
+    magnetic_state: nonmagnetic
+    initial_state_key: "V1He0H0I1@pair-nm"
+    final_state_key: "V0He0H0@recombined"
+    attempt_frequency_hz: 1.0e12
+    prefactor_note: illustrative user-supplied frequency
+```
+
+`selection_index` is zero-based among unique candidates in the checked NEB report's `paths`,
+including unprepared candidates; alternatively specify a `candidate_id` instead. Each mapped
+path needs its own initial cluster state, so magnetic alternatives are not silently combined.
+Its checked artifact hashes, pathway and barrier are verified before import. Missing or failed
+mapped paths are reported and make kinetics partial; available paths still run. The recombined
+state counts completed pair events, not the physical number of pristine lattice sites.
+
+Vacancy and interstitial source terms **do not** create a correlated Frenkel-pair population.
+Populate pair states only through explicitly supplied initial populations or defensible
+user-supplied reactions. The solver is linear: it does not model concentration-dependent
+vacancy-interstitial association or propagate cascade-source uncertainty. Results remain
+`exploratory_unqualified`, including when the solver reports `complete`.
+
 ## Qualification levels
 
 | Level | Meaning |

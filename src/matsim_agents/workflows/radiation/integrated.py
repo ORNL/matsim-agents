@@ -47,6 +47,11 @@ from matsim_agents.science.cascade.qualification import (
 from matsim_agents.science.irradiation.contracts import PKASpectrum
 from matsim_agents.science.magnetism.survey import MagneticSurvey
 from matsim_agents.workflows.radiation import cascade_study
+from matsim_agents.workflows.radiation.cluster_kinetics import (
+    ClusterKineticsSpec,
+    run_cluster_kinetics,
+    validate_source_mappings,
+)
 from matsim_agents.workflows.radiation.neb_execution import NebExecutionSpec
 from matsim_agents.workflows.radiation.source_terms import CascadeSourceSpec, build_cascade_sources
 
@@ -241,6 +246,7 @@ class IntegratedCascadeConfig(BaseModel):
     spectrum_coverage: SpectrumCoverageSpec | None = None
     defect_discovery: DefectDiscoverySpec | None = None
     cascade_sources: CascadeSourceSpec | None = None
+    cluster_kinetics: ClusterKineticsSpec | None = None
 
     @model_validator(mode="after")
     def _coverage_requires_spectrum(self) -> IntegratedCascadeConfig:
@@ -250,6 +256,14 @@ class IntegratedCascadeConfig(BaseModel):
             raise ValueError("defect_discovery requires spectrum_coverage")
         if self.cascade_sources is not None and self.pka.spectrum_file is None:
             raise ValueError("cascade_sources requires a saved PKA spectrum")
+        if self.cluster_kinetics is not None:
+            if self.cascade_sources is None:
+                raise ValueError("cluster_kinetics requires cascade_sources")
+            validate_source_mappings(self.cluster_kinetics, self.cascade_sources)
+            if self.cluster_kinetics.neb_mappings and (
+                self.defect_discovery is None or self.defect_discovery.neb_execution is None
+            ):
+                raise ValueError("cluster kinetics NEB mappings require checked NEB execution")
         return self
 
     @classmethod
@@ -642,6 +656,8 @@ def _run_investigation(
             config_identity["active_learning_reference_files"]["training_manifest"] = path_identity(
                 references.manifest
             )
+    if cfg.cluster_kinetics is None:
+        config_identity.pop("cluster_kinetics")
     fingerprint = sha256_json(
         config_identity
         if spectrum is None
@@ -998,6 +1014,7 @@ def _run_investigation(
                     "seed": stream_seed(cfg.seed, "cascade-discovery", iteration),
                     "potential": potential,
                     "defect_discovery": None,
+                    "cluster_kinetics": None,
                 }
             )
             round_path = out / "defect_discovery" / "cascades" / f"round-{iteration:04d}"
@@ -1042,6 +1059,17 @@ def _run_investigation(
             neb_execution=spec.neb_execution,
             neb_approved_by=neb_approved_by,
             round_sampler=sample_round,
+        )
+    if cfg.cluster_kinetics is not None:
+        assert cfg.cascade_sources is not None
+        discovery = report.get("defect_discovery", {})
+        report["cluster_kinetics"] = run_cluster_kinetics(
+            cfg.cluster_kinetics,
+            cfg.cascade_sources,
+            report["cascade_sources"],
+            temperature_K=cfg.pka.temperature_K,
+            neb_root=out / "defect_discovery" / "neb_execution",
+            neb_report=discovery.get("neb_execution"),
         )
     atomic_write_text(out / "report.json", json.dumps(report, indent=2, sort_keys=True))
     return report

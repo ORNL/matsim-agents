@@ -711,6 +711,10 @@ def _cascade_execute(path: Path, run: ScientificRunDirectory, options: RunOption
         summary["defect_discovery"] = report["defect_discovery"]
         if report["defect_discovery"]["state"] in {"awaiting_approval", "partial"}:
             state = "partial"
+    if "cluster_kinetics" in report:
+        summary["cluster_kinetics"] = report["cluster_kinetics"]
+        if report["cluster_kinetics"]["state"] != "complete":
+            state = "partial"
     return Outcome(state, str(out), summary)
 
 

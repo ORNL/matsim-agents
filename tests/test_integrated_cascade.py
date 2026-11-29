@@ -1,6 +1,7 @@
 """End-to-end integrated cascade workflow: gate, ensemble, ledger, revision, report."""
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,10 @@ from matsim_agents.science.irradiation.contracts import (
     RecoilSpecies,
     SpeciesSpectrum,
 )
-from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
+from matsim_agents.science.kinetics.cluster_dynamics import ClusterState, SinkTerm
 from matsim_agents.workflows import runner
 from matsim_agents.workflows.radiation import integrated as integ
+from matsim_agents.workflows.radiation.cluster_kinetics import ClusterKineticsSpec
 from matsim_agents.workflows.radiation.source_terms import ClusterSourceSpec, build_cascade_sources
 
 CONFIG = Path(__file__).parents[1] / "examples/radiation_damage/integrated_cascade_demo.yaml"
@@ -374,7 +376,9 @@ def test_saved_channel_spectrum_runs_through_runner_and_ledger(cfg, tmp_path):
     assert all(
         t["event_probability_basis"] == "sampled_species_energy_bin_probability" for t in tasks
     )
-    identity = config.model_dump(mode="json", exclude={"spectrum_coverage", "defect_discovery"})
+    identity = config.model_dump(
+        mode="json", exclude={"spectrum_coverage", "defect_discovery", "cluster_kinetics"}
+    )
     assert all(
         t["execution_fingerprint"]
         == sha256_json({"config": identity, "spectrum_sha256": sha256_file(source_path)})
@@ -448,6 +452,14 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
             )
         },
     )
+    vacancy = source_spec.cluster_sources["vacancies"].state
+    kinetics = ClusterKineticsSpec(
+        states=(vacancy,),
+        source_observables=("vacancies",),
+        initial_populations={},
+        duration_s=2,
+        sinks=(SinkTerm(state_key=vacancy.key, rate_per_s=0.5, sink="surface", basis="test"),),
+    )
     config = cfg.model_copy(
         update={
             "pka": integ.PKASpec(spectrum_file=spectrum_file, temperature_K=100),
@@ -455,8 +467,10 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
                 initial_realizations=5, max_realizations=5, relative_ci_half_width=0.1
             ),
             "cascade_sources": source_spec,
+            "cluster_kinetics": kinetics,
         }
     )
+    config = integ.IntegratedCascadeConfig.model_validate(config.model_dump())
 
     def fake_task(task, calculators, out_dir, *, spectrum=None):
         i = task["id"]
@@ -481,6 +495,27 @@ def test_spectrum_weighted_sources_use_all_usable_cascades_and_report_uncovered(
     assert source["source"]["standard_error"] == pytest.approx(0.8)
     assert source["source"]["excluded_rate_fraction"] == pytest.approx(0.2)
     assert source["cluster_source"]["rate_per_s"] == pytest.approx(240)
+    assert report["cluster_kinetics"]["final_populations"][vacancy.key] == pytest.approx(
+        480 * (1 - math.exp(-1))
+    )
+    assert report["cluster_kinetics"]["qualification"] == "exploratory_unqualified"
+    config_path = tmp_path / "source-kinetics.json"
+    config_path.write_text(json.dumps(config.model_dump(mode="json")))
+    run_dir, run = runner.run(config_path, runs_dir=tmp_path / "runs")
+    assert run.state == "complete", run.failure_reason
+    assert run.summary["cluster_kinetics"]["state"] == "complete"
+    saved = json.loads((run_dir / "cascade" / "report.json").read_text())
+    assert saved["cluster_kinetics"]["final_populations"] == pytest.approx(
+        report["cluster_kinetics"]["final_populations"]
+    )
+    zero_records = [fake_task({"id": i}, None, tmp_path) for i in range(2)]
+    for record in zero_records:
+        record["n_vacancies"] = 0
+        record["largest_vacancy_cluster"] = 0
+    zero = build_cascade_sources(
+        spectrum, zero_records, source_spec, temperature_K=100, cascade_provenance="synthetic"
+    )
+    assert zero["observables"]["vacancies"]["cluster_source"]["rate_per_s"] == 0
     second_isotope = RecoilSpecies(element="Cu", mass_number=65)
     isotope_entry = spectrum.spectra[0].model_copy(
         update={"species": second_isotope, "parent": second_isotope}

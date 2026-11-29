@@ -13,10 +13,17 @@ from matsim_agents.backends.dft.qe import QEBackend
 from matsim_agents.backends.dft.qe_neb import QENebConfig
 from matsim_agents.backends.dft.qe_neb_stages import load_history
 from matsim_agents.backends.dft.qe_relax import write_pw_input
+from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
 from matsim_agents.science.magnetism.survey import ElementStart, MagneticSurvey
 from matsim_agents.science.neb.serialization import read_pathway
 from matsim_agents.workflows.radiation import defect_discovery, neb_execution
+from matsim_agents.workflows.radiation.cluster_kinetics import (
+    ClusterKineticsSpec,
+    NebClusterMapping,
+    run_cluster_kinetics,
+)
 from matsim_agents.workflows.radiation.defect_discovery import build_candidates, prepare_pathways
+from matsim_agents.workflows.radiation.source_terms import CascadeSourceSpec, ClusterSourceSpec
 from tests.synthetic_upf import write_synthetic_upf
 from tests.test_neb_workflow import _fake
 from tests.test_radiation_defect_discovery import _al_config, _record, _runtime
@@ -178,6 +185,134 @@ def test_neb_budget_does_not_spend_checks_for_unrunnable_paths(ready_paths, monk
         "budget_exhausted",
     ]
     assert calls == ["nonmagnetic", "nonmagnetic"]
+
+
+def test_cluster_kinetics_uses_neb_without_inventing_pair_sources(ready_paths, monkeypatch):
+    root, config, neb_spec = ready_paths
+    _mock_calculations(monkeypatch, fail_afm=True)
+    neb_report = neb_execution.run_checked_neb(
+        root, [{"iteration": 0}], config, neb_spec, approved_by="reviewer"
+    )
+    candidate = neb_report["paths"][0]["candidate_id"]
+
+    def state(v, i, env):
+        return ClusterState(
+            n_vacancies=v, n_interstitials=i, n_helium=0, n_hydrogen=0, environment=env
+        )
+
+    vacancy = state(1, 0, "bulk")
+    pair_nm = state(1, 1, "nm")
+    pair_afm = state(1, 1, "afm")
+    recombined = state(0, 0, "bulk")
+    source_spec = CascadeSourceSpec(
+        observables=("vacancies",),
+        minimum_bin_realizations=2,
+        on_uncovered="error",
+        spectrum_relative_sigma=0,
+        cluster_sources={
+            "vacancies": ClusterSourceSpec(state=vacancy, n_target_atoms=100, reservoir="cascade")
+        },
+    )
+    source_report = {
+        "observables": {
+            "vacancies": {
+                "cluster_source": {
+                    "state_key": vacancy.key,
+                    "rate_per_s": 2.0,
+                    "reservoir": "cascade",
+                    "basis": "synthetic",
+                }
+            }
+        }
+    }
+    mappings = tuple(
+        NebClusterMapping(
+            candidate_id=candidate if mode == "nonmagnetic" else None,
+            selection_index=0 if mode == "antiferromagnetic" else None,
+            magnetic_state=mode,
+            initial_state_key=pair.key,
+            final_state_key=recombined.key,
+            attempt_frequency_hz=1,
+            prefactor_note="synthetic prefactor",
+        )
+        for mode, pair in (("nonmagnetic", pair_nm), ("antiferromagnetic", pair_afm))
+    )
+    spec = ClusterKineticsSpec(
+        states=(vacancy, pair_nm, pair_afm, recombined),
+        source_observables=("vacancies",),
+        initial_populations={pair_nm.key: 10, pair_afm.key: 10},
+        duration_s=1,
+        neb_mappings=mappings,
+    )
+    pending = run_cluster_kinetics(
+        spec,
+        source_spec,
+        source_report,
+        temperature_K=10000,
+        neb_root=root / "neb_execution",
+        neb_report={"state": "awaiting_approval"},
+    )
+    assert pending["state"] == "partial"
+    assert not pending["neb_evidence"]
+    assert pending["final_populations"][pair_nm.key] == 10
+    result = run_cluster_kinetics(
+        spec,
+        source_spec,
+        source_report,
+        temperature_K=10000,
+        neb_root=root / "neb_execution",
+        neb_report=neb_report,
+    )
+    assert result["state"] == "partial"
+    assert result["final_populations"][vacancy.key] == pytest.approx(2)
+    assert 0 < result["final_populations"][pair_nm.key] < 10
+    assert result["final_populations"][pair_afm.key] == 10
+    assert result["final_populations"][recombined.key] == pytest.approx(
+        10 - result["final_populations"][pair_nm.key]
+    )
+    assert result["neb_evidence"][0]["magnetic_state"] == "nonmagnetic"
+    assert result["unavailable_neb_paths"][0]["magnetic_state"] == "antiferromagnetic"
+    assert result["unavailable_neb_paths"][0]["candidate_id"] == candidate
+    duplicate = spec.model_dump()
+    duplicate["neb_mappings"][1]["magnetic_state"] = "nonmagnetic"
+    with pytest.raises(ValueError, match="resolve to the same magnetic path"):
+        run_cluster_kinetics(
+            ClusterKineticsSpec.model_validate(duplicate),
+            source_spec,
+            source_report,
+            temperature_K=10000,
+            neb_root=root / "neb_execution",
+            neb_report=neb_report,
+        )
+    wrong_state = spec.model_dump()
+    wrong_state["neb_mappings"][0]["initial_state_key"] = vacancy.key
+    with pytest.raises(ValueError, match="single Frenkel pair"):
+        run_cluster_kinetics(
+            ClusterKineticsSpec.model_validate(wrong_state),
+            source_spec,
+            source_report,
+            temperature_K=10000,
+            neb_root=root / "neb_execution",
+            neb_report=neb_report,
+        )
+    result_file = (
+        root
+        / "neb_execution"
+        / "dft_attempts"
+        / result["neb_evidence"][0]["attempt_id"]
+        / "neb"
+        / "neb-result.json"
+    )
+    result_file.write_text(result_file.read_text() + "\n")
+    with pytest.raises(ValueError, match="missing or changed"):
+        run_cluster_kinetics(
+            spec,
+            source_spec,
+            source_report,
+            temperature_K=10000,
+            neb_root=root / "neb_execution",
+            neb_report=neb_report,
+        )
 
 
 def test_real_mlip_relaxation_wrapper_preserves_endpoint_evidence(ready_paths, monkeypatch):
