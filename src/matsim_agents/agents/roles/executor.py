@@ -1,7 +1,8 @@
 """Executor agent.
 
 Pops the next task from ``pending_tasks`` and dispatches it to the
-appropriate tool: "relax" runs an MLIP relaxation, and "mcp_tool" /
+appropriate tool: "relax" runs an MLIP relaxation, "properties" runs a
+materials-properties config with the run's MLIP, and "mcp_tool" /
 "mcp_resource" go to the run's MCP session manager, which authorizes them
 before any external call. MCP tasks need no MLIP selection.
 """
@@ -51,6 +52,9 @@ def executor_node(state: MatSimState, config: RunnableConfig = None) -> dict:
 
     mlip = _mlip_config(cfg)
 
+    if task.kind == "properties":
+        return _run_properties(task, mlip, remaining, state.iteration)
+
     if task.kind != "relax":
         return {
             "pending_tasks": remaining,
@@ -81,4 +85,36 @@ def executor_node(state: MatSimState, config: RunnableConfig = None) -> dict:
         "results": [result],
         "iteration": state.iteration + 1,
         "messages": [AIMessage(content=msg)],
+    }
+
+
+def _run_properties(task, mlip: MLIPConfig, remaining: list, iteration: int) -> dict:
+    """Run a materials-properties config; the run's MLIP replaces the file's own block."""
+    from matsim_agents.workflows.materials_properties import (
+        load_materials_properties_config,
+        run_properties,
+    )
+
+    if not task.config_path:
+        return {
+            "pending_tasks": remaining,
+            "messages": [AIMessage(content="[executor] properties task without config_path")],
+        }
+    cfg = load_materials_properties_config(task.config_path)
+    cfg = cfg.model_copy(update={"mlip": mlip.model_dump(mode="json")})
+    summary = run_properties(cfg, log=lambda _line: None)
+    stages = ", ".join(
+        f"{s['name']}={s['status']}" + ("" if s["converged"] is not False else " (unconverged)")
+        for s in summary["stages"]
+    )
+    return {
+        "pending_tasks": remaining,
+        "property_runs": [{"config_path": task.config_path, **summary}],
+        "iteration": iteration + 1,
+        "messages": [
+            AIMessage(
+                content=f"[executor] properties {task.config_path}: {stages}; "
+                f"results in {cfg.output_dir}"
+            )
+        ],
     }

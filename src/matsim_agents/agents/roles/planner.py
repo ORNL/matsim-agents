@@ -26,11 +26,15 @@ _TASKS_PROMPT = """You are the planning agent of a materials-discovery system.
 Decompose the user's objective into an ordered list of atomistic tasks.
 Available task kinds:
   - "relax": run HydraGNN-driven structure relaxation on a structure file
+  - "properties": run a materials-properties YAML config (config_path): model lattice
+    parameter, phonons/QHA, surfaces, stacking faults, grain boundaries, loops, alloy
+    Monte Carlo and MD diffusion, with the run's MLIP
   - "analyze": summarize results so far
   - "report": produce the final report
 """
 _RELAX_RULE = """Always emit at least one "relax" task pointing at a real structure path
-mentioned in the objective."""
+mentioned in the objective, or a "properties" task when the objective names a
+materials-properties config file."""
 _SYSTEM_PROMPT = _TASKS_PROMPT + _RELAX_RULE
 
 
