@@ -20,8 +20,9 @@ class TaskSpec(BaseModel):
     tool or resource to use; they need no structure or relaxation settings.
     """
 
-    kind: Literal["relax", "analyze", "report", "mcp_tool", "mcp_resource"] = "relax"
+    kind: Literal["relax", "properties", "analyze", "report", "mcp_tool", "mcp_resource"] = "relax"
     structure_path: str | None = None
+    config_path: str | None = None  # "properties": a materials-properties YAML config
     optimizer: Literal["FIRE", "BFGS", "BFGSLineSearch"] = "FIRE"
     maxiter: int = 200
     maxstep: float = 1e-2
@@ -52,6 +53,9 @@ class TaskSpec(BaseModel):
         elif self.kind == "mcp_resource":
             if not self.mcp_server or not self.mcp_resource_uri:
                 raise ValueError("mcp_resource tasks require mcp_server and mcp_resource_uri")
+        elif self.kind == "properties":
+            if not self.config_path:
+                raise ValueError("properties tasks require config_path")
         elif not self.structure_path:
             raise ValueError(f"{self.kind} tasks require structure_path")
         return self
@@ -70,6 +74,7 @@ class MatSimState(BaseModel):
     pending_tasks: list[TaskSpec] = Field(default_factory=list)
     results: Annotated[list[RelaxationResult], add] = Field(default_factory=list)
     mcp_results: Annotated[list[MCPCallRecord], add] = Field(default_factory=list)
+    property_runs: Annotated[list[dict[str, Any]], add] = Field(default_factory=list)
     analysis: str | None = None
     iteration: int = 0
     max_iterations: int = 5

@@ -147,23 +147,37 @@ def objective_command(
         if mcp_client is not None:
             mcp_client.close()
 
+    property_runs = final.get("property_runs") or []
     record.state = "complete"
     record.summary = {
-        "tasks_executed": len(final["results"]),
+        "tasks_executed": len(final["results"]) + len(property_runs),
         "structures": [r.optimized_structure_path for r in final["results"]],
+        "property_runs": [_property_run_summary(run) for run in property_runs],
     }
     run_records.write_record(run_dir, record)
     console.print(f"Run {record.run_id}: {record.state}", markup=False)
     console.print(Panel.fit("matsim-agents objective summary", style="bold cyan"))
     console.print(f"Objective: {final['objective']}")
-    console.print(f"Tasks executed: {len(final['results'])}")
+    console.print(f"Tasks executed: {len(final['results']) + len(property_runs)}")
     for r in final["results"]:
         console.print(f"  • {r.optimized_structure_path}  E={r.final_energy_eV:.4f} eV")
+    for run in property_runs:
+        stages = ", ".join(f"{s['name']}={s['status']}" for s in run.get("stages", []))
+        console.print(f"  • properties {run.get('config_path')}: {stages}", markup=False)
     if final.get("mcp_results"):
         console.print(f"MCP calls: {len(final['mcp_results'])}")
         for record in final["mcp_results"]:
             console.print(f"  • {record.summary_line()}", markup=False, soft_wrap=True)
     console.print(Panel(final.get("analysis") or "(no analysis)", title="Analyst"))
+
+
+def _property_run_summary(run: dict) -> dict:
+    keys = ("name", "status", "converged", "error")
+    return {
+        "config_path": run.get("config_path"),
+        "aborted": run.get("aborted"),
+        "stages": [{k: stage.get(k) for k in keys} for stage in run.get("stages", [])],
+    }
 
 
 def _print_plan(objective: str, as_json: bool) -> None:
@@ -180,6 +194,8 @@ def _print_plan(objective: str, as_json: bool) -> None:
         if task.kind in {"mcp_tool", "mcp_resource"}:
             target = task.mcp_tool if task.kind == "mcp_tool" else task.mcp_resource_uri
             detail = f"{task.mcp_server}/{target}"
+        elif task.kind == "properties":
+            detail = str(task.config_path)
         else:
             detail = f"{task.structure_path} ({task.optimizer}, maxiter={task.maxiter})"
         console.print(

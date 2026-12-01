@@ -1,0 +1,107 @@
+# Materials properties of bcc W from HydraGNN branch-7 (OMat24): validation against the
+# literature (a ~ 3.165 A, B ~ 310 GPa, gamma(110) ~ 3.2 J/m2, gamma(100) ~ 4.0 J/m2,
+# unstable {110}<111> GSF ~ 1.7-1.8 J/m2, Sigma5(310) GB ~ 2.3-2.6 J/m2, alpha(300 K) ~ 4.5e-6/K).
+#
+# Plan on a login node:  matsim-agents properties plan examples/materials_properties/w_bcc_hydragnn.yaml
+# Run on Frontier:       sbatch deployments/frontier/jobs/job-materials-properties-frontier.sh
+#
+# The model has no stress: relaxations are fixed-cell at the E(V) lattice parameter.
+vars:
+  ELEMENT: W
+  ALLOY_PARTNER: Ta
+  OUTPUT_DIR: w-properties
+
+material: {symbol: "${ELEMENT}", lattice: bcc, lattice_parameter_A: 3.16}
+
+mlip:
+  backend: hydragnn
+  logdir: ${MATSIM_HYDRAGNN_LOGDIR}
+  # Unset, the checkpoint is chosen at load time and finished stages are not reused (the
+  # resume key hashes the model files). The Frontier job pins BEST6's checkpoint.
+  checkpoint: ${MATSIM_HYDRAGNN_CHECKPOINT:-}
+  inference_head: OMat24   # branch-7 only
+  device: cuda
+  # The model's own max_neighbours (20) drops 6 of the 26 bcc neighbours inside its 5 A cutoff,
+  # which breaks lattice symmetry (forces of ~0.5 eV/A on a perfect crystal). Keep every
+  # neighbour inside the cutoff. A larger radius adds nothing: PAINN's cosine cutoff is fixed
+  # at the trained 5 A, so edges beyond it carry zero weight.
+  max_neighbours: 80
+  # Every OMat24 structure was stored with graph_attr = [charge 0, spin 1]; spin 1 keeps branch-7
+  # on its training input. It is a constant flag, not a magnetic state (it does not mean FM).
+  spin: 1.0
+
+output_dir: ${OUTPUT_DIR}
+
+# Branch-7 uses ReLU activations, so its energy has kinks: minima of grain boundaries and the
+# <111> dumbbell sit on a kink where |F| stalls near 0.03-0.1 eV/A. Accept a relaxation whose
+# energy has stopped changing (0.05 meV/atom over 50 steps); the summary counts these.
+relaxation:
+  fmax_eV_A: 0.01
+  max_steps: 600
+  optimizer: FIRE
+  energy_plateau_meV_atom: 0.05
+  plateau_window: 50
+
+equilibrium:
+  supercell: [3, 3, 3]
+  linear_strains: [-0.03, -0.02, -0.01, 0.0, 0.01, 0.02, 0.03]
+
+phonons:
+  enabled: true
+  supercell: [3, 3, 3]
+  # Several amplitudes turn on the check that the force response is linear: a model with a
+  # kinked energy surface (ReLU activations) fails it even at small displacements.
+  displacements_A: [0.005, 0.01, 0.02]
+  thermo_temperatures_K: [100, 300, 600, 1000, 1500, 2000]
+  qha_linear_strains: [-0.01, -0.005, 0.0, 0.005, 0.01]
+  qha_temperatures_K: [100, 300, 600, 1000]
+
+surfaces:
+  enabled: true
+  millers: [[1, 1, 0], [1, 0, 0]]
+  layer_counts: [6, 8, 10, 12]
+  vacuum_A: 15.0
+
+stacking_faults:
+  - enabled: true
+    name: gsf_110_111
+    directions: [[1, 1, 1], [1, 1, -2], [-1, 1, 0]]   # x = slip, z = {110} normal
+    size: [1, 1, 6]
+    path_in_a: [0.8660254037844386, 0.0]              # a/2 <111>
+    n_points: 11
+
+grain_boundaries:
+  - enabled: true
+    name: sigma5_310
+    axis: [0, 0, 1]
+    normal: [3, 1, 0]
+    size: [1, 1, 4]
+    n_shift: [3, 3]
+
+alloy:
+  enabled: true
+  species: ["${ELEMENT}", "${ALLOY_PARTNER}"]
+  training_compositions: [[0.875, 0.125], [0.75, 0.25], [0.5, 0.5], [0.25, 0.75]]
+  structures_per_composition: 6
+  training_supercell: [3, 3, 3]
+  max_loo_meV_atom: 5.0
+  mc_composition: [0.75, 0.25]
+  mc_supercell: [6, 6, 6]
+  mc_temperatures_K: [2000, 1200, 600]
+  equilibration_sweeps: 200
+  production_sweeps: 800
+  seed: 7
+
+diffusion:
+  enabled: true
+  defect: dumbbell
+  supercell: [4, 4, 4]
+  dumbbell_direction: [1, 1, 1]
+  temperatures_K: [1200, 1600, 2000]
+  timestep_fs: 2.0
+  equilibration_steps: 1000
+  equilibration_friction_inv_ps: 10.0   # strong thermostat for equilibration only; production is NVE
+  production_steps: 30000              # 60 ps per temperature
+  sample_every: 10
+  min_msd_A2: 0.02
+  seed: 7

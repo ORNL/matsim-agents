@@ -205,10 +205,22 @@ def test_hydragnn_model_files_follow_the_declared_energy_convention(tmp_path):
     for name in ("config.json", "epoch_7.pk", "newhead.json"):
         (logdir / name).write_text(name)
     (logdir / "energy-convention.json").write_text(json.dumps({"checkpoint": "epoch_7.pk"}))
+    snapshot = logdir / "training-reference"
+    # No snapshot: listed as a path that is not a file, so callers refuse to pin the model.
+    assert snapshot in HydraGNNConfig(logdir=logdir).model_files()
+    snapshot.mkdir()
+    for name in ("energy-convention.json", "elemental-references.json", "formation.extxyz"):
+        (snapshot / name).write_text(name)
     files = HydraGNNConfig(logdir=logdir).model_files()
     assert files == sorted(
-        logdir / name
-        for name in ("config.json", "energy-convention.json", "epoch_7.pk", "newhead.json")
+        [
+            *(
+                logdir / name
+                for name in ("config.json", "energy-convention.json", "epoch_7.pk", "newhead.json")
+            ),
+            *(snapshot / name for name in ("energy-convention.json", "elemental-references.json")),
+            snapshot / "formation.extxyz",
+        ]
     )
 
 

@@ -185,6 +185,13 @@ class MLIPBackendConfig(BaseModel, ABC):
         artifact = self.model_artifact()
         return [artifact] if artifact is not None else []
 
+    def model_source(self) -> dict[str, Any] | None:
+        """Verified identity of the code that evaluates the model, when it is not the package.
+
+        Raises when that code cannot be verified (the calculator would refuse it too).
+        """
+        return None
+
     def unsupported_elements(self, elements: Iterable[str]) -> list[str]:
         """Elements the model is known not to cover; empty when coverage is not known."""
         return []
@@ -402,6 +409,11 @@ class HydraGNNConfig(MLIPBackendConfig):
         checkpoint = Path(self.checkpoint)
         return checkpoint if checkpoint.is_absolute() else self.logdir / checkpoint
 
+    def model_source(self) -> dict[str, Any]:
+        from matsim_agents.backends.mlip.hydragnn_source import verify_hydragnn_source
+
+        return {"hydragnn_commit": verify_hydragnn_source(self.logdir)["commit"]}
+
     def model_files(self) -> list[Path]:
         convention_path = self.logdir / "energy-convention.json"
         convention = json.loads(convention_path.read_text()) if convention_path.is_file() else {}
@@ -418,6 +430,16 @@ class HydraGNNConfig(MLIPBackendConfig):
         for name in ("energy-convention.json", "newhead.json"):
             if (self.logdir / name).is_file():
                 files.append(self.logdir / name)
+        if convention:
+            # The loader checks the training-reference snapshot against the convention. Hash
+            # all of it, so a deleted or edited file changes the identity (or, for an absent
+            # or empty snapshot, leaves a path that is not a file and is refused).
+            snapshot = self.logdir / "training-reference"
+            snapshot_files = sorted(p for p in snapshot.rglob("*") if p.is_file())
+            files += snapshot_files or [snapshot]
+            files += [
+                self.logdir / name for name in convention.get("inference_artifact_sha256", {})
+            ]
         if self.newhead_ft_config is not None:
             files.append(self.newhead_ft_config)
         return sorted(set(files))
