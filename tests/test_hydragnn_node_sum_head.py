@@ -419,3 +419,60 @@ def test_unreadable_logdir_does_not_fail_config_parsing(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "is_file", denied)
     cfg = HydraGNNConfig(logdir=tmp_path)
     assert (cfg.charge, cfg.spin) == (0.0, 0.0)
+
+
+class _ConditionedGFM(torch.nn.Module):
+    """The lazy FiLM conditioner exactly as HydraGNN's ``Base`` builds it."""
+
+    def __init__(self):
+        super().__init__()
+        self.hidden_dim = 4
+        self.activation_function = torch.nn.ReLU()
+        self.graph_conditioner = None
+        self.conv = torch.nn.Linear(4, 4)
+
+    def _ensure_graph_conditioner(self, graph_attr_dim, device):
+        if self.graph_conditioner is None:
+            hidden = max(self.hidden_dim, graph_attr_dim)
+            self.graph_conditioner = torch.nn.Sequential(
+                torch.nn.Linear(graph_attr_dim, hidden),
+                self.activation_function,
+                torch.nn.Linear(hidden, 2 * self.hidden_dim),
+            )
+
+    def forward(self, x, graph_attr):
+        self._ensure_graph_conditioner(graph_attr.shape[-1], x.device)
+        scale, shift = self.graph_conditioner(graph_attr).split(self.hidden_dim, dim=-1)
+        return self.activation_function((1 + torch.tanh(scale)) * self.conv(x) + shift)
+
+
+def test_silu_backbone_round_trip_keeps_the_pretrained_conditioner_activation():
+    from matsim_agents.backends.mlip.hydragnn_checkpoint import load_hydragnn_state_dict
+    from matsim_agents.backends.mlip.hydragnn_newhead import set_backbone_activation
+
+    torch.manual_seed(0)
+    x, graph_attr = torch.randn(3, 4), torch.tensor([[-1.0, 0.5], [0.3, -2.0], [1.0, 1.0]])
+    gfm = _ConditionedGFM()
+    gfm(x, graph_attr)  # the GFM checkpoint carries a conditioner
+    gfm_state = gfm.state_dict()
+
+    # Fresh fine-tune: load the GFM (conditioner built now), then swap the backbone.
+    trained = _ConditionedGFM()
+    load_hydragnn_state_dict(trained, gfm_state)
+    trained = set_backbone_activation(trained, "silu")
+    expected = trained(x, graph_attr)
+
+    # Inference / resume: swap first, then load the fine-tuned checkpoint.
+    for state in (trained.state_dict(), gfm_state):
+        rebuilt = set_backbone_activation(_ConditionedGFM(), "silu")
+        load_hydragnn_state_dict(rebuilt, state)
+        assert isinstance(rebuilt.graph_conditioner[1], torch.nn.ReLU)
+        assert isinstance(rebuilt.activation_function, torch.nn.SiLU)
+    torch.testing.assert_close(rebuilt(x, graph_attr), expected)
+
+    # A conditioner first built in a forward pass after the swap also keeps ReLU.
+    lazy = set_backbone_activation(_ConditionedGFM(), "silu")
+    lazy(x, graph_attr)
+    assert isinstance(lazy.graph_conditioner[1], torch.nn.ReLU)
+    # Swapping twice does not stack the wrapper.
+    assert set_backbone_activation(lazy, "silu")._ensure_graph_conditioner.builder.__self__ is lazy

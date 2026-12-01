@@ -12,9 +12,10 @@ Two energy readouts exist for a single-head model:
 Activations (node-sum models only, recorded in ``newhead.json``): ``pretrained`` keeps
 the GFM's own activation (ReLU for BEST6); ``silu`` replaces it with SiLU in the new head
 (``node_head.activation``) and/or after each message-passing layer of the backbone
-(``backbone_activation``). ReLU makes the energy surface piecewise smooth, so forces jump
-across kinks; SiLU removes those kinks. A SiLU backbone no longer matches its pretrained
-weights and must be trained unfrozen.
+(``backbone_activation``). The charge/spin conditioning modules keep the pretrained one.
+ReLU makes the energy surface piecewise smooth, so forces jump across kinks; SiLU removes
+those kinks. A SiLU backbone no longer matches its pretrained weights and must be trained
+unfrozen.
 """
 
 from __future__ import annotations
@@ -103,16 +104,48 @@ def check_activation(name: str, what: str) -> str:
     return name
 
 
+# HydraGNN builds these conditioning modules lazily (at checkpoint load or first forward)
+# with whatever ``Base.activation_function`` is at that moment.
+_LAZY_CONDITIONING_BUILDERS = ("_ensure_graph_conditioner", "_ensure_graph_pool_projector")
+
+
+class _BuildWithActivation:
+    """Run a lazy HydraGNN module builder with a fixed activation in place."""
+
+    def __init__(self, target, builder, activation):
+        self.target = target
+        self.builder = builder
+        self.activation = activation
+
+    def __call__(self, *args, **kwargs):
+        current = self.target.activation_function
+        self.target.activation_function = self.activation
+        try:
+            return self.builder(*args, **kwargs)
+        finally:
+            self.target.activation_function = current
+
+
 def set_backbone_activation(model, activation: str):
     """Set the activation applied after each message-passing layer (``Base.activation_function``).
 
     ``pretrained`` leaves the model unchanged. Modules built earlier keep the activation
-    they were built with (the node head, the graph conditioner). Returns ``model``.
+    they were built with (the node head). The graph conditioner and the pooled-conditioning
+    projector always keep the pretrained activation: HydraGNN builds them lazily, so without
+    this a fresh fine-tune (conditioner loaded from the GFM before the swap) and a rebuilt
+    model (swap first, conditioner loaded after) would differ. Their activations hold no
+    tensors, so strict checkpoint loading cannot catch that. Returns ``model``.
     """
     import torch.nn as nn
 
     if check_activation(activation, "backbone activation") == SILU_ACTIVATION:
-        _decoder_target(model).activation_function = nn.SiLU()
+        target = _decoder_target(model)
+        pretrained = target.activation_function
+        for name in _LAZY_CONDITIONING_BUILDERS:
+            builder = getattr(target, name, None)
+            if builder is not None and not isinstance(builder, _BuildWithActivation):
+                setattr(target, name, _BuildWithActivation(target, builder, pretrained))
+        target.activation_function = nn.SiLU()
     return model
 
 
