@@ -8,6 +8,7 @@ reports ``N * D_tracer`` as the defect-scaled diffusivity.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -50,14 +51,23 @@ def run_diffusion(
     calls: ModelCalls,
     memo: Memo,
 ) -> dict[str, Any]:
-    atoms, _, relaxed = calls.relax(defect_cell(material, a0_A, stage))
-    problems: list[str] = [] if relaxed else ["starting defect structure did not relax"]
+    atoms, start_energy, relaxed = calls.relax(defect_cell(material, a0_A, stage))
+    # A defect in a flat valley (the <111> crowdion) can stall short of fmax; the hot
+    # equilibration removes the remaining strain, so only a failed model call is a problem.
+    problems: list[str] = []
+    notes: list[str] = []
+    if not math.isfinite(start_energy):
+        problems.append("starting defect structure could not be evaluated")
+    elif not relaxed:
+        notes.append("starting defect structure stopped short of fmax; MD started from it")
     settings = DiffusionMDSettings(
         timestep_fs=stage.timestep_fs,
         equilibration_steps=stage.equilibration_steps,
         production_steps=stage.production_steps,
         sample_every=stage.sample_every,
         friction_inv_ps=stage.friction_inv_ps,
+        equilibration_friction_inv_ps=stage.equilibration_friction_inv_ps,
+        max_equilibration_extensions=stage.max_equilibration_extensions,
         seed=stage.seed,
     )
     groups = {"all": list(range(len(atoms)))}
@@ -75,6 +85,8 @@ def run_diffusion(
         )
         out = analysis.model_dump(mode="json")
         out["mean_temperature_K"] = traj.mean_temperature_K
+        out["equilibration_temperature_K"] = traj.equilibration_temperature_K
+        out["equilibration_steps_run"] = traj.equilibration_steps_run
         out["md_problems"] = traj.problems
         return out
 
@@ -113,13 +125,17 @@ def run_diffusion(
                 "msd_at_window_end_A2": v["estimates"]["all"]["msd_at_window_end_A2"],
                 "diffusive": v["estimates"]["all"]["diffusive"],
                 "mean_temperature_K": v["mean_temperature_K"],
+                "equilibration_temperature_K": v.get("equilibration_temperature_K"),
+                "equilibration_steps_run": v.get("equilibration_steps_run"),
             }
             for k, v in per_t.items()
         },
         "excluded_temperatures_K": excluded,
         "arrhenius": arrhenius,
+        "start_relaxed": relaxed,
         "converged": arrhenius is not None and not problems,
         "problems": problems,
+        "notes": notes,
         "limitations": [
             "Defect-scaled diffusivity N * D_tracer includes the tracer correlation factor and "
             "assumes one defect in the cell.",

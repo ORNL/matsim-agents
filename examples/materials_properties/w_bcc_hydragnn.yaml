@@ -29,7 +29,15 @@ mlip:
 
 output_dir: ${OUTPUT_DIR}
 
-relaxation: {fmax_eV_A: 0.01, max_steps: 400, optimizer: BFGS}
+# Branch-7 uses ReLU activations, so its energy has kinks: minima of grain boundaries and the
+# <111> dumbbell sit on a kink where |F| stalls near 0.03-0.1 eV/A. Accept a relaxation whose
+# energy has stopped changing (0.05 meV/atom over 50 steps); the summary counts these.
+relaxation:
+  fmax_eV_A: 0.01
+  max_steps: 600
+  optimizer: FIRE
+  energy_plateau_meV_atom: 0.05
+  plateau_window: 50
 
 equilibrium:
   supercell: [3, 3, 3]
@@ -38,6 +46,9 @@ equilibrium:
 phonons:
   enabled: true
   supercell: [3, 3, 3]
+  # Several amplitudes turn on the check that the force response is linear: a model with a
+  # kinked energy surface (ReLU activations) fails it even at small displacements.
+  displacements_A: [0.005, 0.01, 0.02]
   thermo_temperatures_K: [100, 300, 600, 1000, 1500, 2000]
   qha_linear_strains: [-0.01, -0.005, 0.0, 0.005, 0.01]
   qha_temperatures_K: [100, 300, 600, 1000]
@@ -86,7 +97,8 @@ diffusion:
   temperatures_K: [1200, 1600, 2000]
   timestep_fs: 2.0
   equilibration_steps: 1000
-  production_steps: 6000
+  equilibration_friction_inv_ps: 10.0   # strong thermostat for equilibration only; production is NVE
+  production_steps: 30000              # 60 ps per temperature
   sample_every: 10
   min_msd_A2: 0.02
   seed: 7

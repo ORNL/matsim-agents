@@ -31,6 +31,15 @@ class RelaxSettings(_Strict):
     fmax_eV_A: float = Field(default=0.01, gt=0)
     max_steps: int = Field(default=500, ge=1)
     optimizer: Literal["BFGS", "FIRE", "LBFGS"] = "BFGS"
+    energy_plateau_meV_atom: float | None = Field(
+        default=None,
+        gt=0,
+        description="Opt-in: accept a relaxation that misses fmax when the energy over the last "
+        "plateau_window steps stays within this band. For models whose energy has kinks (ReLU "
+        "activations), where minima sit on a kink and the force never vanishes. Counted as "
+        "plateau_relaxations in the run summary.",
+    )
+    plateau_window: int = Field(default=50, ge=5)
 
 
 class EquilibriumStage(_Strict):
@@ -157,6 +166,12 @@ class DiffusionStage(_Strict):
     production_steps: int = Field(default=10000, ge=10)
     sample_every: int = Field(default=10, ge=1)
     friction_inv_ps: float = Field(default=1.0, gt=0)
+    equilibration_friction_inv_ps: float = Field(
+        default=10.0,
+        gt=0,
+        description="Strong Langevin friction for equilibration only; production is NVE.",
+    )
+    max_equilibration_extensions: int = Field(default=2, ge=0)
     n_blocks: int = Field(default=4, ge=2)
     min_msd_A2: float = Field(
         default=4.0,

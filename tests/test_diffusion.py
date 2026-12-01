@@ -16,7 +16,11 @@ from matsim_agents.science.diffusion.arrhenius import (
     fit_arrhenius,
     random_walk_diffusivity_m2_s,
 )
-from matsim_agents.science.diffusion.md import DiffusionMDSettings, run_diffusion_md
+from matsim_agents.science.diffusion.md import (
+    DiffusionMDSettings,
+    _match_total_energy,
+    run_diffusion_md,
+)
 from matsim_agents.science.diffusion.msd import (
     A2_PER_FS_TO_M2_PER_S,
     analyze_diffusion,
@@ -159,3 +163,50 @@ def test_emt_md_driver_and_solid_is_vibrational():
     )
     assert not res.estimates["Cu"].diffusive
     assert res.max_fractional_step < 0.25
+
+
+def test_equilibration_reaches_target_or_is_extended_and_reported():
+    atoms = bulk("Cu", "fcc", a=3.61, cubic=True).repeat(2)
+    good = run_diffusion_md(
+        atoms,
+        EMT,
+        600.0,
+        DiffusionMDSettings(equilibration_steps=400, production_steps=50, seed=2),
+    )
+    assert good.equilibration_steps_run == 400
+    assert abs(good.equilibration_temperature_K - 600.0) <= 60.0
+    assert not any("equilibration" in p for p in good.problems)
+    # A weak thermostat over a few steps cannot absorb equipartition: the crystal stays cold,
+    # equilibration is repeated, and the miss is reported.
+    weak = run_diffusion_md(
+        atoms,
+        EMT,
+        600.0,
+        DiffusionMDSettings(
+            equilibration_steps=40,
+            equilibration_friction_inv_ps=0.01,
+            max_equilibration_extensions=2,
+            max_temperature_deviation=0.05,
+            production_steps=10,
+            seed=2,
+        ),
+    )
+    assert weak.equilibration_steps_run == 120
+    assert weak.equilibration_temperature_K < 0.95 * 600.0
+    assert any("equilibration temperature" in p for p in weak.problems)
+
+
+def test_nve_start_is_rescaled_to_the_target_total_energy():
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+
+    atoms = bulk("Cu", "fcc", a=3.61, cubic=True).repeat(2)
+    atoms.rattle(0.05, seed=3)
+    atoms.calc = EMT()
+    MaxwellBoltzmannDistribution(atoms, temperature_K=500.0, rng=np.random.default_rng(0))
+    target = atoms.get_total_energy() + 0.05
+    _match_total_energy(atoms, target)
+    assert atoms.get_total_energy() == pytest.approx(target, abs=1e-9)
+    # Not reachable with nonnegative kinetic energy: left unchanged.
+    before = atoms.get_velocities().copy()
+    _match_total_energy(atoms, atoms.get_potential_energy() - 1.0)
+    np.testing.assert_array_equal(atoms.get_velocities(), before)

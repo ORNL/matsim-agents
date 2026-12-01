@@ -229,10 +229,15 @@ def compute_force_constants(
     if asr:
         phi = _enforce_asr(phi, n)
     if asymmetry > cfg.max_asymmetry:
-        problems.append(f"force constants are asymmetric by {asymmetry:.3g} (relative)")
+        problems.append(
+            f"force constants are asymmetric by {asymmetry:.3g} (relative): the forces are not "
+            "the gradient of a smooth energy here (a kinked model energy, e.g. from ReLU "
+            "activations), or the reference structure is not at equilibrium"
+        )
     if spread is not None and spread > cfg.max_amplitude_spread:
         problems.append(
-            f"force constants vary {spread:.3g} (relative) across displacements: anharmonic"
+            f"force constants vary {spread:.3g} (relative) across displacements: anharmonic, "
+            "or a non-smooth model energy if the spread persists at small displacements"
         )
     limitations = [GAMMA_ONLY_LIMITATION]
     if not full:

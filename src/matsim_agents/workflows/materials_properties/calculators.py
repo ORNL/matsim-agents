@@ -27,6 +27,7 @@ class ModelCalls:
         self.energy_calls = 0
         self.force_calls = 0
         self.relaxations = 0
+        self.plateau_relaxations = 0
         self.failures = 0
 
     def calculator(self) -> Any:
@@ -63,13 +64,33 @@ class ModelCalls:
         return f, ok
 
     def relax(self, atoms: Atoms) -> tuple[Atoms, float, bool]:
-        """Fixed-cell relaxation keeping the structure's constraints (the model has no stress)."""
+        """Fixed-cell relaxation keeping the structure's constraints (the model has no stress).
+
+        With ``energy_plateau_meV_atom`` set, a run that misses ``fmax`` but whose energy over
+        the last ``plateau_window`` steps varies less than that band is accepted, and the
+        lowest-energy structure of the window is returned.
+        """
         self.relaxations += 1
         work = self._attach(atoms)
         s = self.relax_settings
+        trace: list[tuple[float, np.ndarray]] = []
+
+        def record() -> None:
+            trace.append((float(work.get_potential_energy()), work.get_positions().copy()))
+
         try:
             opt = _OPTIMIZERS[s.optimizer](work, logfile=None)
+            if s.energy_plateau_meV_atom is not None:
+                opt.attach(record, interval=1)
             converged = bool(opt.run(fmax=s.fmax_eV_A, steps=s.max_steps))
+            if not converged and len(trace) >= s.plateau_window:
+                window = trace[-s.plateau_window :]
+                energies = [e for e, _ in window]
+                band = (max(energies) - min(energies)) / len(work) * 1e3
+                if np.isfinite(band) and band <= s.energy_plateau_meV_atom:
+                    work.set_positions(window[int(np.argmin(energies))][1])
+                    converged = True
+                    self.plateau_relaxations += 1
             energy = float(work.get_potential_energy())
         except Exception:  # noqa: BLE001
             self.failures += 1
@@ -88,6 +109,7 @@ class ModelCalls:
             "energy_calls": self.energy_calls,
             "force_calls": self.force_calls,
             "relaxations": self.relaxations,
+            "plateau_relaxations": self.plateau_relaxations,
             "failures": self.failures,
         }
 

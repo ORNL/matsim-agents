@@ -153,6 +153,10 @@ def test_alloy_loops_and_diffusion_stages(tmp_path):
     diff = json.loads((cfg.output_dir / "diffusion_vacancy.json").read_text())
     assert set(diff["temperatures"]) == {"900", "1100", "1300"}
     assert diff["n_atoms"] == 31
+    assert isinstance(diff["start_relaxed"], bool) and isinstance(diff["notes"], list)
+    for row in diff["temperatures"].values():
+        assert row["equilibration_steps_run"] >= 20
+        assert row["equilibration_temperature_K"] > 0
     # Per-temperature trajectories are cached individually.
     keys = [
         json.loads(line)["key"]
