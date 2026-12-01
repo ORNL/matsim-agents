@@ -18,6 +18,14 @@ mlip:
   logdir: ${MATSIM_HYDRAGNN_LOGDIR}
   inference_head: OMat24   # branch-7 only
   device: cuda
+  # The model's own max_neighbours (20) drops 6 of the 26 bcc neighbours inside its 5 A cutoff,
+  # which breaks lattice symmetry (forces of ~0.5 eV/A on a perfect crystal). Keep every
+  # neighbour inside the cutoff. A larger radius adds nothing: PAINN's cosine cutoff is fixed
+  # at the trained 5 A, so edges beyond it carry zero weight.
+  max_neighbours: 80
+  # Every OMat24 structure was stored with graph_attr = [charge 0, spin 1]; spin 1 keeps branch-7
+  # on its training input. It is a constant flag, not a magnetic state (it does not mean FM).
+  spin: 1.0
 
 output_dir: ${OUTPUT_DIR}
 
