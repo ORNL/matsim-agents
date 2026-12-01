@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 FORMATION_ENERGY_REFERENCE = "dft:declared_elemental_formation_energy"
+# HydraGNN OMat24 pretraining label: the VASP total energy minus a per-element linear fit,
+# ``E_VASP - sum_i c_{Z_i}``, with the coefficients stored in the ADIOS dataset.
+HYDRAGNN_PRETRAINING_LABEL = "hydragnn:omat24_linear_fit_label"
 
 
 def native_total_energy(backend: str) -> str:
@@ -10,4 +13,4 @@ def native_total_energy(backend: str) -> str:
     return f"{backend}:native_total_energy"
 
 
-__all__ = ["FORMATION_ENERGY_REFERENCE", "native_total_energy"]
+__all__ = ["FORMATION_ENERGY_REFERENCE", "HYDRAGNN_PRETRAINING_LABEL", "native_total_energy"]

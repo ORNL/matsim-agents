@@ -1,0 +1,237 @@
+"""Node-sum readout, OMat24 subset extraction and the pretraining-label energy convention."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+from ase import Atoms
+from ase.calculators.calculator import Calculator, all_changes
+
+from matsim_agents.backends.mlip.hydragnn_energy import (
+    restore_hydragnn_total_energy,
+    save_pretraining_label_convention,
+)
+from matsim_agents.backends.mlip.hydragnn_newhead import (
+    newhead_readout,
+    rebuild_single_head,
+    structure_energies,
+)
+from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import _frame_conditioning
+from matsim_agents.core.energy_conventions import HYDRAGNN_PRETRAINING_LABEL
+from matsim_agents.core.hashing import sha256_file
+
+torch = pytest.importorskip("torch")
+
+
+def test_node_sum_readout_is_extensive_and_graph_readout_is_per_graph():
+    batch = torch.tensor([0, 0, 1, 1, 1, 1])
+    per_atom = torch.full((6, 1), -2.5)
+    energies = structure_energies([per_atom], batch, 2, "node_sum")
+    assert energies.tolist() == [-5.0, -10.0]
+    per_graph = torch.tensor([[1.0], [4.0]])
+    assert structure_energies([per_graph], batch, 2, "graph").tolist() == [1.0, 4.0]
+
+
+def test_readouts_reject_mismatched_shapes_and_unknown_names():
+    batch = torch.tensor([0, 0, 1])
+    with pytest.raises(ValueError, match="node readout"):
+        structure_energies([torch.zeros(2, 1)], batch, 2, "node_sum")
+    with pytest.raises(ValueError, match="graph readout"):
+        structure_energies([torch.zeros(3, 1)], batch, 2, "graph")
+    with pytest.raises(ValueError, match="energy readout"):
+        structure_energies([torch.zeros(2, 1)], batch, 2, "mean")
+    assert newhead_readout({}) == "graph"
+    assert newhead_readout({"energy_readout": "node_sum"}) == "node_sum"
+    with pytest.raises(ValueError):
+        newhead_readout({"energy_readout": "mixture"})
+
+
+@pytest.mark.parametrize("head_index", [0, 6, None])
+def test_rebuild_refuses_heads_other_than_branch_7(head_index):
+    with pytest.raises(ValueError, match="branch-7"):
+        rebuild_single_head(object(), {"head_index": head_index, "energy_readout": "node_sum"})
+
+
+def test_pretraining_frames_need_one_recorded_conditioning():
+    a = Atoms("W2", positions=np.zeros((2, 3)))
+    a.info.update(charge=0.0, spin=1.0)
+    b = a.copy()
+    assert _frame_conditioning([a, b], 0.0, 0.0, per_frame=True) == (0.0, 1.0)
+    assert _frame_conditioning([a], 0.0, 0.0, per_frame=False) == (0.0, 0.0)
+    b.info["spin"] = 0.0
+    with pytest.raises(ValueError, match="one charge/spin"):
+        _frame_conditioning([a, b], 0.0, 0.0, per_frame=True)
+    c = Atoms("W", positions=np.zeros((1, 3)))
+    with pytest.raises(ValueError, match="one charge/spin"):
+        _frame_conditioning([a, c], 0.0, 0.0, per_frame=True)
+
+
+# --------------------------------------------------------------------------- #
+# ADIOS subset extraction                                                     #
+# --------------------------------------------------------------------------- #
+
+COEFFS = np.zeros(118)
+COEFFS[74 - 1] = -10.0  # W
+COEFFS[73 - 1] = -9.0  # Ta
+COEFFS[8 - 1] = -4.0  # O
+
+
+def _write_dataset(path, frames):
+    adios2 = pytest.importorskip("adios2")
+
+    def ragged(rows):
+        counts = np.array([len(r) for r in rows], dtype=np.int64)
+        offsets = np.concatenate([[0], np.cumsum(counts)[:-1]]).astype(np.int64)
+        return np.concatenate(rows), counts, offsets
+
+    with adios2.Stream(str(path), "w") as writer:
+        writer.begin_step()
+        writer.write_attribute("energy_linear_regression_coeff", COEFFS)
+        writer.write_attribute("dataset_name", "synthetic")
+        per_var = {
+            "atomic_numbers": [np.asarray(f["z"], float).reshape(-1, 1) for f in frames],
+            "pos": [np.asarray(f["pos"], float) for f in frames],
+            "forces": [np.asarray(f["forces"], float) for f in frames],
+            "cell": [np.eye(3) * 4.0 for _ in frames],
+            "pbc": [np.ones(3) for _ in frames],
+            "energy": [np.array([f["label"]]) for f in frames],
+            "energy_per_atom": [np.array([f["total"] / len(f["z"])]) for f in frames],
+            "graph_attr": [np.array([0.0, 1.0]) for _ in frames],
+        }
+        for name, rows in per_var.items():
+            data, counts, offsets = ragged(rows)
+            shape = list(data.shape)
+            writer.write(f"trainset/{name}", data, shape, [0] * len(shape), shape)
+            for suffix, values in (("variable_count", counts), ("variable_offset", offsets)):
+                n = [len(values)]
+                writer.write(f"trainset/{name}/{suffix}", values, n, [0], n)
+        writer.end_step()
+
+
+def _frame(symbols, total):
+    atoms = Atoms(symbols)
+    z = atoms.numbers
+    rng = np.random.default_rng(len(z))
+    return {
+        "z": z,
+        "pos": rng.random((len(z), 3)),
+        "forces": rng.normal(size=(len(z), 3)),
+        "total": total,
+        "label": total - COEFFS[z - 1].sum(),
+    }
+
+
+@pytest.fixture
+def subset(tmp_path):
+    from matsim_agents.backends.mlip.training.hydragnn_adios_subset import extract_subset
+
+    frames = [_frame("W2", -25.0), _frame("WO", -15.0), _frame("TaW3", -44.0), _frame("Ta", -11.5)]
+    bp = tmp_path / "synthetic.bp"
+    _write_dataset(bp, frames)
+    manifest = extract_subset(bp, tmp_path / "subset", elements=["W", "Ta"], splits=["trainset"])
+    return frames, manifest
+
+
+def test_extracts_only_frames_made_of_the_requested_elements(subset):
+    from matsim_agents.backends.mlip.training.hydragnn_adios_subset import load_subset_split
+
+    frames, manifest_path = subset
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["energy_label"] == HYDRAGNN_PRETRAINING_LABEL
+    assert manifest["elements"] == ["Ta", "W"]
+    assert manifest["linear_fit_eV_per_atom"] == {"Ta": -9.0, "W": -10.0}
+    assert manifest["splits"]["trainset"]["n_frames"] == 3
+    atoms, loaded_manifest = load_subset_split(manifest_path.parent / "trainset.extxyz")
+    assert loaded_manifest == manifest
+    assert [a.get_chemical_formula() for a in atoms] == ["W2", "TaW3", "Ta"]
+    assert [a.info["source_index"] for a in atoms] == [0, 2, 3]
+    for got, want in zip(atoms, [frames[0], frames[2], frames[3]], strict=True):
+        assert got.get_potential_energy() == pytest.approx(want["label"])
+        assert got.info["dft_total_energy"] == pytest.approx(want["total"])
+        np.testing.assert_allclose(got.get_forces(), want["forces"])
+        assert (got.info["charge"], got.info["spin"]) == (0.0, 1.0)
+
+
+def test_label_inconsistent_with_the_linear_fit_is_refused(tmp_path):
+    from matsim_agents.backends.mlip.training.hydragnn_adios_subset import extract_subset
+
+    bad = _frame("W2", -25.0)
+    bad["label"] += 1.0
+    bp = tmp_path / "bad.bp"
+    _write_dataset(bp, [bad])
+    with pytest.raises(ValueError, match="sum c_Z"):
+        extract_subset(bp, tmp_path / "subset", elements=["W"], splits=["trainset"])
+
+
+def test_tampered_subset_split_is_refused(subset):
+    from matsim_agents.backends.mlip.training.hydragnn_adios_subset import load_subset_split
+
+    _, manifest_path = subset
+    split = manifest_path.parent / "trainset.extxyz"
+    split.write_text(split.read_text() + "\n")
+    with pytest.raises(ValueError, match="hash"):
+        load_subset_split(split)
+
+
+# --------------------------------------------------------------------------- #
+# Pretraining-label convention                                                #
+# --------------------------------------------------------------------------- #
+
+
+class LabelCalculator(Calculator):
+    implemented_properties = ["energy", "forces"]
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        self.results = {"energy": 1.5, "forces": np.zeros((len(atoms), 3))}
+
+
+def _pretraining_logdir(tmp_path, subset_manifest):
+    logdir = tmp_path / "model"
+    logdir.mkdir()
+    (logdir / "ft_model.pk").write_bytes(b"weights")
+    (logdir / "config.json").write_text("{}")
+    (logdir / "newhead.json").write_text(
+        json.dumps(
+            {
+                "head_index": 7,
+                "energy_readout": "node_sum",
+                "energy_convention": HYDRAGNN_PRETRAINING_LABEL,
+            }
+        )
+    )
+    save_pretraining_label_convention(logdir, logdir / "ft_model.pk", subset_manifest)
+    return logdir
+
+
+def test_pretraining_label_model_returns_dataset_totals(tmp_path, subset):
+    _, manifest_path = subset
+    logdir = _pretraining_logdir(tmp_path, manifest_path)
+    convention = json.loads((logdir / "energy-convention.json").read_text())
+    assert convention["energy_convention"] == HYDRAGNN_PRETRAINING_LABEL
+    assert convention["checkpoint_sha256"] == sha256_file(logdir / "ft_model.pk")
+    calculator = restore_hydragnn_total_energy(LabelCalculator(), logdir)
+    atoms = Atoms("TaW3", positions=np.zeros((4, 3)))
+    atoms.calc = calculator
+    assert atoms.get_potential_energy() == pytest.approx(1.5 - 9.0 - 3 * 10.0)
+    oxide = Atoms("WO", positions=np.zeros((2, 3)))
+    oxide.calc = calculator
+    with pytest.raises(ValueError, match="coverage"):
+        oxide.get_potential_energy()
+
+
+@pytest.mark.parametrize("target", ["ft_model.pk", "newhead.json", "subset"])
+def test_pretraining_label_model_detects_tampering(tmp_path, subset, target):
+    _, manifest_path = subset
+    logdir = _pretraining_logdir(tmp_path, manifest_path)
+    if target == "subset":
+        snapshot = logdir / "training-reference" / "subset-manifest.json"
+        manifest = json.loads(snapshot.read_text())
+        manifest["linear_fit_eV_per_atom"]["W"] = -11.0
+        snapshot.write_text(json.dumps(manifest))
+    else:
+        (logdir / target).write_bytes((logdir / target).read_bytes() + b" ")
+    with pytest.raises(ValueError):
+        restore_hydragnn_total_energy(LabelCalculator(), logdir)

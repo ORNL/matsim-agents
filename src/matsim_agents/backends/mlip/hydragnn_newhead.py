@@ -1,4 +1,14 @@
-"""HydraGNN decoder surgery: keep only branch-7 (OMat24), or grow a new single head."""
+"""HydraGNN decoder surgery: keep only branch-7 (OMat24), or grow a new single head.
+
+Two energy readouts exist for a single-head model:
+
+* ``graph`` -- branch-7's own head: ``E = MLP(sum_i h_i)``. The MLP acts after the sum
+  over atoms, so ``E`` is not extensive: supercells of one crystal get different
+  energies per atom.
+* ``node_sum`` -- a per-atom head on branch-7's message-passing layers:
+  ``E = sum_i f(h_i)``, extensive by construction. ``f`` is HydraGNN's own
+  variable-size node head (``MLPNode`` of type ``"mlp"``).
+"""
 
 from __future__ import annotations
 
@@ -63,6 +73,97 @@ def keep_only_branch_7(model):
             raise ValueError(f"Pruned HydraGNN tensors not from the checkpoint: {foreign[:3]}")
         model._hydragnn_checkpoint_state_keys = kept
     return model
+
+
+GRAPH_READOUT = "graph"
+NODE_SUM_READOUT = "node_sum"
+READOUTS = (GRAPH_READOUT, NODE_SUM_READOUT)
+
+
+def _decoder_target(model):
+    return model.model if hasattr(getattr(model, "model", None), "graph_shared") else model
+
+
+def install_node_sum_head(model, dim_headlayers):
+    """Replace the single (branch-7) graph head with a fresh per-atom energy head.
+
+    ``model`` must already hold only branch-7 (:func:`keep_only_branch_7`). The
+    message-passing layers are kept; the graph-level decoder is deleted and one
+    ``MLPNode`` of type ``"mlp"`` (one MLP shared by every atom, any atom count)
+    becomes ``branch-0``. Each atom's output is its energy; the structure energy
+    is their sum (:func:`structure_energies`). Returns ``model``.
+    """
+    import torch.nn as nn
+    from hydragnn.models.Base import MLPNode
+
+    layers = [int(d) for d in dim_headlayers]
+    if not layers or any(d < 1 for d in layers):
+        raise ValueError(f"node head needs at least one positive layer width; got {layers}")
+    target = _decoder_target(model)
+    if getattr(target, "num_branches", None) != 1 or list(target.graph_shared) != ["branch-0"]:
+        raise ValueError("install the node head on a model already reduced to branch-7")
+    reference = next(target.parameters())
+    head = MLPNode(
+        target.hidden_dim,
+        1 + int(target.var_output),
+        1,
+        layers,
+        "mlp",
+        target.activation_function,
+    ).to(device=reference.device, dtype=reference.dtype)
+    target.graph_shared = nn.ModuleDict({})
+    target.heads_NN = nn.ModuleList([nn.ModuleDict({"branch-0": head})])
+    target.head_type = ["node"]
+    target.head_dims = [1]
+    target.num_heads = 1
+    target.config_heads = {
+        "node": [{"type": "branch-0", "architecture": {"type": "mlp", "dim_headlayers": layers}}]
+    }
+    target.num_branches = 1
+    if target is not model:
+        for name in ("graph_shared", "heads_NN"):
+            model._modules.pop(name, None)
+    return model
+
+
+def structure_energies(pred, batch, num_graphs: int, readout: str):
+    """Per-structure energies ``[num_graphs]`` from a single-head HydraGNN output."""
+    import torch
+
+    out = pred[0] if isinstance(pred, (list, tuple)) else pred
+    out = out[:, :1].squeeze(-1) if out.dim() == 2 else out
+    if readout == GRAPH_READOUT:
+        if out.shape[0] != num_graphs:
+            raise ValueError(f"graph readout gave {out.shape[0]} values for {num_graphs} graphs")
+        return out
+    if readout == NODE_SUM_READOUT:
+        if out.shape[0] != batch.shape[0]:
+            raise ValueError(f"node readout gave {out.shape[0]} values for {batch.shape[0]} atoms")
+        return torch.zeros(num_graphs, dtype=out.dtype, device=out.device).index_add(0, batch, out)
+    raise ValueError(f"energy readout must be one of {READOUTS}; got {readout!r}")
+
+
+def newhead_readout(newhead: dict) -> str:
+    """The energy readout a ``newhead.json`` declares (``graph`` for older models)."""
+    readout = newhead.get("energy_readout", GRAPH_READOUT)
+    if readout not in READOUTS:
+        raise ValueError(f"newhead.json energy_readout must be one of {READOUTS}; got {readout!r}")
+    return readout
+
+
+def rebuild_single_head(model, newhead: dict, *, ft_repo=None):
+    """Rebuild a fine-tuned single-head decoder on a freshly built GFM, before loading weights."""
+    from matsim_agents.backends.mlip.config import HYDRAGNN_INFERENCE_HEAD_INDEX
+
+    if newhead.get("head_index") != HYDRAGNN_INFERENCE_HEAD_INDEX:
+        raise ValueError(
+            f"newhead.json head_index={newhead.get('head_index')!r}; only models fine-tuned "
+            "from branch-7 (OMat24) are allowed"
+        )
+    if newhead_readout(newhead) == NODE_SUM_READOUT:
+        model = keep_only_branch_7(model)
+        return install_node_sum_head(model, newhead["node_head"]["dim_headlayers"])
+    return apply_newhead_surgery(model, newhead["ft_config"], ft_repo=ft_repo, freeze=False)
 
 
 def load_update_model(ft_repo: str | Path | None = None):

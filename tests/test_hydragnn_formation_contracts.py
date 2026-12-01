@@ -168,7 +168,7 @@ def test_single_head_resume_loads_readout_after_surgery(monkeypatch):
         trained.weight.fill_(9)
         trained.bias.fill_(-3)
     rebuilt = torch.nn.Linear(1, 1)
-    monkeypatch.setattr(trainer, "apply_newhead_surgery", lambda *_args, **kw: rebuilt)
+    monkeypatch.setattr(trainer, "rebuild_single_head", lambda *_args, **kw: rebuilt)
     model = trainer._resume_single_head_model(
         None, trained.state_dict(), {}, ft_repo=None, freeze_mode="none"
     )

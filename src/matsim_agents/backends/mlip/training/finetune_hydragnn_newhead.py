@@ -13,13 +13,28 @@ Strategies:
 The objective is per-atom energy MSE + force MSE (forces via ``autograd``);
 with ``num_branches == 1`` HydraGNN's decoder uses ``branch-0`` directly.
 
+Energy readouts (``readout``):
+
+* ``graph``    -- branch-7's pretrained graph head, ``E = MLP(sum_i h_i)`` (not extensive).
+* ``node_sum`` -- a new per-atom head on the branch-7 backbone, ``E = sum_i MLP(h_i)``,
+  extensive by construction. It starts untrained, so pair it with enough data.
+
+Energy labels (``energy_labels``):
+
+* ``formation``   -- total-cell formation energies against a declared DFT elemental
+  reference manifest (campaign data).
+* ``pretraining`` -- a subset of a HydraGNN pretraining dataset on its own label,
+  extracted by :mod:`~matsim_agents.backends.mlip.training.hydragnn_adios_subset`;
+  each frame carries the charge/spin it was conditioned on.
+
 Saved artifacts (in ``output_dir``):
 
 * ``ft_model.pk``   -- the fine-tuned single-head checkpoint.
 * ``config.json``   -- the **original** GFM (16-branch) config, so eval can
   rebuild the backbone and re-apply the head surgery for a byte-identical model.
-* ``newhead.json``  -- the fine-tune head config passed to ``update_architecture``
-  (plus the strategy), consumed by the single-head calculator path.
+* ``newhead.json``  -- the fine-tune head config (``ft_config`` for ``update_architecture``,
+  ``node_head`` for the node-sum readout), the strategy, the graph settings and the
+  charge/spin conditioning, consumed by the single-head calculator path.
 * ``cost.json``     -- wall time / GPU-hours / peak memory / parameter counts.
 
 Must run in the **hydragnn** venv (needs ``torch_scatter``/``hydragnn``).
@@ -46,9 +61,15 @@ from matsim_agents.backends.mlip.config import (
 from matsim_agents.backends.mlip.devices import ACCELERATOR_TYPES, default_torch_device
 from matsim_agents.backends.mlip.hydragnn_checkpoint import load_hydragnn_state_dict
 from matsim_agents.backends.mlip.hydragnn_newhead import (
-    apply_newhead_surgery,
+    GRAPH_READOUT,
+    NODE_SUM_READOUT,
+    READOUTS,
+    install_node_sum_head,
     keep_only_branch_7,
     load_update_model,
+    newhead_readout,
+    rebuild_single_head,
+    structure_energies,
 )
 from matsim_agents.backends.mlip.hydragnn_source import (
     verify_hydragnn_source,
@@ -62,11 +83,18 @@ from matsim_agents.backends.mlip.training.hydragnn_data import (
     load_gfm_state_dict,
 )
 from matsim_agents.backends.mlip.training.train_loop import train_keep_best
+from matsim_agents.core.energy_conventions import (
+    FORMATION_ENERGY_REFERENCE,
+    HYDRAGNN_PRETRAINING_LABEL,
+)
 from matsim_agents.core.seeding import seed_process
 
 log = logging.getLogger(__name__)
 
 STRATEGIES = ("unfrozen", "frozen")
+ENERGY_LABELS = ("formation", "pretraining")
+# Default hidden layers of a new node-sum head.
+DEFAULT_NODE_HEAD_LAYERS = (128, 128)
 
 # Map our user-facing strategy -> (load_pretrained, ORNL freeze_mode).
 _STRATEGY_SPEC = {
@@ -134,14 +162,35 @@ def apply_pretrained_head_surgery(
     return model
 
 
-def _resume_single_head_model(model, state_dict, ft_config, *, ft_repo, freeze_mode):
-    model = apply_newhead_surgery(model, ft_config, ft_repo=ft_repo, freeze=False)
+def _resume_single_head_model(model, state_dict, newhead, *, ft_repo, freeze_mode):
+    model = rebuild_single_head(model, newhead, ft_repo=ft_repo)
     load_hydragnn_state_dict(model, state_dict)
     if freeze_mode != "none":
         model = load_update_model(ft_repo).apply_freeze_mode(
             model, {"NeuralNetwork": {"Training": {"freeze_mode": freeze_mode}}}
         )
     return model
+
+
+def _frame_conditioning(frames, charge: float, spin: float, *, per_frame: bool):
+    """The one ``(charge, spin)`` the frames were labelled with.
+
+    Pretraining-label frames carry the ``graph_attr`` the model was conditioned on; they
+    must agree, and the recorded value is used for inference too.
+    """
+    if not per_frame:
+        return float(charge), float(spin)
+    values = {
+        (float(a.info["charge"]), float(a.info["spin"]))
+        for a in frames
+        if "charge" in a.info and "spin" in a.info
+    }
+    if len(values) != 1 or any("charge" not in a.info or "spin" not in a.info for a in frames):
+        raise ValueError(
+            "pretraining frames must all carry one charge/spin conditioning; "
+            f"found {sorted(values)}"
+        )
+    return values.pop()
 
 
 # --------------------------------------------------------------------------- #
@@ -182,17 +231,27 @@ def _target_scales(train_graphs) -> tuple[float, float]:
 
 
 def _batch_loss_single_head(
-    model, batch, e_w, f_w, *, f_scale=1.0, e_scale=1.0, autocast_dtype=None
+    model,
+    batch,
+    e_w,
+    f_w,
+    *,
+    f_scale=1.0,
+    e_scale=1.0,
+    autocast_dtype=None,
+    readout=GRAPH_READOUT,
 ):
     from matsim_agents.backends.mlip.hydragnn_precision import hydragnn_autocast
 
     with hydragnn_autocast(batch.pos.device, autocast_dtype):
         return _batch_loss_single_head_impl(
-            model, batch, e_w, f_w, f_scale=f_scale, e_scale=e_scale
+            model, batch, e_w, f_w, f_scale=f_scale, e_scale=e_scale, readout=readout
         )
 
 
-def _batch_loss_single_head_impl(model, batch, e_w, f_w, *, f_scale=1.0, e_scale=1.0):
+def _batch_loss_single_head_impl(
+    model, batch, e_w, f_w, *, f_scale=1.0, e_scale=1.0, readout=GRAPH_READOUT
+):
     """Energy (per-atom) + force MSE for the single ``branch-0`` head.
 
     ``f_scale``/``e_scale`` normalise the residuals to ``O(1)`` so the objective
@@ -207,7 +266,7 @@ def _batch_loss_single_head_impl(model, batch, e_w, f_w, *, f_scale=1.0, e_scale
     node_counts = torch.bincount(batch.batch, minlength=num_graphs)
 
     pred = model(batch)
-    energy = pred[0].squeeze(-1) if isinstance(pred, (list, tuple)) else pred.squeeze(-1)
+    energy = structure_energies(pred, batch.batch, num_graphs, readout)
 
     forces_pred = -torch.autograd.grad(
         energy,
@@ -232,6 +291,7 @@ class _LossSpec:
     f_scale: float
     e_scale: float
     autocast_dtype: Any
+    readout: str = GRAPH_READOUT
 
     def __call__(self, model, batch):
         return _batch_loss_single_head(
@@ -242,6 +302,7 @@ class _LossSpec:
             f_scale=self.f_scale,
             e_scale=self.e_scale,
             autocast_dtype=self.autocast_dtype,
+            readout=self.readout,
         )
 
 
@@ -321,6 +382,8 @@ def _build_single_head_model(
     head_arch: dict | None,
     head_index: int | None,
     ft_repo: str | Path | None,
+    readout: str = GRAPH_READOUT,
+    node_head_layers: list[int] | None = None,
 ) -> tuple[Any, dict]:
     """Build the GFM, load its backbone, and reduce the decoder to one ``branch-0`` head."""
     import torch
@@ -344,7 +407,7 @@ def _build_single_head_model(
     if resume_metadata is not None:
         ft_config = resume_metadata["ft_config"]
         model = _resume_single_head_model(
-            model, state_dict, ft_config, ft_repo=ft_repo, freeze_mode=freeze_mode
+            model, state_dict, resume_metadata, ft_repo=ft_repo, freeze_mode=freeze_mode
         )
         log.info("Resumed fine-tuned backbone and single head without reinitializing readout")
     else:
@@ -356,6 +419,11 @@ def _build_single_head_model(
             head_index,
             GFM_HEAD_DATASETS[head_index],
         )
+        if readout == NODE_SUM_READOUT:
+            # A frozen backbone stays frozen: the new head's parameters are the only
+            # trainable ones under ``message_passing`` freezing.
+            model = install_node_sum_head(model, node_head_layers)
+            log.info("Replaced the graph head with a per-atom node-sum head %s", node_head_layers)
     # update_architecture builds new Linear layers with the default dtype; make
     # sure the whole model (backbone + new head) is on the training precision.
     torch.set_default_dtype(param_dtype)
@@ -440,18 +508,36 @@ def finetune_hydragnn_newhead(
     run: bool = True,
     elemental_reference_manifest: str | Path | None = None,
     validation_dataset: str | Path | None = None,
+    readout: str | None = None,
+    node_head_layers: list[int] | None = None,
+    energy_labels: str = "formation",
+    max_neighbours: int | None = None,
 ) -> Path:
     """Keep pretrained branch-7 (OMat24) as the single head and fine-tune it.
 
     ``strategy`` is ``"unfrozen"`` or ``"frozen"``; ``head`` must be branch-7.
+    ``readout`` is ``"graph"`` (default) or ``"node_sum"``; a resumed model keeps its own.
+    ``energy_labels`` is ``"formation"`` (needs ``elemental_reference_manifest``) or
+    ``"pretraining"`` (a dataset from ``hydragnn_adios_subset``; per-frame charge/spin).
+    ``max_neighbours`` overrides the GFM config's neighbour cap for the training graphs
+    and is recorded for inference.
     Returns the output logdir (``config.json`` + ``newhead.json`` +
     ``checkpoint_name``). With ``run=False`` only one forward/loss step runs.
     """
     if strategy not in STRATEGIES:
         raise ValueError(f"strategy must be one of {STRATEGIES}; got {strategy!r}")
+    if energy_labels not in ENERGY_LABELS:
+        raise ValueError(f"energy_labels must be one of {ENERGY_LABELS}; got {energy_labels!r}")
+    if readout is not None and readout not in READOUTS:
+        raise ValueError(f"readout must be one of {READOUTS}; got {readout!r}")
     load_pretrained, freeze_mode = _STRATEGY_SPEC[strategy]
     head_index = _resolve_head_index(head)
 
+    from matsim_agents.backends.mlip.hydragnn_energy import save_pretraining_label_convention
+    from matsim_agents.backends.mlip.training.hydragnn_adios_subset import (
+        SUBSET_MANIFEST,
+        load_subset_split,
+    )
     from matsim_agents.data.formation_training import (
         prepare_hydragnn_training_frames,
         prepare_hydragnn_validation_frames,
@@ -460,17 +546,36 @@ def finetune_hydragnn_newhead(
 
     seed_process(seed, "training")
     output_dir = Path(output_dir).expanduser().resolve()
-    frames = prepare_hydragnn_training_frames(
-        dataset_path, output_dir, elemental_reference_manifest
-    )
-    # A dataset split's validation partition replaces the random hold-out.
-    validation_frames = (
-        prepare_hydragnn_validation_frames(
-            validation_dataset, output_dir, elemental_reference_manifest
+    subset_manifest_path = None
+    if energy_labels == "pretraining":
+        if elemental_reference_manifest is not None:
+            raise ValueError("pretraining labels use the dataset's own linear fit, not a manifest")
+        frames, subset_manifest = load_subset_split(dataset_path)
+        subset_manifest_path = Path(dataset_path).expanduser().resolve().parent / SUBSET_MANIFEST
+        validation_frames = None
+        if validation_dataset is not None:
+            validation_frames, val_manifest = load_subset_split(validation_dataset)
+            if val_manifest != subset_manifest:
+                raise ValueError("training and validation splits come from different subsets")
+    else:
+        frames = prepare_hydragnn_training_frames(
+            dataset_path, output_dir, elemental_reference_manifest
         )
-        if validation_dataset is not None
-        else None
+        # A dataset split's validation partition replaces the random hold-out.
+        validation_frames = (
+            prepare_hydragnn_validation_frames(
+                validation_dataset, output_dir, elemental_reference_manifest
+            )
+            if validation_dataset is not None
+            else None
+        )
+    conditioning = _frame_conditioning(
+        frames + list(validation_frames or []),
+        charge,
+        spin,
+        per_frame=energy_labels == "pretraining",
     )
+    charge, spin = conditioning
     root, example_dir = _resolve_hydragnn_paths(hydragnn_root)
     output_dir.mkdir(parents=True, exist_ok=True)
     gfm_logdir = Path(gfm_logdir).expanduser().resolve()
@@ -480,6 +585,21 @@ def finetune_hydragnn_newhead(
         resume_metadata, gfm_checkpoint, head_index = _load_resume_metadata(
             gfm_logdir, gfm_checkpoint, head_arch=head_arch, head_index=head_index
         )
+        resumed_readout = newhead_readout(resume_metadata)
+        if readout is not None and readout != resumed_readout:
+            raise ValueError(
+                f"{gfm_logdir} has a {resumed_readout!r} readout; cannot resume as {readout!r}"
+            )
+        readout = resumed_readout
+        if readout == NODE_SUM_READOUT:
+            node_head_layers = resume_metadata["node_head"]["dim_headlayers"]
+        if max_neighbours is None:
+            max_neighbours = resume_metadata.get("max_neighbours")
+    readout = readout or GRAPH_READOUT
+    if readout == NODE_SUM_READOUT:
+        node_head_layers = [int(d) for d in (node_head_layers or DEFAULT_NODE_HEAD_LAYERS)]
+    elif node_head_layers is not None:
+        raise ValueError("node_head_layers applies only to the node_sum readout")
 
     import torch
     from hydragnn.preprocess.graph_samples_checks_and_updates import get_radius_graph_pbc
@@ -499,7 +619,7 @@ def finetune_hydragnn_newhead(
 
     dev = torch.device(device or default_torch_device())
     radius = float(arch["radius"])
-    max_neighbours = int(arch["max_neighbours"])
+    max_neighbours = int(max_neighbours if max_neighbours is not None else arch["max_neighbours"])
     e_w, f_w = _loss_weights(arch, normalize, energy_weight, force_weight)
 
     # --- read dataset ---
@@ -518,6 +638,8 @@ def finetune_hydragnn_newhead(
         head_arch=head_arch,
         head_index=head_index,
         ft_repo=ft_repo,
+        readout=readout,
+        node_head_layers=node_head_layers,
     )
     # When the backbone is trainable (unfrozen) it must run in train()
     # mode so its norm layers update; a frozen backbone stays in eval() to keep
@@ -598,10 +720,13 @@ def finetune_hydragnn_newhead(
             "f_scale": f_scale,
             "e_scale": e_scale,
             "protocol": f"newhead-finetune-{strategy}",
+            "energy_readout": readout,
+            "energy_labels": energy_labels,
+            "max_neighbours": max_neighbours,
         },
     )
 
-    loss_spec = _LossSpec(e_w, f_w, f_scale, e_scale, autocast_dtype)
+    loss_spec = _LossSpec(e_w, f_w, f_scale, e_scale, autocast_dtype, readout)
     if not run:
         loader = DataLoader(train_graphs, batch_size=min(batch_size, len(train_graphs)))
         batch = next(iter(loader)).to(dev)
@@ -628,6 +753,7 @@ def finetune_hydragnn_newhead(
             grad_clip=grad_clip,
         )
 
+    node_sum = readout == NODE_SUM_READOUT
     ckpt_out = _save_single_head_logdir(
         model,
         output_dir,
@@ -642,24 +768,36 @@ def finetune_hydragnn_newhead(
             "load_pretrained": load_pretrained,
             "checkpoint": checkpoint_name,
             "ft_config": ft_config,
+            "energy_readout": readout,
+            **({"node_head": {"dim_headlayers": node_head_layers}} if node_sum else {}),
+            "radius": radius,
+            "max_neighbours": max_neighbours,
+            "charge": charge,
+            "spin": spin,
             "normalize": normalize,
             "f_scale": f_scale,
             "e_scale": e_scale,
-            "energy_convention": "dft:declared_elemental_formation_energy",
+            "energy_convention": (
+                HYDRAGNN_PRETRAINING_LABEL
+                if energy_labels == "pretraining"
+                else FORMATION_ENERGY_REFERENCE
+            ),
         },
     )
-    save_hydragnn_energy_convention(
-        output_dir,
-        ckpt_out,
-        inference_metadata={
-            "finetune": _finetune_protocol(
-                strategy,
-                head_index,
-                freeze_mode,
-                resumed_from=gfm_logdir if resume_metadata else None,
-            )
-        },
-    )
+    finetune_metadata = {
+        "finetune": _finetune_protocol(
+            strategy,
+            head_index,
+            freeze_mode,
+            resumed_from=gfm_logdir if resume_metadata else None,
+        )
+    }
+    if energy_labels == "pretraining":
+        save_pretraining_label_convention(
+            output_dir, ckpt_out, subset_manifest_path, inference_metadata=finetune_metadata
+        )
+    else:
+        save_hydragnn_energy_convention(output_dir, ckpt_out, inference_metadata=finetune_metadata)
     report.write(output_dir / "cost.json")
     log.info(
         "New-head fine-tune complete [%s] -> %s (%.1fs, %.4f GPU-h)",
@@ -674,7 +812,21 @@ def finetune_hydragnn_newhead(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dataset", required=True, help="AL-collected extxyz dataset.")
-    parser.add_argument("--elemental-reference-manifest", required=True)
+    parser.add_argument(
+        "--elemental-reference-manifest",
+        default=None,
+        help="DFT elemental references (required for --energy-labels formation).",
+    )
+    parser.add_argument("--energy-labels", default="formation", choices=list(ENERGY_LABELS))
+    parser.add_argument("--readout", default=None, choices=list(READOUTS))
+    parser.add_argument(
+        "--node-head-layers",
+        type=int,
+        nargs="+",
+        default=None,
+        help=f"Hidden layers of a new node_sum head (default {list(DEFAULT_NODE_HEAD_LAYERS)}).",
+    )
+    parser.add_argument("--max-neighbours", type=int, default=None)
     parser.add_argument("--output-dir", required=True, help="Output logdir.")
     parser.add_argument("--gfm-logdir", required=True, help="GFM dir (config.json + .pk).")
     parser.add_argument("--strategy", default="unfrozen", choices=list(STRATEGIES))
@@ -741,6 +893,10 @@ def main(argv: list[str] | None = None) -> int:
         checkpoint_name=args.checkpoint_name,
         run=not args.dry_run,
         elemental_reference_manifest=args.elemental_reference_manifest,
+        readout=args.readout,
+        node_head_layers=args.node_head_layers,
+        energy_labels=args.energy_labels,
+        max_neighbours=args.max_neighbours,
     )
     return 0
 
