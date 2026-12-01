@@ -10,11 +10,12 @@
 # matsim-agents: MLIP materials properties (EOS, phonons/QHA, surfaces, GSF, GB, alloy MC,
 # MD diffusion) on one Frontier GPU with HydraGNN branch-7 (OMat24).
 #
-# Submit:
-#   sbatch -A <account> deployments/frontier/jobs/job-materials-properties-frontier.sh
+# Submit from the repository root (Slurm runs a spooled copy, so the repo path comes from
+# PROJECT_ROOT):
+#   PROJECT_ROOT=$PWD sbatch -A <account> deployments/frontier/jobs/job-materials-properties-frontier.sh
 #
 # Override at submit time:
-#   MATSIM_PROPERTIES_CONFIG=/path/to/config.yaml MATSIM_PROPERTIES_OUT=/path/to/out \
+#   PROJECT_ROOT=$PWD MATSIM_PROPERTIES_CONFIG=/path/to/config.yaml MATSIM_PROPERTIES_OUT=/path/to/out \
 #     sbatch -A <account> deployments/frontier/jobs/job-materials-properties-frontier.sh
 #
 # The run resumes: resubmitting with the same output directory skips finished stages.
@@ -41,6 +42,8 @@ load_frontier_rocm72_modules
 source activate "$VENV"
 
 hydragnn_export_pythonpath
+# The venv may hold an older non-editable matsim_agents; run this checkout's code.
+export PYTHONPATH="$REPO/src:$PYTHONPATH"
 export PYTHONNOUSERSITE=1
 export PYTHONUNBUFFERED=1
 export MIOPEN_DISABLE_CACHE=1

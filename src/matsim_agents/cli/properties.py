@@ -46,7 +46,7 @@ def properties_run(config: Path = CONFIG_ARGUMENT):
     from matsim_agents.workflows.materials_properties import run_properties
 
     cfg = _load(config)
-    summary = run_properties(cfg, log=console.print)
+    summary = run_properties(cfg, log=lambda line: console.print(line, markup=False))
     failed = [s for s in summary["stages"] if s["status"] == "error"]
     unconverged = [s["name"] for s in summary["stages"] if s["converged"] is False]
     console.print(f"summary: {Path(cfg.output_dir) / 'summary.json'}")
