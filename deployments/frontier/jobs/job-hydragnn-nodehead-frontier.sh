@@ -21,6 +21,12 @@
 # NODEHEAD_WARMSTART_EPOCHS/NODEHEAD_WARMSTART_LR (optional): after the strategies, continue the
 # frozen model unfrozen into NODEHEAD_OUT/model-warmstart (needs "frozen" in the strategies).
 # NODEHEAD_TAG (optional) is appended to every model directory name.
+# NODEHEAD_HEAD_ACTIVATION / NODEHEAD_BACKBONE_ACTIVATION: "pretrained" (default, the GFM's
+# ReLU) or "silu", for the new head and after each message-passing layer. A SiLU backbone no
+# longer matches its pretrained weights: pair it with the unfrozen warm start.
+#   SiLU head only:      NODEHEAD_HEAD_ACTIVATION=silu NODEHEAD_TAG=-silu-head
+#   SiLU head+backbone:  NODEHEAD_HEAD_ACTIVATION=silu NODEHEAD_BACKBONE_ACTIVATION=silu \
+#                        NODEHEAD_WARMSTART_EPOCHS=200 NODEHEAD_WARMSTART_LR=1e-4 NODEHEAD_TAG=-silu-all
 # The trainer saves only at the end: size the epochs to finish inside the wall time.
 # The subset is extracted only if NODEHEAD_OUT/subset has no subset-manifest.json.
 # ---------------------------------------------------------------------------
@@ -50,6 +56,8 @@ SEED=${NODEHEAD_SEED:-0}
 WARM_EPOCHS=${NODEHEAD_WARMSTART_EPOCHS:-0}
 WARM_LR=${NODEHEAD_WARMSTART_LR:-1e-5}
 TAG=${NODEHEAD_TAG:-}
+HEAD_ACT=${NODEHEAD_HEAD_ACTIVATION:-pretrained}
+BACKBONE_ACT=${NODEHEAD_BACKBONE_ACTIVATION:-pretrained}
 export HYDRAGNN_FT_REPO="${HYDRAGNN_FT_REPO:-$PROJ/HydraGNN_GFM_FineTuning4Materials}"
 mkdir -p "$OUT"
 
@@ -73,6 +81,7 @@ export XALT_EXECUTABLE_TRACKING=no
 echo "=========================================="
 echo "[Frontier HydraGNN node-sum head]  $(date)  job ${SLURM_JOB_ID:-N/A} on $(hostname)"
 echo "Elements: $ELEMENTS  strategies: $STRATEGIES  layers: $LAYERS"
+echo "Activations: head $HEAD_ACT  backbone $BACKBONE_ACT  tag '${TAG}'"
 for st in $STRATEGIES; do echo "  $st: epochs ${EPOCHS[$st]}  lr ${LR[$st]}"; done
 echo "Dataset:  $DATASET"
 echo "Output:   $OUT"
@@ -94,6 +103,7 @@ train() {
       --dataset "$OUT/subset/trainset.extxyz" --validation-dataset "$OUT/subset/valset.extxyz" \
       --energy-labels pretraining --readout node_sum --node-head-layers $LAYERS \
       --strategy "$st" --max-neighbours "$MAX_NEIGHBOURS" \
+      --head-activation "$HEAD_ACT" --backbone-activation "$BACKBONE_ACT" \
       --gfm-logdir "$init" --output-dir "$model" \
       --epochs "$epochs" --lr "$lr" --batch-size "$BATCH" --seed "$SEED" \
       > "$OUT/train-$name$TAG.log" 2>&1

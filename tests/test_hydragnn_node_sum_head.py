@@ -235,3 +235,101 @@ def test_pretraining_label_model_detects_tampering(tmp_path, subset, target):
         (logdir / target).write_bytes((logdir / target).read_bytes() + b" ")
     with pytest.raises(ValueError):
         restore_hydragnn_total_energy(LabelCalculator(), logdir)
+
+
+# --------------------------------------------------------------------------- #
+# Activations of a node-sum model                                             #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def fake_mlpnode(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    nn = torch.nn
+
+    class MLPNode(nn.Module):
+        def __init__(self, input_dim, output_dim, num_mlp, layers, node_type, activation):
+            super().__init__()
+            self.activation_function = activation
+            self.linear = nn.Linear(input_dim, output_dim)
+
+    base = ModuleType("hydragnn.models.Base")
+    base.MLPNode = MLPNode
+    monkeypatch.setitem(sys.modules, "hydragnn.models.Base", base)
+
+
+def _fake_gfm():
+    nn = torch.nn
+    model = nn.Module()
+    model.graph_shared = nn.ModuleDict({"branch-0": nn.Linear(4, 4), "branch-7": nn.Linear(4, 4)})
+    model.heads_NN = nn.ModuleList(
+        [nn.ModuleDict({"branch-0": nn.Linear(4, 1), "branch-7": nn.Linear(4, 1)})]
+    )
+    model.num_branches = 2
+    model.hidden_dim = 4
+    model.var_output = False
+    model.activation_function = nn.ReLU()
+    model.config_heads = {"graph": [{"type": "branch-0"}, {"type": "branch-7"}]}
+    return model
+
+
+def _node_sum_newhead(**activations):
+    newhead = {"head_index": 7, "energy_readout": "node_sum", "node_head": {"dim_headlayers": [8]}}
+    if "head" in activations:
+        newhead["node_head"]["activation"] = activations["head"]
+    if "backbone" in activations:
+        newhead["backbone_activation"] = activations["backbone"]
+    return newhead
+
+
+@pytest.mark.parametrize(
+    ("activations", "head_silu", "backbone_silu"),
+    [
+        ({}, False, False),
+        ({"head": "silu", "backbone": "pretrained"}, True, False),
+        ({"head": "pretrained", "backbone": "silu"}, False, True),
+        ({"head": "silu", "backbone": "silu"}, True, True),
+    ],
+)
+def test_rebuild_applies_the_recorded_activations(
+    fake_mlpnode, activations, head_silu, backbone_silu
+):
+    model = _fake_gfm()
+    relu = model.activation_function
+    model = rebuild_single_head(model, _node_sum_newhead(**activations))
+    head = model.heads_NN[0]["branch-0"]
+    assert isinstance(head.activation_function, torch.nn.SiLU) is head_silu
+    assert isinstance(model.activation_function, torch.nn.SiLU) is backbone_silu
+    if not head_silu:
+        # A pretrained head keeps the GFM's own activation even when the backbone changes.
+        assert head.activation_function is relu
+
+
+def test_activation_records_are_validated():
+    from matsim_agents.backends.mlip.hydragnn_newhead import newhead_activations
+
+    assert newhead_activations({"energy_readout": "node_sum"}) == ("pretrained", "pretrained")
+    with pytest.raises(ValueError, match="node_head.activation"):
+        newhead_activations(_node_sum_newhead(head="gelu"))
+    with pytest.raises(ValueError, match="backbone_activation"):
+        newhead_activations(_node_sum_newhead(backbone="tanh"))
+    with pytest.raises(ValueError, match="only to node_sum"):
+        newhead_activations({"backbone_activation": "silu"})
+
+
+def test_finetune_refuses_unknown_activation_before_any_work(tmp_path):
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import (
+        finetune_hydragnn_newhead,
+    )
+
+    with pytest.raises(ValueError, match="head_activation"):
+        finetune_hydragnn_newhead(
+            tmp_path / "missing.extxyz",
+            tmp_path / "out",
+            gfm_logdir=tmp_path,
+            seed=0,
+            head_activation="gelu",
+        )
+    assert not (tmp_path / "out").exists()

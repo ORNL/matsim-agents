@@ -8,6 +8,13 @@ Two energy readouts exist for a single-head model:
 * ``node_sum`` -- a per-atom head on branch-7's message-passing layers:
   ``E = sum_i f(h_i)``, extensive by construction. ``f`` is HydraGNN's own
   variable-size node head (``MLPNode`` of type ``"mlp"``).
+
+Activations (node-sum models only, recorded in ``newhead.json``): ``pretrained`` keeps
+the GFM's own activation (ReLU for BEST6); ``silu`` replaces it with SiLU in the new head
+(``node_head.activation``) and/or after each message-passing layer of the backbone
+(``backbone_activation``). ReLU makes the energy surface piecewise smooth, so forces jump
+across kinks; SiLU removes those kinks. A SiLU backbone no longer matches its pretrained
+weights and must be trained unfrozen.
 """
 
 from __future__ import annotations
@@ -84,14 +91,51 @@ def _decoder_target(model):
     return model.model if hasattr(getattr(model, "model", None), "graph_shared") else model
 
 
-def install_node_sum_head(model, dim_headlayers):
+PRETRAINED_ACTIVATION = "pretrained"
+SILU_ACTIVATION = "silu"
+ACTIVATIONS = (PRETRAINED_ACTIVATION, SILU_ACTIVATION)
+
+
+def check_activation(name: str, what: str) -> str:
+    """Return ``name`` if it is a supported activation choice; raise otherwise."""
+    if name not in ACTIVATIONS:
+        raise ValueError(f"{what} must be one of {ACTIVATIONS}; got {name!r}")
+    return name
+
+
+def set_backbone_activation(model, activation: str):
+    """Set the activation applied after each message-passing layer (``Base.activation_function``).
+
+    ``pretrained`` leaves the model unchanged. Modules built earlier keep the activation
+    they were built with (the node head, the graph conditioner). Returns ``model``.
+    """
+    import torch.nn as nn
+
+    if check_activation(activation, "backbone activation") == SILU_ACTIVATION:
+        _decoder_target(model).activation_function = nn.SiLU()
+    return model
+
+
+def newhead_activations(newhead: dict) -> tuple[str, str]:
+    """``(head, backbone)`` activations a ``newhead.json`` declares (``pretrained`` if absent)."""
+    head = (newhead.get("node_head") or {}).get("activation", PRETRAINED_ACTIVATION)
+    backbone = newhead.get("backbone_activation", PRETRAINED_ACTIVATION)
+    check_activation(head, "newhead.json node_head.activation")
+    check_activation(backbone, "newhead.json backbone_activation")
+    if newhead_readout(newhead) != NODE_SUM_READOUT and SILU_ACTIVATION in (head, backbone):
+        raise ValueError("activation changes apply only to node_sum models")
+    return head, backbone
+
+
+def install_node_sum_head(model, dim_headlayers, activation: str = PRETRAINED_ACTIVATION):
     """Replace the single (branch-7) graph head with a fresh per-atom energy head.
 
     ``model`` must already hold only branch-7 (:func:`keep_only_branch_7`). The
     message-passing layers are kept; the graph-level decoder is deleted and one
     ``MLPNode`` of type ``"mlp"`` (one MLP shared by every atom, any atom count)
     becomes ``branch-0``. Each atom's output is its energy; the structure energy
-    is their sum (:func:`structure_energies`). Returns ``model``.
+    is their sum (:func:`structure_energies`). ``activation`` is the head's own
+    (``pretrained``: the model's current activation). Returns ``model``.
     """
     import torch.nn as nn
     from hydragnn.models.Base import MLPNode
@@ -102,6 +146,8 @@ def install_node_sum_head(model, dim_headlayers):
     target = _decoder_target(model)
     if getattr(target, "num_branches", None) != 1 or list(target.graph_shared) != ["branch-0"]:
         raise ValueError("install the node head on a model already reduced to branch-7")
+    check_activation(activation, "node head activation")
+    act = nn.SiLU() if activation == SILU_ACTIVATION else target.activation_function
     reference = next(target.parameters())
     head = MLPNode(
         target.hidden_dim,
@@ -109,7 +155,7 @@ def install_node_sum_head(model, dim_headlayers):
         1,
         layers,
         "mlp",
-        target.activation_function,
+        act,
     ).to(device=reference.device, dtype=reference.dtype)
     target.graph_shared = nn.ModuleDict({})
     target.heads_NN = nn.ModuleList([nn.ModuleDict({"branch-0": head})])
@@ -160,9 +206,12 @@ def rebuild_single_head(model, newhead: dict, *, ft_repo=None):
             f"newhead.json head_index={newhead.get('head_index')!r}; only models fine-tuned "
             "from branch-7 (OMat24) are allowed"
         )
+    head_act, backbone_act = newhead_activations(newhead)
     if newhead_readout(newhead) == NODE_SUM_READOUT:
         model = keep_only_branch_7(model)
-        return install_node_sum_head(model, newhead["node_head"]["dim_headlayers"])
+        # Head first: a ``pretrained`` head must keep the GFM's activation.
+        model = install_node_sum_head(model, newhead["node_head"]["dim_headlayers"], head_act)
+        return set_backbone_activation(model, backbone_act)
     return apply_newhead_surgery(model, newhead["ft_config"], ft_repo=ft_repo, freeze=False)
 
 

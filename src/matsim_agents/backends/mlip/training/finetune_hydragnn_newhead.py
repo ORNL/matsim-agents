@@ -19,6 +19,10 @@ Energy readouts (``readout``):
 * ``node_sum`` -- a new per-atom head on the branch-7 backbone, ``E = sum_i MLP(h_i)``,
   extensive by construction. It starts untrained, so pair it with enough data.
 
+Activations (node-sum only): ``head_activation`` and ``backbone_activation`` are
+``pretrained`` (the GFM's ReLU) or ``silu`` (a smooth energy surface; a SiLU backbone needs
+the ``unfrozen`` strategy to re-adapt its weights). A resumed model keeps its own.
+
 Energy labels (``energy_labels``):
 
 * ``formation``   -- total-cell formation energies against a declared DFT elemental
@@ -61,14 +65,18 @@ from matsim_agents.backends.mlip.config import (
 from matsim_agents.backends.mlip.devices import ACCELERATOR_TYPES, default_torch_device
 from matsim_agents.backends.mlip.hydragnn_checkpoint import load_hydragnn_state_dict
 from matsim_agents.backends.mlip.hydragnn_newhead import (
+    ACTIVATIONS,
     GRAPH_READOUT,
     NODE_SUM_READOUT,
+    PRETRAINED_ACTIVATION,
     READOUTS,
     install_node_sum_head,
     keep_only_branch_7,
     load_update_model,
+    newhead_activations,
     newhead_readout,
     rebuild_single_head,
+    set_backbone_activation,
     structure_energies,
 )
 from matsim_agents.backends.mlip.hydragnn_source import (
@@ -384,6 +392,8 @@ def _build_single_head_model(
     ft_repo: str | Path | None,
     readout: str = GRAPH_READOUT,
     node_head_layers: list[int] | None = None,
+    head_activation: str = PRETRAINED_ACTIVATION,
+    backbone_activation: str = PRETRAINED_ACTIVATION,
 ) -> tuple[Any, dict]:
     """Build the GFM, load its backbone, and reduce the decoder to one ``branch-0`` head."""
     import torch
@@ -422,8 +432,15 @@ def _build_single_head_model(
         if readout == NODE_SUM_READOUT:
             # A frozen backbone stays frozen: the new head's parameters are the only
             # trainable ones under ``message_passing`` freezing.
-            model = install_node_sum_head(model, node_head_layers)
-            log.info("Replaced the graph head with a per-atom node-sum head %s", node_head_layers)
+            model = install_node_sum_head(model, node_head_layers, head_activation)
+            model = set_backbone_activation(model, backbone_activation)
+            log.info(
+                "Replaced the graph head with a per-atom node-sum head %s "
+                "(head activation %s, backbone activation %s)",
+                node_head_layers,
+                head_activation,
+                backbone_activation,
+            )
     # update_architecture builds new Linear layers with the default dtype; make
     # sure the whole model (backbone + new head) is on the training precision.
     torch.set_default_dtype(param_dtype)
@@ -512,6 +529,8 @@ def finetune_hydragnn_newhead(
     node_head_layers: list[int] | None = None,
     energy_labels: str = "formation",
     max_neighbours: int | None = None,
+    head_activation: str | None = None,
+    backbone_activation: str | None = None,
 ) -> Path:
     """Keep pretrained branch-7 (OMat24) as the single head and fine-tune it.
 
@@ -520,7 +539,8 @@ def finetune_hydragnn_newhead(
     ``energy_labels`` is ``"formation"`` (needs ``elemental_reference_manifest``) or
     ``"pretraining"`` (a dataset from ``hydragnn_adios_subset``; per-frame charge/spin).
     ``max_neighbours`` overrides the GFM config's neighbour cap for the training graphs
-    and is recorded for inference.
+    and is recorded for inference. ``head_activation``/``backbone_activation`` (node-sum
+    only) are ``"pretrained"`` (default) or ``"silu"``.
     Returns the output logdir (``config.json`` + ``newhead.json`` +
     ``checkpoint_name``). With ``run=False`` only one forward/loss step runs.
     """
@@ -530,6 +550,12 @@ def finetune_hydragnn_newhead(
         raise ValueError(f"energy_labels must be one of {ENERGY_LABELS}; got {energy_labels!r}")
     if readout is not None and readout not in READOUTS:
         raise ValueError(f"readout must be one of {READOUTS}; got {readout!r}")
+    for name, value in (
+        ("head_activation", head_activation),
+        ("backbone_activation", backbone_activation),
+    ):
+        if value is not None and value not in ACTIVATIONS:
+            raise ValueError(f"{name} must be one of {ACTIVATIONS}; got {value!r}")
     load_pretrained, freeze_mode = _STRATEGY_SPEC[strategy]
     head_index = _resolve_head_index(head)
 
@@ -595,11 +621,29 @@ def finetune_hydragnn_newhead(
             node_head_layers = resume_metadata["node_head"]["dim_headlayers"]
         if max_neighbours is None:
             max_neighbours = resume_metadata.get("max_neighbours")
+        # The resumed weights were trained with these activations; keep them.
+        resumed_acts = newhead_activations(resume_metadata)
+        for name, given, kept in zip(
+            ("head_activation", "backbone_activation"),
+            (head_activation, backbone_activation),
+            resumed_acts,
+            strict=True,
+        ):
+            if given is not None and given != kept:
+                raise ValueError(f"{gfm_logdir} has {name} {kept!r}; cannot resume as {given!r}")
+        head_activation, backbone_activation = resumed_acts
     readout = readout or GRAPH_READOUT
     if readout == NODE_SUM_READOUT:
         node_head_layers = [int(d) for d in (node_head_layers or DEFAULT_NODE_HEAD_LAYERS)]
     elif node_head_layers is not None:
         raise ValueError("node_head_layers applies only to the node_sum readout")
+    head_activation = head_activation or PRETRAINED_ACTIVATION
+    backbone_activation = backbone_activation or PRETRAINED_ACTIVATION
+    if readout != NODE_SUM_READOUT and (head_activation, backbone_activation) != (
+        PRETRAINED_ACTIVATION,
+        PRETRAINED_ACTIVATION,
+    ):
+        raise ValueError("head_activation/backbone_activation apply only to the node_sum readout")
 
     import torch
     from hydragnn.preprocess.graph_samples_checks_and_updates import get_radius_graph_pbc
@@ -640,6 +684,8 @@ def finetune_hydragnn_newhead(
         ft_repo=ft_repo,
         readout=readout,
         node_head_layers=node_head_layers,
+        head_activation=head_activation,
+        backbone_activation=backbone_activation,
     )
     # When the backbone is trainable (unfrozen) it must run in train()
     # mode so its norm layers update; a frozen backbone stays in eval() to keep
@@ -723,6 +769,8 @@ def finetune_hydragnn_newhead(
             "energy_readout": readout,
             "energy_labels": energy_labels,
             "max_neighbours": max_neighbours,
+            "head_activation": head_activation,
+            "backbone_activation": backbone_activation,
         },
     )
 
@@ -769,7 +817,17 @@ def finetune_hydragnn_newhead(
             "checkpoint": checkpoint_name,
             "ft_config": ft_config,
             "energy_readout": readout,
-            **({"node_head": {"dim_headlayers": node_head_layers}} if node_sum else {}),
+            **(
+                {
+                    "node_head": {
+                        "dim_headlayers": node_head_layers,
+                        "activation": head_activation,
+                    },
+                    "backbone_activation": backbone_activation,
+                }
+                if node_sum
+                else {}
+            ),
             "radius": radius,
             "max_neighbours": max_neighbours,
             "charge": charge,
@@ -825,6 +883,18 @@ def main(argv: list[str] | None = None) -> int:
         nargs="+",
         default=None,
         help=f"Hidden layers of a new node_sum head (default {list(DEFAULT_NODE_HEAD_LAYERS)}).",
+    )
+    parser.add_argument(
+        "--head-activation",
+        default=None,
+        choices=list(ACTIVATIONS),
+        help="Activation of a new node_sum head (default pretrained: the GFM's own).",
+    )
+    parser.add_argument(
+        "--backbone-activation",
+        default=None,
+        choices=list(ACTIVATIONS),
+        help="Activation after each message-passing layer (silu needs --strategy unfrozen).",
     )
     parser.add_argument("--max-neighbours", type=int, default=None)
     parser.add_argument("--output-dir", required=True, help="Output logdir.")
@@ -897,6 +967,8 @@ def main(argv: list[str] | None = None) -> int:
         node_head_layers=args.node_head_layers,
         energy_labels=args.energy_labels,
         max_neighbours=args.max_neighbours,
+        head_activation=args.head_activation,
+        backbone_activation=args.backbone_activation,
     )
     return 0
 
