@@ -410,3 +410,12 @@ def test_unreadable_newhead_is_refused_naming_the_file(tmp_path, content):
     (tmp_path / "newhead.json").write_text(content)
     with pytest.raises(ValueError, match="newhead.json"):
         HydraGNNConfig(logdir=tmp_path)
+
+
+def test_unreadable_logdir_does_not_fail_config_parsing(tmp_path, monkeypatch):
+    def denied(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    cfg = HydraGNNConfig(logdir=tmp_path)
+    assert (cfg.charge, cfg.spin) == (0.0, 0.0)

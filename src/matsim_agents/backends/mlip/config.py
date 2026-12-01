@@ -350,10 +350,15 @@ class HydraGNNConfig(MLIPBackendConfig):
         if not missing:
             return self
         newhead = Path(self.newhead_ft_config or self.logdir / "newhead.json")
-        if not newhead.is_file():
+        try:
+            text = newhead.read_text() if newhead.is_file() else None
+        except OSError:
+            # Unreadable here (e.g. another project's directory): loading the model reports it.
+            return self
+        if text is None:
             return self
         try:
-            recorded = json.loads(newhead.read_text())
+            recorded = json.loads(text)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{newhead} is not valid JSON: {exc}") from exc
         if not isinstance(recorded, dict):
