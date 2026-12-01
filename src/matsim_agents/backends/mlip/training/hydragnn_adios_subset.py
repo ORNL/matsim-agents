@@ -128,6 +128,18 @@ def read_frame(reader, split: str, index: int, coeffs: np.ndarray) -> Atoms:
         )
     total = per_atom * natoms
     fit = float(np.sum(coeffs[z - 1]))
+    # ``NaN > tolerance`` is false, so non-finite values must be refused before the check.
+    for name, value in (
+        ("label", label),
+        ("total energy", total),
+        ("baseline sum c_Z", fit),
+        ("forces", forces),
+        ("positions", pos),
+        ("cell", cell),
+        ("graph_attr", graph_attr),
+    ):
+        if not np.all(np.isfinite(value)):
+            raise ValueError(f"{split}[{index}]: non-finite {name}")
     deviation = abs(label - (total - fit))
     if deviation > LABEL_TOLERANCE_EV:
         raise ValueError(

@@ -206,6 +206,22 @@ def test_label_inconsistent_with_the_linear_fit_is_refused(tmp_path):
         extract_subset(bp, tmp_path / "subset", elements=["W"], splits=["trainset"])
 
 
+@pytest.mark.parametrize("field", ["label", "total", "forces"])
+def test_non_finite_source_values_are_refused(tmp_path, field):
+    from matsim_agents.backends.mlip.training.hydragnn_adios_subset import extract_subset
+
+    bad = _frame("W2", -25.0)
+    if field == "forces":
+        bad["forces"] = np.array(bad["forces"], dtype=float)
+        bad["forces"][0, 0] = np.nan
+    else:
+        bad[field] = float("nan")
+    bp = tmp_path / "bad.bp"
+    _write_dataset(bp, [bad])
+    with pytest.raises(ValueError, match="non-finite"):
+        extract_subset(bp, tmp_path / "subset", elements=["W"], splits=["trainset"])
+
+
 def test_tampered_subset_split_is_refused(subset):
     from matsim_agents.backends.mlip.training.hydragnn_adios_subset import load_subset_split
 

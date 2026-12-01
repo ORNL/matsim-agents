@@ -321,14 +321,30 @@ class _LossSpec:
 
 
 def _finetune_protocol(
-    strategy: str, head_index: int | None, freeze_mode: str, *, resumed_from: Path | None
+    strategy: str,
+    head_index: int | None,
+    freeze_mode: str,
+    *,
+    readout: str,
+    resumed_from: Path | None,
 ) -> dict:
-    head_init = "resumed" if resumed_from is not None else "pretrained"
+    """Provenance of the fine-tune. The backbone always comes from ``head_index``; the energy
+    head is the retained pretrained decoder for ``graph`` and a newly initialized MLP for
+    ``node_sum`` (``install_node_sum_head`` drops the pretrained decoder)."""
+    if readout not in READOUTS:
+        raise ValueError(f"readout must be one of {READOUTS}; got {readout!r}")
+    origin = [GFM_HEAD_DATASETS[head_index]] if head_index is not None else []
+    if resumed_from is not None:
+        head_init = "resumed"
+    else:
+        head_init = "new" if readout == NODE_SUM_READOUT else "pretrained"
     protocol = {
         "backend": "hydragnn",
         "protocol": f"newhead-finetune-{strategy}",
+        "energy_readout": readout,
+        "backbone_from": origin,
         "head_init": head_init,
-        "pretrained_heads": [GFM_HEAD_DATASETS[head_index]] if head_index is not None else [],
+        "pretrained_heads": origin if readout == GRAPH_READOUT else [],
         "freeze_mode": freeze_mode,
     }
     if resumed_from is not None:
@@ -848,6 +864,7 @@ def finetune_hydragnn_newhead(
             strategy,
             head_index,
             freeze_mode,
+            readout=readout,
             resumed_from=gfm_logdir if resume_metadata else None,
         )
     }
