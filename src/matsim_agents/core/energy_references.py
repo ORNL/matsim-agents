@@ -14,6 +14,8 @@ from ase import Atoms
 from ase.calculators.calculator import Calculator
 from ase.io import read
 
+from matsim_agents.core.magnetic_labels import evaluation_probe
+
 log = logging.getLogger(__name__)
 
 
@@ -211,7 +213,7 @@ def predict_elemental_references(
     for element, atoms, dft_energy, digest in prepared:
         if element not in required_elements:
             continue
-        probe = atoms.copy()
+        probe = evaluation_probe(atoms)  # at the reference's recorded DFT moments, if any
         probe.calc = calculator
         model_energy = float(probe.get_potential_energy())
         if not np.isfinite(model_energy):

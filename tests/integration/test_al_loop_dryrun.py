@@ -1700,9 +1700,7 @@ def test_dft_label_without_moments_is_not_reused(tmp_path: Path, caplog) -> None
     assert "predates recorded per-atom moments" in caplog.text
 
 
-def test_magnetism_labels_every_state_with_its_dft_moments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _run_magnetic_loop(tmp_path: Path, monkeypatch, max_dft_calculations=None):
     from dataclasses import replace
 
     import matsim_agents.workflows.active_learning.loop as loop_mod
@@ -1759,9 +1757,33 @@ def test_magnetism_labels_every_state_with_its_dft_moments(
 
     _patch_runtime(loop_mod, monkeypatch)
     monkeypatch.setattr(al_labelling, "make_backend", lambda dft_cfg: FakeQE())
+    cfg.loop.max_dft_calculations = max_dft_calculations
     loop_mod.run_active_learning(cfg)
+    return cfg, json.loads((cfg.loop.out_dir / "iteration_0000" / "state.json").read_text())
 
-    state = json.loads((cfg.loop.out_dir / "iteration_0000" / "state.json").read_text())
+
+@pytest.mark.parametrize(("cap", "n_labels"), [(4, 3), (5, 3), (2, 0)])
+def test_magnetic_states_are_trimmed_to_the_dft_budget_by_whole_geometry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap, n_labels
+) -> None:
+    # Two selected geometries with three states each; only whole geometries are labelled.
+    cfg, state = _run_magnetic_loop(tmp_path, monkeypatch, max_dft_calculations=cap)
+    assert state["n_selected"] == len(state["selected_candidate_ids"]) == n_labels
+    if n_labels:
+        frames = ase_read(cfg.loop.out_dir / "dataset.extxyz", index=":")
+        assert len(frames) == n_labels
+        assert len({frame.info["magnetic_parent_candidate_id"] for frame in frames}) == 1
+    else:
+        assert state["status"] == "complete"
+        assert "fit the remaining DFT budget" in state["notes"]
+        assert not (cfg.loop.out_dir / "dataset.extxyz").exists()
+        assert not (cfg.loop.out_dir / "iteration_0001").exists()
+
+
+def test_magnetism_labels_every_state_with_its_dft_moments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, state = _run_magnetic_loop(tmp_path, monkeypatch)
     assert state["n_selected"] == 6 and state["n_dft_converged"] == 6
     frames = ase_read(cfg.loop.out_dir / "dataset.extxyz", index=":")
     assert len(frames) == 6  # the three states of one geometry are distinct labels

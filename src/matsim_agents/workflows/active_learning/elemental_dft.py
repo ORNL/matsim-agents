@@ -129,7 +129,20 @@ class CachedElementalCalculation(BaseModel):
     execution_signature: str
     n_atoms: int = Field(gt=0)
     energy_eV: float = Field(allow_inf_nan=False)
+    # Site moments (Bohr magnetons) of the static run; None when the backend printed none it
+    # can read. A magnetic MLIP is evaluated at these moments on the reference structure.
+    magmoms_muB: list[float] | None
     work_dir: str
+
+
+def _read_cached_calculation(path: Path, phase_id: str) -> CachedElementalCalculation:
+    text = path.read_text()
+    if "magmoms_muB" not in json.loads(text):
+        raise ValueError(
+            f"{phase_id}: cached elemental calculation {path} predates recorded site moments; "
+            "delete that cache entry and recompute it"
+        )
+    return CachedElementalCalculation.model_validate_json(text)
 
 
 class CachedElementalRelaxation(BaseModel):
@@ -742,9 +755,7 @@ def _prepare_reference_phase(
                         raise ValueError(
                             f"{phase.phase_id}: incomplete cached elemental calculation"
                         )
-                    cached = CachedElementalCalculation.model_validate_json(
-                        static_result_path.read_text()
-                    )
+                    cached = _read_cached_calculation(static_result_path, phase.phase_id)
                     if (
                         cached.cache_key != static_key
                         or cached.geometry_sha256 != static_digest
@@ -913,7 +924,7 @@ def _compute_reference(
     with exclusive_lock(entry / "calculation.lock"):
         result_path = entry / "result.json"
         if result_path.exists():
-            record = CachedElementalCalculation.model_validate_json(result_path.read_text())
+            record = _read_cached_calculation(result_path, phase.phase_id)
             if (
                 record.cache_key != static_key
                 or record.geometry_sha256 != static_digest
@@ -976,6 +987,9 @@ def _compute_reference(
                 execution_signature=execution_signature,
                 n_atoms=len(atoms_for_static),
                 energy_eV=result.energy_eV,
+                magmoms_muB=_site_moments(
+                    phase.phase_id, result.magmoms_muB, len(atoms_for_static)
+                ),
                 work_dir=str(work_dir),
             )
             (entry / "geometry.extxyz").write_bytes(relaxed_bytes)
@@ -983,6 +997,29 @@ def _compute_reference(
             temporary.write_text(record.model_dump_json(indent=2) + "\n")
             temporary.replace(result_path)
     return _ReferenceRecord(phase, relaxed_bytes, record, relaxation, input_digest)
+
+
+def _site_moments(phase_id: str, moments: object | None, n_atoms: int) -> list[float] | None:
+    if moments is None:
+        return None
+    values = np.asarray(moments, dtype=float)
+    if values.shape != (n_atoms,) or not np.isfinite(values).all():
+        raise RuntimeError(f"{phase_id}: DFT returned invalid site moments {values.shape}")
+    return values.tolist()
+
+
+def _reference_structure_bytes(geometry_bytes: bytes, record: CachedElementalCalculation) -> bytes:
+    """The calculated geometry, with its DFT ``magmoms`` column when the run recorded them."""
+    if record.magmoms_muB is None:
+        return geometry_bytes
+    atoms = read(io.StringIO(geometry_bytes.decode("utf-8")), format="extxyz")
+    if len(atoms) != len(record.magmoms_muB):
+        raise ValueError("cached site moments do not match the reference geometry")
+    atoms.calc = None
+    atoms.arrays["magmoms"] = np.asarray(record.magmoms_muB, dtype=float)
+    serialized = io.StringIO()
+    write(serialized, atoms, format="extxyz")
+    return serialized.getvalue().encode()
 
 
 def _write_reference_manifest(
@@ -1008,10 +1045,10 @@ def _write_reference_manifest(
         )
         phase, geometry_bytes, record, relaxation, input_digest = winner
         geometry = output_dir / f"{element}.extxyz"
-        geometry.write_bytes(geometry_bytes)
+        geometry.write_bytes(_reference_structure_bytes(geometry_bytes, record))
         selected[element] = {
             "structure_path": geometry.name,
-            "structure_sha256": record.geometry_sha256,
+            "structure_sha256": sha256_file(geometry),
             "input_geometry_sha256": input_digest,
             "geometry_status": phase.geometry_status,
             "energy_eV": record.energy_eV,

@@ -203,9 +203,21 @@ are taken as vectors along `z`.
   the two sublattices of the neighbour graph cut at `nn_cutoff_A`). A geometry
   with no antiferromagnetic order is labelled in its other states, and the
   candidate metadata records what is missing. The expansion runs after
-  any `candidate_expander` and counts against `loop.max_dft_calculations`.
+  any `candidate_expander` and counts against `loop.max_dft_calculations`:
+  geometries are kept whole, in selection order, while their states fit the
+  remaining budget, and the loop ends when no selected geometry fits.
   Labels of one geometry in different states are distinct dataset frames;
-  deduplication compares geometry and moments (`data.governance.label_identity`).
+  deduplication canonicalizes each site's moment with its element and position
+  (`data.governance.label_identity`), so different spin arrangements on one
+  geometry stay distinct. The states share the geometry's `trajectory_id`
+  (from `magnetic_parent_candidate_id`), so a train/validation split keeps
+  them in one partition.
+- **Evaluation.** Model evaluation (`evaluate_frames`, and the elemental
+  references it uses) runs each labelled frame at its DFT `magmoms`
+  (`core.magnetic_labels.evaluation_probe`), replacing any other
+  `initial_magmoms`. Elemental reference structures written by the QE
+  elemental workflow carry their DFT site moments as a `magmoms` column; a
+  cached elemental calculation without recorded moments is refused.
 - **Fine-tuning.** `mlip.magnetic` (`cutoff`, `num_radial`, `hidden_dim`,
   `moment_scale`) passes `--magnetic-*` to `finetune_hydragnn_newhead`.
 - **Exploration.** A magnetic surrogate refuses structures without

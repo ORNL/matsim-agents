@@ -28,6 +28,8 @@ import math
 
 import numpy as np
 
+from matsim_agents.core.magnetic_labels import dft_moments
+
 MAGNETIC_FEATURES_KEY = "magnetic_features"
 MAGMOM_ATTR = "magmom"
 _SPEC_KEYS = ("num_radial", "cutoff", "hidden_dim", "moment_scale")
@@ -86,11 +88,9 @@ def labelled_moments(atoms) -> np.ndarray:
     A magnetic model is trained on the energy and forces at these moments, so a frame
     without them is refused rather than treated as non-magnetic.
     """
-    results = getattr(getattr(atoms, "calc", None), "results", None) or {}
-    if "magmoms" in results:
-        return _checked(atoms, results["magmoms"], "frame magmoms")
-    if "magmoms" in atoms.arrays:
-        return _checked(atoms, atoms.arrays["magmoms"], "frame magmoms")
+    moments = dft_moments(atoms)
+    if moments is not None:
+        return _checked(atoms, moments, "frame magmoms")
     raise ValueError(
         "a magnetic model needs per-atom DFT moments ('magmoms') on every training frame"
     )

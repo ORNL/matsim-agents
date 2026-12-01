@@ -72,7 +72,10 @@ from matsim_agents.workflows.active_learning.labelling import (
     _sampling_strategies,
     _select_for_labelling,
 )
-from matsim_agents.workflows.active_learning.magnetic_states import expand_magnetic_states
+from matsim_agents.workflows.active_learning.magnetic_states import (
+    expand_magnetic_states,
+    fit_states_to_budget,
+)
 from matsim_agents.workflows.active_learning.md_sampler import sample_md_candidates
 from matsim_agents.workflows.active_learning.neb_escalation import (
     _completed_dft_neb_count,
@@ -332,7 +335,30 @@ def _run_iterations(
             if candidate_expander is not None:
                 selected = candidate_expander(selected)
             if cfg.magnetism is not None:
-                selected = expand_magnetic_states(selected, cfg.magnetism)
+                remaining = (
+                    None
+                    if cfg.loop.max_dft_calculations is None
+                    else cfg.loop.max_dft_calculations - completed_dft
+                )
+                selected = fit_states_to_budget(
+                    expand_magnetic_states(selected, cfg.magnetism), remaining
+                )
+                if not selected:
+                    del primary_calc, ensemble_calcs
+                    models.after_scoring()
+                    completed_dft_neb = _escalate_neb_pathways(
+                        cfg, neb_pathways, it_dir, root, state, completed_dft_neb, placement
+                    )
+                    state.selected_candidate_ids = []
+                    state.n_selected = 0
+                    state.notes = (
+                        "No selected geometry's magnetic states fit the remaining DFT budget "
+                        f"({remaining}); ending loop."
+                    )
+                    log.info("Iter %d: %s", i, state.notes)
+                    state.status = "complete"
+                    _write_state(it_dir, state)
+                    break
             if candidate_expander is not None or cfg.magnetism is not None:
                 if (
                     cfg.loop.max_dft_calculations is not None

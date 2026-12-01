@@ -114,3 +114,39 @@ def test_magnetic_fine_tune_flags(tmp_path):
     assert "--magnetic-cutoff" not in HydraGNNConfig(logdir=logdir).fine_tune_args(**run)
     with pytest.raises(ValidationError):
         HydraGNNMagneticFineTune(cutoff=0.0)
+
+
+@pytest.mark.parametrize("method", ["e3_geometry_optimization", "cascade", "neb"])
+def test_states_of_one_geometry_share_its_trajectory_and_split_partition(tmp_path, method):
+    from types import SimpleNamespace
+
+    from matsim_agents.workflows.active_learning.labelling import _record_provenance
+    from matsim_agents.workflows.active_learning.training import (
+        _split_training_validation_frames,
+    )
+
+    parents = [
+        Candidate(candidate_id=f"g{k}", atoms=_cell(["Cr", "Cr", "W", "W"]), sampling_method=method)
+        for k in range(4)
+    ]
+    selected = expand_magnetic_states(parents, _cfg())
+    frames = [
+        SimpleNamespace(atoms=c.atoms.copy(), source_work_dir=str(tmp_path / c.candidate_id))
+        for c in selected
+    ]
+    cfg = SimpleNamespace(loop=SimpleNamespace(out_dir=tmp_path), md=None)
+    _record_provenance(cfg, frames, selected, 0)
+
+    by_parent = {}
+    for frame in frames:
+        info = frame.atoms.info
+        assert info["config_id"] == f"iteration-0000/{info['candidate_id']}"
+        by_parent.setdefault(info["magnetic_parent_candidate_id"], set()).add(info["trajectory_id"])
+    assert by_parent == {f"g{k}": {f"iteration-0000/g{k}"} for k in range(4)}
+
+    training, validation = _split_training_validation_frames(
+        frames, validation_fraction=0.5, seed=0
+    )
+    assert validation
+    held_out = {f.atoms.info["magnetic_parent_candidate_id"] for f in validation}
+    assert held_out.isdisjoint(f.atoms.info["magnetic_parent_candidate_id"] for f in training)

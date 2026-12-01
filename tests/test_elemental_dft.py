@@ -1,5 +1,6 @@
 """Synthetic elemental DFT orchestration contracts; no external calculations."""
 
+import dataclasses
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -1337,3 +1338,41 @@ def test_manifest_reference_extension_accepts_expanded_real_method_scope(setup_r
     second_manifest = json.loads(second.read_text())
     assert set(second_manifest["references"]) == {"Si", "O"}
     assert second_manifest["references"]["Si"] == first_manifest["references"]["Si"]
+
+
+def test_reference_structures_carry_recorded_dft_site_moments(setup_references):
+    from ase.calculators.calculator import Calculator
+
+    from matsim_agents.core.energy_references import predict_elemental_references
+
+    setup = setup_references
+    setup.results.append(lambda r: dataclasses.replace(r, magmoms_muB=np.full(r.n_atoms, 0.75)))
+    manifest = _prepare(setup, dft_approved=True)
+    for element in ("Si", "O"):
+        structure = read(manifest.parent / f"{element}.extxyz")
+        np.testing.assert_array_equal(structure.calc.results["magmoms"], 0.75)
+
+    seen = {}
+
+    class Recording(Calculator):
+        implemented_properties = ["energy", "forces"]
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=()):
+            super().calculate(atoms, properties, system_changes)
+            seen[atoms.get_chemical_formula()] = atoms.arrays["initial_magmoms"].copy()
+            self.results = {"energy": -len(atoms), "forces": np.zeros((len(atoms), 3))}
+
+    predict_elemental_references(manifest, Recording(), required_elements={"Si", "O"})
+    assert set(seen) == {"Si4", "O2"}
+    assert all(np.array_equal(m, np.full(len(m), 0.75)) for m in seen.values())
+
+
+def test_cached_calculation_without_site_moments_is_refused(setup_references):
+    setup = setup_references
+    _prepare(setup, dft_approved=True)
+    for result in (setup.cache / "calculations").glob("*/result.json"):
+        record = json.loads(result.read_text())
+        del record["magmoms_muB"]
+        result.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="predates recorded site moments"):
+        _prepare(setup, "second", dft_approved=False)

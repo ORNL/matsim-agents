@@ -50,6 +50,7 @@ from matsim_agents.core.energy_references import (
     predict_elemental_references,
     validate_dataset_reference_method,
 )
+from matsim_agents.core.magnetic_labels import evaluation_probe
 from matsim_agents.core.seeding import numpy_rng, stream_seed
 from matsim_agents.data.governance import structure_identity
 from matsim_agents.workflows.active_learning.config import ALConfig, TrainerConfig
@@ -285,7 +286,7 @@ def evaluate_frames(
             failures.append(f"frame {i}: no reference energy or forces")
             continue
         try:
-            probe = atoms.copy()
+            probe = evaluation_probe(atoms)  # at the frame's DFT moments, if labelled
             probe.calc = calc
             e_pred = float(probe.get_potential_energy()) if e_ref is not None else None
             f_pred = np.asarray(probe.get_forces(), dtype=float)

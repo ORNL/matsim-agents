@@ -410,6 +410,13 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
         if candidate is None:
             continue
         info["config_id"] = f"iteration-{i:04d}/{candidate.candidate_id}"
+        # The magnetic states of one geometry share its trajectory, so a grouped split
+        # keeps them in one partition.
+        geometry_id = candidate.metadata.get("magnetic_parent_candidate_id")
+        if geometry_id is not None:
+            info["magnetic_parent_candidate_id"] = geometry_id
+        else:
+            geometry_id = candidate.candidate_id
         method = candidate.atoms.info.get("sampling_method", candidate.sampling_method)
         if method == "md":
             seed = Path(candidate.seed_path).stem
@@ -418,17 +425,17 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
             info["time_index"] = int(candidate.md_step or 0)
             info["initial_structure_id"] = seed
         elif method == "neb":
-            run_id = candidate.sampling_run_id or candidate.parent_id or candidate.candidate_id
+            run_id = candidate.sampling_run_id or candidate.parent_id or geometry_id
             info["trajectory_id"] = f"iteration-{i:04d}/{run_id}"
             info["initial_structure_id"] = candidate.parent_id or run_id
         elif method == "cascade":
-            run_id = candidate.parent_id or candidate.candidate_id
+            run_id = candidate.parent_id or geometry_id
             info["trajectory_id"] = f"iteration-{i:04d}/{run_id}"
             info["time_index"] = 0
             info["initial_structure_id"] = run_id
         else:
             seed = (
-                candidate.candidate_id
+                geometry_id
                 if method == "e3_geometry_optimization"
                 else Path(candidate.seed_path).stem
             )

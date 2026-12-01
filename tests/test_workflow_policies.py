@@ -781,3 +781,36 @@ def test_stability_keeps_candidate_provenance_across_path_spellings(tmp_path, mo
     assert "(1 prototype + 1 random)" in report.summary
     with pytest.raises(ValueError, match="matches no generated candidate"):
         score_stability("Si", relaxations, candidates=candidates[:1])
+
+
+def test_label_identity_keeps_distinct_spin_arrangements_on_one_geometry():
+    from matsim_agents.data.governance import label_identity
+
+    base = Atoms(
+        "Fe4",
+        scaled_positions=[[0.0, 0.0, 0.0], [0.27, 0.1, 0.0], [0.1, 0.55, 0.2], [0.6, 0.3, 0.7]],
+        cell=[5.0, 5.3, 5.7],
+        pbc=True,
+    )
+
+    def state(moments, atoms=base):
+        frame = atoms.copy()
+        frame.arrays["magmoms"] = np.asarray(moments, dtype=float)
+        return frame
+
+    paired = state([1.0, 1.0, -1.0, -1.0])
+    crossed = state([1.0, -1.0, 1.0, -1.0])
+    # Same element/moment multiset, different arrangement: distinct labels.
+    assert label_identity(paired) != label_identity(crossed)
+    assert structure_identity(paired) == structure_identity(crossed)
+
+    # The same arrangement after reordering and translating the atoms is a duplicate.
+    order = [2, 0, 3, 1]
+    moved = base[order]
+    moved.translate([0.4, -0.3, 1.1])
+    assert label_identity(state(np.asarray([1.0, 1.0, -1.0, -1.0])[order], moved)) == (
+        label_identity(paired)
+    )
+    # A nonmagnetic label keys by geometry alone.
+    assert label_identity(state([0.0, 0.0, 0.0, 0.0])) == structure_identity(base)
+    assert label_identity(paired) != structure_identity(base)

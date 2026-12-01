@@ -73,4 +73,30 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
     return expanded
 
 
-__all__ = ["expand_magnetic_states"]
+def fit_states_to_budget(expanded: list[Candidate], remaining: int | None) -> list[Candidate]:
+    """Keep whole geometries' state groups, in selection order, within ``remaining`` labels.
+
+    The states of one geometry are labelled together or not at all. A geometry whose
+    states do not fit is skipped (a later, smaller group may still fit); the result is empty
+    when none fits. ``remaining=None`` means no DFT cap.
+    """
+    if remaining is None:
+        return expanded
+    groups: dict[str, list[Candidate]] = {}
+    for candidate in expanded:
+        groups.setdefault(candidate.metadata["magnetic_parent_candidate_id"], []).append(candidate)
+    kept: list[Candidate] = []
+    for parent, states in groups.items():
+        if len(kept) + len(states) <= remaining:
+            kept.extend(states)
+        else:
+            log.info(
+                "geometry %s needs %d magnetic-state labels; %d of the DFT budget remain",
+                parent,
+                len(states),
+                remaining - len(kept),
+            )
+    return kept
+
+
+__all__ = ["expand_magnetic_states", "fit_states_to_budget"]

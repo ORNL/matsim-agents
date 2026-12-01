@@ -40,22 +40,36 @@ class DatasetManifest(BaseModel):
 
 def structure_identity(atoms: Any) -> str:
     """Hash geometry independent of ordering/translation and molecular rotations."""
+    return _canonical_sites_hash(atoms, None)
+
+
+def _canonical_sites_hash(atoms: Any, site_labels: list[tuple[float, ...]] | None) -> str:
+    """Canonical hash of the sites, each optionally carrying a label (its moment).
+
+    A label travels with its site through the same canonicalization (sorting, choice of
+    origin, molecular environments), so it is part of the arrangement rather than a
+    separate multiset. Without labels this is the geometry hash.
+    """
     import numpy as np
 
     numbers = np.asarray(atoms.numbers, dtype=int)
+    species = [
+        (int(number),) if site_labels is None else (int(number), *site_labels[index])
+        for index, number in enumerate(numbers)
+    ]
     pbc = np.asarray(atoms.pbc, dtype=bool)
     if not pbc.any():
         positions = np.asarray(atoms.positions, dtype=float)
         distances = np.linalg.norm(positions[:, None, :] - positions[None, :, :], axis=2)
         environments = sorted(
             (
-                int(number),
+                site[0] if site_labels is None else list(site),
                 sorted(
-                    (int(other), round(float(distance), 6))
-                    for other, distance in zip(numbers, row, strict=True)
+                    (*other, round(float(distance), 6))
+                    for other, distance in zip(species, row, strict=True)
                 ),
             )
-            for number, row in zip(numbers, distances, strict=True)
+            for site, row in zip(species, distances, strict=True)
         )
         payload = {"environments": environments, "pbc": pbc.tolist()}
         return hashlib.sha256(
@@ -70,8 +84,8 @@ def structure_identity(atoms: Any) -> str:
         shifted = scaled - origin
         shifted[:, pbc] = np.mod(shifted[:, pbc], 1.0)
         sites = sorted(
-            (int(number), *(round(float(value), 8) for value in position))
-            for number, position in zip(numbers, shifted, strict=True)
+            (*site, *(round(float(value), 8) for value in position))
+            for site, position in zip(species, shifted, strict=True)
         )
         payload = {
             "sites": sites,
@@ -96,25 +110,25 @@ def label_identity(frame: Any) -> str:
     """Duplicate key of a DFT label: the geometry, plus its magnetic state when it has one.
 
     Labels of one geometry in different magnetic states (nonmagnetic, ferromagnetic,
-    antiferromagnetic) are distinct labels. The state enters as the sorted multiset of
-    (element, moment rounded to 1e-3 muB), so it does not depend on atom order; two states
-    that differ only by which equal atoms carry which moment share a key. All-zero or
-    unrecorded moments add nothing, so a nonmagnetic label keys by geometry alone.
+    antiferromagnetic) are distinct labels. Each site's moment (rounded to 1e-3 muB) is
+    canonicalized together with its element and position, so two spin arrangements on one
+    geometry share a key only when a translation and atom reordering maps one onto the
+    other. All-zero or unrecorded moments add nothing, so a nonmagnetic label keys by
+    geometry alone.
     """
     import numpy as np
 
     atoms = getattr(frame, "atoms", frame)
-    key = structure_identity(atoms)
     moments = _label_moments(frame, atoms)
     if moments is None:
-        return key
+        return structure_identity(atoms)
     rounded = np.round(np.asarray(moments, dtype=float).reshape(len(atoms), -1), 3) + 0.0
     if not rounded.any():
-        return key
-    state = sorted(
-        (int(number), *map(float, row)) for number, row in zip(atoms.numbers, rounded, strict=True)
-    )
-    return hashlib.sha256(json.dumps([key, state]).encode("utf-8")).hexdigest()
+        return structure_identity(atoms)
+    labels = [tuple(map(float, row)) for row in rounded]
+    return hashlib.sha256(
+        json.dumps(["magnetic", _canonical_sites_hash(atoms, labels)]).encode("utf-8")
+    ).hexdigest()
 
 
 def validate_labelled_frames(
