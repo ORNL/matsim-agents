@@ -38,7 +38,10 @@ if [[ -z "${HYDRAGNN_WEIGHTS:-}" ]]; then
   fi
 fi
 HYDRAGNN_BEST6_LOGDIR=${HYDRAGNN_WEIGHTS}/examples/multidataset_hpo_sc26/multidataset_hpo-BEST6-fp64
+# The only checkpoint in that logdir; pinning it lets workflows identify (hash) the model.
+HYDRAGNN_BEST6_CHECKPOINT=multidataset_hpo-BEST6-fp64_epoch_97.pk
 export HYDRAGNN_ROOT HYDRAGNN_DIR HYDRAGNN_EXAMPLE HYDRAGNN_WEIGHTS HYDRAGNN_BEST6_LOGDIR
+export HYDRAGNN_BEST6_CHECKPOINT
 
 _hg_actual=$(git -C "${HYDRAGNN_ROOT}" rev-parse HEAD 2>/dev/null || true)
 if [[ "${_hg_actual}" != "${HYDRAGNN_PINNED_COMMIT}" ]]; then

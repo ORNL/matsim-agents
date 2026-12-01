@@ -181,6 +181,28 @@ def test_semigrand_ideal_solution_composition():
     assert res.temperatures[0].composition["Cr"] == pytest.approx(0.75, abs=0.01)
 
 
+def test_semigrand_heat_capacity_is_the_fixed_mu_energy_response():
+    # Non-interacting sites with point energy equal to the chemical potential: every
+    # occupation has the same weight, <E> does not depend on T, so d<E>/dT = 0 even though
+    # the composition (and hence E) fluctuates.
+    rng = np.random.default_rng(10)
+    atoms = random_occupation(lattice(3), [0.5, 0.5], rng)
+    mu_b = 0.3
+    ham = PairHamiltonian(binary_model(0.0, mu_b=mu_b), shell_topology(atoms, A))
+    settings = MCSettings(
+        temperatures_K=[600.0],
+        ensemble="semigrand",
+        chemical_potentials_eV={"Fe": 0.0, "Cr": mu_b},
+        equilibration_sweeps=5,
+        production_sweeps=100,
+        seed=11,
+        measure_sro=False,
+    )
+    t = run_monte_carlo(atoms, ham, settings, ("Fe", "Cr")).temperatures[0]
+    assert 0.3 < t.composition["Cr"] < 0.7
+    assert t.heat_capacity_kB_atom == pytest.approx(0.0, abs=1e-9)
+
+
 def test_calculator_hamiltonian_matches_pair_model_and_counts_failures():
     rng = np.random.default_rng(8)
     atoms = random_occupation(lattice(2), [0.5, 0.5], rng)

@@ -9,6 +9,7 @@ import pytest
 from ase.build import bulk
 from ase.calculators.emt import EMT
 
+from matsim_agents.science.diffusion import md
 from matsim_agents.science.diffusion.arrhenius import (
     TRACER_CORRELATION_FACTOR,
     Jump,
@@ -23,6 +24,8 @@ from matsim_agents.science.diffusion.md import (
 )
 from matsim_agents.science.diffusion.msd import (
     A2_PER_FS_TO_M2_PER_S,
+    DiffusionAnalysis,
+    DiffusionEstimate,
     analyze_diffusion,
     unwrap_positions,
 )
@@ -210,3 +213,61 @@ def test_nve_start_is_rescaled_to_the_target_total_energy():
     before = atoms.get_velocities().copy()
     _match_total_energy(atoms, atoms.get_potential_energy() - 1.0)
     np.testing.assert_array_equal(atoms.get_velocities(), before)
+
+
+# Temperatures whose MD missed its target, or whose frames cannot be unwrapped, stay out
+# of the Arrhenius fit and are listed as excluded.
+
+
+def _gating_analysis(t: float, max_step: float = 0.05) -> DiffusionAnalysis:
+    d = 1e-9 * math.exp(-0.5 / (8.617e-5 * t))
+    est = DiffusionEstimate(
+        group="all",
+        n_atoms=2,
+        diffusivity_m2_s=d,
+        stderr_m2_s=0.05 * d,
+        loglog_slope=1.0,
+        msd_at_window_end_A2=10.0,
+        fit_window_fs=(1.0, 2.0),
+        n_blocks=4,
+        block_diffusivities_m2_s=[d] * 4,
+        diffusive=True,
+    )
+    return DiffusionAnalysis(
+        timestep_fs=1.0,
+        n_frames=10,
+        max_fractional_step=max_step,
+        dimension=3,
+        estimates={"all": est},
+        converged=True,
+    )
+
+
+def test_md_and_unwrapping_failures_are_excluded_from_the_fit(monkeypatch):
+    temps = [800.0, 1000.0, 1200.0, 1400.0, 1600.0]
+    off_target, coarse = 1000.0, 1400.0
+
+    def fake_md(atoms, factory, t, settings=None):
+        return md.DiffusionTrajectory(
+            target_temperature_K=t,
+            mean_temperature_K=t,
+            frame_interval_fs=1.0,
+            positions_A=np.zeros((10, 2, 3)),
+            cells_A=np.zeros((10, 3, 3)),
+            masses=[1.0, 1.0],
+            settings=md.DiffusionMDSettings(),
+            problems=["mean production temperature off target"] if t == off_target else [],
+        )
+
+    calls = iter(temps)
+    monkeypatch.setattr(md, "run_diffusion_md", fake_md)
+    monkeypatch.setattr(
+        md,
+        "analyze_diffusion",
+        lambda *a, **k: (lambda t: _gating_analysis(t, 0.5 if t == coarse else 0.05))(next(calls)),
+    )
+    series = md.diffusion_series(bulk("Cu"), None, temps, {"all": [0, 1]})
+    assert series.excluded["all"] == [off_target, coarse]
+    assert series.md_problems["1000"] and not series.md_problems["800"]
+    assert series.arrhenius["all"].temperatures_K == [800.0, 1200.0, 1600.0]
+    assert abs(series.arrhenius["all"].activation_energy_eV - 0.5) < 1e-3

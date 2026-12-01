@@ -189,6 +189,9 @@ class DiffusionSeries(BaseModel):
     analyses: dict[str, DiffusionAnalysis]
     arrhenius: dict[str, ArrheniusFit]
     excluded: dict[str, list[float]]
+    # Per temperature: MD validity failures (temperature off target). Such temperatures are
+    # excluded from every group's fit, since D was not measured at the nominal T.
+    md_problems: dict[str, list[str]] = Field(default_factory=dict)
     problems: list[str] = Field(default_factory=list)
 
 
@@ -204,12 +207,15 @@ def diffusion_series(
 ) -> DiffusionSeries:
     """MD at each temperature, ``D`` per group, and an Arrhenius fit over diffusive points.
 
-    Temperatures where a group is not diffusive are excluded from its fit and listed.
+    Temperatures where a group is not diffusive, or where the MD missed its target
+    temperature, are excluded from the fit and listed.
     """
     analyses: dict[str, DiffusionAnalysis] = {}
     problems: list[str] = []
+    md_problems: dict[str, list[str]] = {}
     for t in temperatures_K:
         traj = run_diffusion_md(atoms, calc_factory, t, settings)
+        md_problems[f"{t:g}"] = list(traj.problems)
         problems.extend(f"T={t:g} K: {p}" for p in traj.problems)
         analyses[f"{t:g}"] = analyze_diffusion(
             traj.positions_A,
@@ -226,8 +232,9 @@ def diffusion_series(
         ts, ds, ss = [], [], []
         excluded[name] = []
         for t in temperatures_K:
-            est = analyses[f"{t:g}"].estimates[name]
-            if est.diffusive and est.diffusivity_m2_s > 0 and est.stderr_m2_s > 0:
+            analysis = analyses[f"{t:g}"]
+            if analysis.usable(name) and not md_problems[f"{t:g}"]:
+                est = analysis.estimates[name]
                 ts.append(t)
                 ds.append(est.diffusivity_m2_s)
                 ss.append(est.stderr_m2_s)
@@ -236,12 +243,13 @@ def diffusion_series(
         if len(ts) >= 3:
             fits[name] = fit_arrhenius(ts, ds, ss)
         else:
-            problems.append(f"{name}: only {len(ts)} diffusive temperatures; no Arrhenius fit")
+            problems.append(f"{name}: only {len(ts)} usable temperatures; no Arrhenius fit")
     return DiffusionSeries(
         temperatures_K=list(temperatures_K),
         analyses=analyses,
         arrhenius=fits,
         excluded=excluded,
+        md_problems=md_problems,
         problems=problems,
     )
 

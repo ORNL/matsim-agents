@@ -164,6 +164,11 @@ def test_saddle_classification_and_transition_bridge(cu):
     assert rate.rate_per_s > 0 and rate.vineyard_prefactor_hz > 0
     with pytest.raises(ModePairError):
         transition_modes(m_sad, m_min)
+    flagged = m_sad.model_copy(update={"problems": ["a force calculation did not converge"]})
+    with pytest.raises(ModePairError, match="saddle mode analysis has problems"):
+        transition_modes(m_min, flagged)
+    with pytest.raises(ModePairError, match="did not converge"):
+        computed_tst_rate(0.5, m_min, flagged, 600.0)
 
     event = TransitionEvent(
         transition_id="t1",
@@ -248,6 +253,18 @@ def test_qha_positive_gruneisen_expands_and_softens():
     assert all(p.thermal_expansion_per_K > 0 for p in inner)
     assert all(p.heat_capacity_p_eV_K > p.heat_capacity_v_eV_K for p in inner)
     assert res.points[-1].bulk_modulus_GPa < res.points[0].bulk_modulus_GPa
+
+
+def test_qha_thermal_expansion_is_taken_at_each_temperature_on_an_uneven_grid():
+    inp, _, _ = _qha_input(gamma=1.8)
+    reference = quasi_harmonic(inp, [0.0, 95.0, 100.0, 105.0, 600.0]).points[2]
+    uneven = quasi_harmonic(inp, [0.0, 80.0, 100.0, 160.0, 600.0]).points
+    volumes = {p.temperature_K: p.volume_A3 for p in uneven}
+    secant = (math.log(volumes[160.0]) - math.log(volumes[80.0])) / 80.0
+    alpha = uneven[2].thermal_expansion_per_K
+    # alpha rises steeply here: the neighbours' secant (centred on 120 K) is 17% high.
+    assert abs(secant / reference.thermal_expansion_per_K - 1) > 0.15
+    assert alpha == pytest.approx(reference.thermal_expansion_per_K, rel=0.05)
 
 
 def test_qha_requires_enough_volumes():

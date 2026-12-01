@@ -1,10 +1,14 @@
 """Run the enabled stages in order, resumably, and write one JSON file per stage.
 
 Each finished stage is appended to ``stages.jsonl`` (a ``KeyedResultLog``) under a key that
-hashes the stage settings, the material, the MLIP config and the lattice parameter the stage
-was built at. A rerun with the same inputs skips finished stages; a changed setting misses
-and reruns. A stage that raises is recorded as an error in the summary and is not cached;
-the stages after it still run, except that nothing runs without the equilibrium stage.
+hashes the stage settings, the material, the MLIP config, the model's identity (its
+identifier and the SHA-256 of every file that determines its predictions) and the lattice
+parameter the stage was built at. A rerun with the same inputs skips finished stages; a
+changed setting misses and reruns. A stage that raises is recorded as an error in the
+summary and is not cached; the stages after it still run, except that nothing runs without
+the equilibrium stage. When the model cannot be identified (a HydraGNN logdir whose
+checkpoint is only chosen at load time, or an injected calculator without
+``model_identity``) nothing is reused.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from matsim_agents.core.fileio import atomic_write_text
-from matsim_agents.core.hashing import sha256_json
+from matsim_agents.core.hashing import sha256_file, sha256_json
 from matsim_agents.core.restart import KeyedResultLog
 from matsim_agents.science.phonons.force_constants import DisplacementSettings, displacement_count
 from matsim_agents.workflows.materials_properties.alloy_stage import run_alloy
@@ -119,14 +123,42 @@ def _atoms_per_cubic_cell(lattice: str) -> int:
     return {"sc": 1, "bcc": 2, "fcc": 4}[lattice]
 
 
+def _mlip_identity(mlip: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """``(identity, None)``, or ``(None, reason)`` when the model files cannot be pinned."""
+    from matsim_agents.backends.mlip.config import parse_mlip_config
+
+    try:
+        backend = parse_mlip_config(mlip)
+        files = backend.model_files()
+    except ValueError as error:
+        return None, str(error)
+    missing = [str(p) for p in files if not p.is_file()]
+    if missing:
+        return None, f"model files not found: {', '.join(missing)}"
+    return {
+        "identifier": backend.model_identifier(),
+        "files": {str(p): sha256_file(p) for p in files},
+    }, None
+
+
 def run_properties(
     cfg: MaterialsPropertiesConfig,
     calc_factory: Callable[[], Any] | None = None,
     *,
+    model_identity: str | None = None,
     log: Callable[[str], None] = print,
 ) -> dict[str, Any]:
-    """Run every enabled stage; ``calc_factory`` defaults to the config's MLIP backend."""
-    if calc_factory is None:
+    """Run every enabled stage; ``calc_factory`` defaults to the config's MLIP backend.
+
+    An injected ``calc_factory`` is not described by ``cfg.mlip``: pass ``model_identity``
+    (any string that changes whenever its predictions would) to let later runs reuse stages.
+    """
+    reason = None
+    if calc_factory is not None:
+        identity: Any = model_identity
+        if identity is None:
+            reason = "an injected calculator without model_identity"
+    else:
         if not cfg.mlip:
             raise ValueError("no mlip block in the config and no calculator supplied")
         from matsim_agents.backends.mlip.calculator import make_mlip_calculator
@@ -134,14 +166,22 @@ def run_properties(
         def calc_factory() -> Any:
             return make_mlip_calculator(cfg.mlip)
 
+        identity, reason = _mlip_identity(cfg.mlip)
+
     out_dir = Path(cfg.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     cache = KeyedResultLog(out_dir / "stages.jsonl", encode=_dumps_line)
     done = cache.load()
+    if reason is not None:
+        # Results are still recorded, but none (old or new) is reused by an unidentified model.
+        log(f"[cache] model not identified ({reason}): no finished stage is reused")
+        done = {}
+        identity = {"unidentified_run": time.time_ns()}
     calls = ModelCalls(calc_factory, cfg.relaxation)
     base = {
         "material": cfg.material.model_dump(mode="json"),
         "mlip": cfg.mlip,
+        "model_identity": identity,
         "relaxation": cfg.relaxation.model_dump(mode="json"),
     }
     records: list[StageRecord] = []
@@ -203,7 +243,7 @@ def run_properties(
         or "lattice_parameter_A" not in eq
         or not math.isfinite(eq.get("bulk_energy_eV_atom", math.nan))
     ):
-        return _finish(out_dir, cfg, records, calls, None, aborted=True)
+        return _finish(out_dir, cfg, records, calls, None, aborted=True, identity=identity)
     a0 = float(eq["lattice_parameter_A"])
     e_bulk = float(eq["bulk_energy_eV_atom"])
     ref = {"a0_A": a0, "bulk_energy_eV_atom": e_bulk}
@@ -239,7 +279,7 @@ def run_properties(
 
             fn = lambda s=stage, mm=memo: run_diffusion(m, a0, s, calls, mm)  # noqa: E731
         run_stage(name, settings_of(stage), fn, ref)
-    return _finish(out_dir, cfg, records, calls, ref, aborted=False)
+    return _finish(out_dir, cfg, records, calls, ref, aborted=False, identity=identity)
 
 
 def _dumps_line(value: Any) -> str:
@@ -254,10 +294,12 @@ def _finish(
     ref: dict[str, float] | None,
     *,
     aborted: bool,
+    identity: Any,
 ) -> dict[str, Any]:
     summary = {
         "material": cfg.material.model_dump(mode="json"),
         "mlip": cfg.mlip,
+        "model_identity": identity,
         "reference": ref,
         "aborted": aborted,
         "stages": [r.__dict__ for r in records],

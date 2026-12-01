@@ -82,6 +82,10 @@ class DiffusionEstimate(BaseModel):
     problems: list[str] = Field(default_factory=list)
 
 
+# Beyond this per-frame fractional displacement, minimum-image unwrapping can miss a crossing.
+MAX_FRACTIONAL_STEP = 0.25
+
+
 class DiffusionAnalysis(BaseModel):
     timestep_fs: float
     n_frames: int
@@ -91,6 +95,16 @@ class DiffusionAnalysis(BaseModel):
     converged: bool
     problems: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+
+    def usable(self, group: str) -> bool:
+        """The group's D may enter a fit: diffusive, positive, and from unwrappable frames."""
+        est = self.estimates[group]
+        return (
+            est.diffusive
+            and est.diffusivity_m2_s > 0
+            and est.stderr_m2_s > 0
+            and self.max_fractional_step <= MAX_FRACTIONAL_STEP
+        )
 
 
 def _fit_d(lags_fs: np.ndarray, msd: np.ndarray, lo: int, hi: int, dimension: int) -> float:
@@ -132,7 +146,7 @@ def analyze_diffusion(
     hi = min(hi, max_lag)
     lags_fs = np.arange(max_lag + 1) * frame_interval_fs
     problems: list[str] = []
-    if max_step > 0.25:
+    if max_step > MAX_FRACTIONAL_STEP:
         problems.append(
             f"largest per-frame fractional step {max_step:.2f}: store frames more often"
         )

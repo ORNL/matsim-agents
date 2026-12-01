@@ -199,6 +199,14 @@ def test_loop_scaling_fit_recovers_continuum_form():
 def test_tilt_geometry():
     assert tilt_directions([0, 0, 1], [3, 1, 0]) == [[0, 0, 1], [1, -3, 0], [3, 1, 0]]
     assert misorientation_deg([0, 0, 1], [3, 1, 0]) == pytest.approx(36.87, abs=0.01)
+    assert misorientation_deg([0, 0, 1], [5, 1, 0]) == pytest.approx(22.62, abs=0.01)
+    # Sigma-3 (112)[1-10] is the 70.53 degree tilt; (11-2)[111] is a 60 degree tilt.
+    assert misorientation_deg([1, -1, 0], [1, 1, 2]) == pytest.approx(70.53, abs=0.01)
+    assert misorientation_deg([1, 1, 1], [1, 1, -2]) == pytest.approx(60.0, abs=0.01)
+    # No cube plane contains [111], and (1-10) is a mirror plane: there is no boundary.
+    for axis, normal in (([1, 1, 1], [1, -1, 0]), ([0, 0, 1], [1, 1, 0])):
+        with pytest.raises(ValueError, match="mirror plane"):
+            misorientation_deg(axis, normal)
     with pytest.raises(ValueError):
         tilt_directions([1, 0, 0], [1, 1, 0])
 

@@ -17,7 +17,7 @@ from ase import Atoms
 
 from matsim_agents.science.diffusion.arrhenius import fit_arrhenius
 from matsim_agents.science.diffusion.md import DiffusionMDSettings, run_diffusion_md
-from matsim_agents.science.diffusion.msd import analyze_diffusion
+from matsim_agents.science.diffusion.msd import DiffusionAnalysis, analyze_diffusion
 from matsim_agents.workflows.materials_properties.calculators import ModelCalls
 from matsim_agents.workflows.materials_properties.config import DiffusionStage, MaterialSpec
 from matsim_agents.workflows.materials_properties.equilibrium import cubic_cell
@@ -98,7 +98,11 @@ def run_diffusion(
         res = per_t[f"{t:g}"]
         problems.extend(f"T={t:g} K: {p}" for p in res["md_problems"] + res["problems"])
         est = res["estimates"]["all"]
-        if est["diffusive"] and est["diffusivity_m2_s"] > 0 and est["stderr_m2_s"] > 0:
+        analysis = DiffusionAnalysis.model_validate(
+            {k: v for k, v in res.items() if k in DiffusionAnalysis.model_fields}
+        )
+        # D measured away from the requested temperature must not enter the Arrhenius fit.
+        if analysis.usable("all") and not res["md_problems"]:
             ts.append(t)
             ds.append(est["diffusivity_m2_s"])
             ss.append(est["stderr_m2_s"])
@@ -112,7 +116,7 @@ def run_diffusion(
         arrhenius = fit.model_dump(mode="json")
         arrhenius["defect_scaled_prefactor_m2_s"] = fit.prefactor_m2_s * n
     else:
-        problems.append(f"only {len(ts)} diffusive temperatures: no Arrhenius fit")
+        problems.append(f"only {len(ts)} usable temperatures: no Arrhenius fit")
     return {
         "defect": stage.defect,
         "n_atoms": n,

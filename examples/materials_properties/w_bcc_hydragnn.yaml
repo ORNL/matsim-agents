@@ -16,6 +16,9 @@ material: {symbol: "${ELEMENT}", lattice: bcc, lattice_parameter_A: 3.16}
 mlip:
   backend: hydragnn
   logdir: ${MATSIM_HYDRAGNN_LOGDIR}
+  # Unset, the checkpoint is chosen at load time and finished stages are not reused (the
+  # resume key hashes the model files). The Frontier job pins BEST6's checkpoint.
+  checkpoint: ${MATSIM_HYDRAGNN_CHECKPOINT:-}
   inference_head: OMat24   # branch-7 only
   device: cuda
   # The model's own max_neighbours (20) drops 6 of the 26 bcc neighbours inside its 5 A cutoff,

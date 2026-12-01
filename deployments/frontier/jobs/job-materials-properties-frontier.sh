@@ -30,7 +30,11 @@ REPO="$(cd "${SCRIPT_DIR}/../../.." 2>/dev/null && pwd)"
 PROJ="$(dirname "${REPO}")"
 VENV=$REPO/.venv
 source "$REPO/deployments/common/hydragnn-env.sh"
-export MATSIM_HYDRAGNN_LOGDIR=${MATSIM_HYDRAGNN_LOGDIR:-$HYDRAGNN_BEST6_LOGDIR}
+if [[ -z "${MATSIM_HYDRAGNN_LOGDIR:-}" ]]; then
+  # Default model: BEST6 with its checkpoint pinned, so finished stages resume by model hash.
+  export MATSIM_HYDRAGNN_LOGDIR=$HYDRAGNN_BEST6_LOGDIR
+  export MATSIM_HYDRAGNN_CHECKPOINT=${MATSIM_HYDRAGNN_CHECKPOINT:-$HYDRAGNN_BEST6_CHECKPOINT}
+fi
 CONFIG=${MATSIM_PROPERTIES_CONFIG:-$REPO/examples/materials_properties/w_bcc_hydragnn.yaml}
 export OUTPUT_DIR=${MATSIM_PROPERTIES_OUT:-$PROJ/runs/materials-properties/$(basename "$CONFIG" .yaml)}
 mkdir -p "$OUTPUT_DIR"

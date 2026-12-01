@@ -11,7 +11,7 @@ over, which is simulated annealing when the ladder decreases. At each temperatur
 reports:
 
 * block-averaged energy and its standard error
-* the fluctuation heat capacity
+* the fluctuation heat capacity d<E>/dT, from Cov(E, E - mu.N) (Var(E) when canonical)
 * the acceptance ratio
 * the mean composition
 * the mean first- and second-shell Warren-Cowley SRO
@@ -167,6 +167,8 @@ def run_monte_carlo(
         beta = 1.0 / (KB_EV_PER_K * temperature)
         attempts = accepted = failed = 0
         energies: list[float] = []
+        # H = E - sum_a mu_a N_a is the sampled weight's exponent (H = E when canonical).
+        enthalpies: list[float] = []
         comps: list[np.ndarray] = []
         alpha1: list[np.ndarray] = []
         alpha2: list[np.ndarray] = []
@@ -205,6 +207,7 @@ def run_monte_carlo(
                 continue
             energies.append(energy)
             counts = np.bincount(index, minlength=k)
+            enthalpies.append(energy - float(mu @ counts))
             comps.append(counts / n)
             if measure_sro:
                 if np.all(counts > 0):
@@ -235,7 +238,9 @@ def run_monte_carlo(
             problems.append(
                 f"T={temperature:g} K: SRO skipped in {sro_skipped} samples with an absent species"
             )
-        variance = float(samples.var())
+        # d<E>/dT at fixed mu is k_B beta^2 Cov(E, H): Var(E) only at fixed composition.
+        h = np.asarray(enthalpies)
+        response = float(np.mean((samples - samples.mean()) * (h - h.mean())))
         mean_comp = np.mean(comps, axis=0)
         results.append(
             TemperatureResult(
@@ -243,7 +248,7 @@ def run_monte_carlo(
                 n_samples=len(samples),
                 energy_mean_eV_atom=mean / n,
                 energy_stderr_eV_atom=stderr / n,
-                heat_capacity_kB_atom=variance * beta**2 / n,
+                heat_capacity_kB_atom=response * beta**2 / n,
                 acceptance_ratio=accepted / attempts,
                 failed_evaluations=failed,
                 composition={s: float(c) for s, c in zip(species, mean_comp, strict=True)},

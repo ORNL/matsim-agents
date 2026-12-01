@@ -67,7 +67,7 @@ def test_equilibrium_phonons_surfaces_and_faults_with_resume(tmp_path):
         ],
     )
     factory = CountingEMT()
-    summary = run_properties(cfg, factory, log=lambda _: None)
+    summary = run_properties(cfg, factory, model_identity="emt", log=lambda _: None)
     assert not summary["aborted"]
     status = {s["name"]: s for s in summary["stages"]}
     assert set(status) == {
@@ -102,14 +102,19 @@ def test_equilibrium_phonons_surfaces_and_faults_with_resume(tmp_path):
     assert sf["stable_faults"], "the intrinsic fault is a local minimum of the GSF line"
 
     again = CountingEMT()
-    summary2 = run_properties(cfg, again, log=lambda _: None)
+    summary2 = run_properties(cfg, again, model_identity="emt", log=lambda _: None)
     assert all(s["status"] == "cached" for s in summary2["stages"])
     assert summary2["model_calls_this_run"]["force_calls"] == 0
+
+    # A different model, or one that cannot be identified, reuses nothing.
+    for identity in ("emt-retrained", None):
+        rerun = run_properties(cfg, CountingEMT(), model_identity=identity, log=lambda _: None)
+        assert all(s["status"] == "done" for s in rerun["stages"]), identity
 
     changed = cfg.model_copy(
         update={"relaxation": cfg.relaxation.model_copy(update={"fmax_eV_A": 0.04})}
     )
-    summary3 = run_properties(changed, CountingEMT(), log=lambda _: None)
+    summary3 = run_properties(changed, CountingEMT(), model_identity="emt", log=lambda _: None)
     assert all(s["status"] == "done" for s in summary3["stages"])
 
 
@@ -285,3 +290,67 @@ def test_agent_executor_runs_a_properties_task_with_the_run_mlip(tmp_path, monke
     assert out["property_runs"][0]["stages"][0]["name"] == "equilibrium"
     assert "equilibrium=done" in out["messages"][0].content
     assert (tmp_path / "run" / "equilibrium.json").is_file()
+
+
+def test_model_identity_hashes_the_pinned_hydragnn_files(tmp_path):
+    from matsim_agents.workflows.materials_properties.runner import _mlip_identity
+
+    logdir = tmp_path / "logdir"
+    logdir.mkdir()
+    (logdir / "config.json").write_text("{}")
+    (logdir / "model.pk").write_bytes(b"weights-1")
+    mlip = {"backend": "hydragnn", "logdir": str(logdir), "inference_head": "OMat24"}
+    unpinned, reason = _mlip_identity(mlip)
+    assert unpinned is None and "mlip.checkpoint" in reason
+
+    pinned = {**mlip, "checkpoint": "model.pk"}
+    first, reason = _mlip_identity(pinned)
+    assert reason is None and str(logdir / "model.pk") in first["files"]
+    (logdir / "model.pk").write_bytes(b"weights-2")  # retrained in place: same config
+    second, _ = _mlip_identity(pinned)
+    assert second["identifier"] == first["identifier"] and second != first
+
+
+def test_fallback_planner_queues_properties_configs_and_skips_other_yaml(tmp_path):
+    from matsim_agents.agents.roles.planner import planner_node
+    from matsim_agents.agents.state import MatSimState
+
+    good = tmp_path / "props.yaml"
+    good.write_text(
+        "material: {symbol: Cu, lattice: fcc, lattice_parameter_A: 3.6}\noutput_dir: run\n"
+    )
+    other = tmp_path / "other.yaml"
+    other.write_text("not_a_properties_key: 1\n")
+    state = MatSimState(
+        objective=f"Compute the properties in {good} and {other}",
+        llm_provider="nonexistent_provider",
+    )
+    out = planner_node(state)
+    assert [(t.kind, t.config_path) for t in out["plan"]] == [("properties", str(good))]
+    assert str(other) in out["messages"][0].content
+
+
+def test_properties_only_objective_is_analyzed_and_reported():
+    from matsim_agents.agents.roles.analyst import _deterministic_summary
+    from matsim_agents.agents.state import MatSimState
+    from matsim_agents.cli.objective import _property_run_summary
+
+    run = {
+        "config_path": "w.yaml",
+        "aborted": False,
+        "mlip": {"backend": "hydragnn"},
+        "stages": [
+            {"name": "equilibrium", "status": "done", "converged": True, "problems": []},
+            {"name": "phonons", "status": "cached", "converged": False, "problems": ["x"]},
+            {"name": "alloy", "status": "error", "converged": False, "error": "boom"},
+        ],
+    }
+    summary = _deterministic_summary(MatSimState(objective="x", property_runs=[run]))
+    assert "No relaxation results" not in summary
+    assert "w.yaml: 2/3 stage(s) finished; unconverged: phonons; failed: alloy." in summary
+    assert _property_run_summary(run)["stages"][2] == {
+        "name": "alloy",
+        "status": "error",
+        "converged": False,
+        "error": "boom",
+    }

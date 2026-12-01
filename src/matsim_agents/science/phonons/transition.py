@@ -51,6 +51,13 @@ def transition_modes(
             "soft imaginary modes were dropped as noise; tighten the force constants (smaller "
             "residual force, ASR) so every mode is accounted for"
         )
+    for label, analysis in (("minimum", minimum), ("saddle", saddle)):
+        if analysis.problems:
+            # Residual forces, failed force calculations or a displacement-dependent Hessian:
+            # the classification above may hold while the frequencies are not trustworthy.
+            raise ModePairError(
+                f"the {label} mode analysis has problems: " + "; ".join(analysis.problems)
+            )
     if minimum_fc is not None and saddle_fc is not None:
         if minimum_fc.active_atoms != saddle_fc.active_atoms:
             raise ModePairError("minimum and saddle used different active atoms")

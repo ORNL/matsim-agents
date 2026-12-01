@@ -153,8 +153,14 @@ def quasi_harmonic(qha_input: QHAInput, temperatures_K: Sequence[float]) -> QHAR
         )
     for k in range(1, len(results) - 1):
         lo, mid, hi = results[k - 1], results[k], results[k + 1]
-        alpha = (math.log(hi.volume_A3) - math.log(lo.volume_A3)) / (
-            hi.temperature_K - lo.temperature_K
+        # Three-point d(ln V)/dT at mid's own temperature, exact for quadratics on any
+        # spacing (a secant across the neighbours is centred on their midpoint instead).
+        h1 = mid.temperature_K - lo.temperature_K
+        h2 = hi.temperature_K - mid.temperature_K
+        alpha = (
+            -h2 / (h1 * (h1 + h2)) * math.log(lo.volume_A3)
+            + (h2 - h1) / (h1 * h2) * math.log(mid.volume_A3)
+            + h1 / (h2 * (h1 + h2)) * math.log(hi.volume_A3)
         )
         b_ev = mid.bulk_modulus_GPa * ASE_GPA
         cp = mid.heat_capacity_v_eV_K + alpha**2 * b_ev * mid.volume_A3 * mid.temperature_K
