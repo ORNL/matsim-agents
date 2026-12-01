@@ -647,8 +647,8 @@ def test_dft_relaxation_requires_dft_configuration():
 
 def test_label_validation_rejects_duplicates_and_nonfinite_values():
     atoms = Atoms("H", positions=[[0.0, 0.0, 0.0]])
-    valid = LabelledFrame(atoms, -1.0, np.zeros((1, 3)), None, "job", 0, "qe")
-    invalid = LabelledFrame(atoms, float("nan"), np.zeros((1, 3)), None, "job2", 0, "qe")
+    valid = LabelledFrame(atoms, -1.0, np.zeros((1, 3)), None, "job", 0, "qe", None)
+    invalid = LabelledFrame(atoms, float("nan"), np.zeros((1, 3)), None, "job2", 0, "qe", None)
     accepted, summary = validate_labelled_frames([valid, valid, invalid])
     assert accepted == [valid]
     assert summary.duplicate == 1
@@ -665,6 +665,7 @@ def test_label_validation_checks_existing_dataset_and_element_scope():
         "existing",
         0,
         "qe",
+        None,
     )
     duplicate = LabelledFrame(
         existing_atoms.copy(),
@@ -674,6 +675,7 @@ def test_label_validation_checks_existing_dataset_and_element_scope():
         "duplicate",
         1,
         "qe",
+        None,
     )
     wrong_atoms = Atoms("Ta", positions=[[0.0, 0.0, 0.0]])
     wrong_element = LabelledFrame(
@@ -684,6 +686,7 @@ def test_label_validation_checks_existing_dataset_and_element_scope():
         "wrong",
         1,
         "qe",
+        None,
     )
 
     accepted, summary = validate_labelled_frames(
@@ -707,8 +710,12 @@ def test_label_validation_rejects_reordered_translated_periodic_duplicate():
     )
     duplicate_atoms = existing_atoms[[1, 0]]
     duplicate_atoms.translate([4.5, -3.5, 0.5])
-    existing = LabelledFrame(existing_atoms, -3.0, np.zeros((2, 3)), None, "existing", 0, "qe")
-    duplicate = LabelledFrame(duplicate_atoms, -3.0, np.zeros((2, 3)), None, "duplicate", 1, "qe")
+    existing = LabelledFrame(
+        existing_atoms, -3.0, np.zeros((2, 3)), None, "existing", 0, "qe", None
+    )
+    duplicate = LabelledFrame(
+        duplicate_atoms, -3.0, np.zeros((2, 3)), None, "duplicate", 1, "qe", None
+    )
 
     accepted, summary = validate_labelled_frames([duplicate], existing_frames=[existing])
 

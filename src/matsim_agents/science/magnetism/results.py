@@ -16,6 +16,7 @@ from typing import Literal
 import numpy as np
 from ase import Atoms
 
+from matsim_agents.core.qe_output import qe_collinear_site_moments
 from matsim_agents.science.magnetism.config import MagneticConfiguration
 
 MagneticClassification = Literal[
@@ -31,7 +32,6 @@ MomentMethod = Literal["qe_integrated_site", "projwfc_lowdin", "external"]
 
 _TOTAL_RE = re.compile(r"^\s*total magnetization\s*=\s*(-?\d+\.\d+)\s+Bohr mag/cell", re.M)
 _ABS_RE = re.compile(r"^\s*absolute magnetization\s*=\s*(-?\d+\.\d+)\s+Bohr mag/cell", re.M)
-_SITE_RE = re.compile(r"^\s*atom:\s*(\d+)\s+charge:\s*(-?\d+\.\d+)\s+magn:\s*(-?\d+\.\d+)", re.M)
 _CONVERGED_RE = re.compile(r"convergence has been achieved in\s+\d+\s+iterations")
 _NOT_CONVERGED = "convergence NOT achieved"
 
@@ -79,15 +79,16 @@ def parse_qe_magnetic_output(
     absolute = float(absolutes[-1]) if absolutes else None
 
     local: tuple[float, ...] = ()
-    sites = _SITE_RE.findall(text)
-    if sites:
-        block = _last_block(sites, len(ids))
+    if spin_polarized:
+        try:
+            block = qe_collinear_site_moments(text, len(ids))
+        except ValueError as exc:
+            block = None
+            notes.append(str(exc))
         if block is None:
-            notes.append(f"final site block does not list all {len(ids)} atoms")
+            notes.append(f"no complete per-site moment block for all {len(ids)} atoms")
         else:
-            local = tuple(float(m) for _, _, m in block)
-    elif spin_polarized:
-        notes.append("no per-site magnetic moments in output (verbosity or code version)")
+            local = block
     return MagneticResult(
         converged=converged,
         total_magnetization_muB=total,
@@ -98,18 +99,6 @@ def parse_qe_magnetic_output(
         notes=tuple(notes),
         spin_polarized=spin_polarized,
     )
-
-
-def _last_block(sites: list[tuple[str, str, str]], nat: int) -> list[tuple[str, str, str]] | None:
-    """The last run of ``nat`` consecutive sites numbered 1..nat."""
-    best = None
-    start = 0
-    for index, (number, _, _) in enumerate(sites):
-        if int(number) == 1:
-            start = index
-        if int(number) == nat and index - start + 1 == nat:
-            best = sites[start : index + 1]
-    return best
 
 
 def parse_qe_magnetic_file(path: str | Path, atoms: Atoms, **kw) -> MagneticResult:

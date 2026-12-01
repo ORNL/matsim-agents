@@ -212,9 +212,13 @@ def test_collects_magnetic_states_and_blocks_incomplete_results(cfg, tmp_path):
     pristine = {e["calc_id"]: e for e in entries if e.get("structure_key") == "pristine"}
 
     def moments(antiferromagnetic):
-        return "".join(
-            f"atom: {i + 1} charge: 1.0 magn: {-1.0 if antiferromagnetic and i % 2 else 1.0:.1f}\n"
-            for i in range(cfg.parent_supercell.expected_parent_atoms)
+        return (
+            "     Magnetic moment per site  (integrated on atomic sphere of radius R)\n"
+            + "".join(
+                f"     atom{i + 1:4d} (R=0.168)  charge= 15.4309  "
+                f"magn={-1.0 if antiferromagnetic and i % 2 else 1.0:8.4f}\n"
+                for i in range(cfg.parent_supercell.expected_parent_atoms)
+            )
         )
 
     for state, energy in (("nonmagnetic", -100.0), ("ferromagnetic", -101.0)):

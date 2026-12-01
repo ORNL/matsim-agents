@@ -23,6 +23,12 @@ from typing import Annotated, Any, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from matsim_agents.backends.mlip.hydragnn_magnetic import (
+    DEFAULT_HIDDEN_DIM,
+    DEFAULT_MOMENT_SCALE,
+    DEFAULT_NUM_RADIAL,
+)
+
 UMATask = Literal["omat", "omol", "oc20", "odac", "omc"]
 MACEFamily = Literal[
     "mace_mp",
@@ -279,6 +285,30 @@ class MLIPBackendConfig(BaseModel, ABC):
 # --------------------------------------------------------------------------- #
 
 
+class HydraGNNMagneticFineTune(BaseModel):
+    """Per-atom DFT moments as rotation-invariant node inputs of a fine-tuned branch-7 head.
+
+    Used only when a new head is fine-tuned from a model without them; a fine-tuned head
+    records its ``magnetic_features`` in ``newhead.json`` and inference reads them from there.
+    Every training frame must then carry DFT moments (``magmoms``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    cutoff: float = Field(..., gt=0, description="Pair cutoff (A); at most the graph radius.")
+    num_radial: int = Field(DEFAULT_NUM_RADIAL, ge=1)
+    hidden_dim: int = Field(DEFAULT_HIDDEN_DIM, ge=1)
+    moment_scale: float = Field(DEFAULT_MOMENT_SCALE, gt=0, description="Moment unit (muB).")
+
+    def fine_tune_args(self) -> list[str]:
+        return [
+            "--magnetic-cutoff", str(self.cutoff),
+            "--magnetic-num-radial", str(self.num_radial),
+            "--magnetic-hidden-dim", str(self.hidden_dim),
+            "--magnetic-moment-scale", str(self.moment_scale),
+        ]  # fmt: skip
+
+
 class HydraGNNConfig(MLIPBackendConfig):
     """HydraGNN branch-7 (OMat24) loaded from a training logdir; no other head is ever used."""
 
@@ -313,6 +343,10 @@ class HydraGNNConfig(MLIPBackendConfig):
     fine_tuner: Literal["finetune_hydragnn_newhead"] = Field(
         "finetune_hydragnn_newhead",
         description="Fine-tunes branch-7 (OMat24) as the single head; no other recipe exists.",
+    )
+    magnetic: HydraGNNMagneticFineTune | None = Field(
+        None,
+        description="Fine-tune with per-atom DFT moments as node inputs (None: without).",
     )
 
     required_modules: ClassVar[tuple[str, ...]] = ("hydragnn", "torch_geometric")
@@ -407,6 +441,8 @@ class HydraGNNConfig(MLIPBackendConfig):
             args += ["--hydragnn-root", str(self.hydragnn_root)]
         if self.ft_repo is not None:
             args += ["--ft-repo", str(self.ft_repo)]
+        if self.magnetic is not None:
+            args += self.magnetic.fine_tune_args()
         return args
 
     def build_calculator(self, *, enable_mc_dropout: bool = False) -> Any:

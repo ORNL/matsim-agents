@@ -35,6 +35,7 @@ from matsim_agents.backends.dft.qe_relax import (
     recommend_settings,
     write_pw_input,
 )
+from matsim_agents.core.qe_output import qe_collinear_site_moments, qe_spin_mode
 
 if TYPE_CHECKING:
     from matsim_agents.backends.dft.config import QEBackendConfig
@@ -191,6 +192,7 @@ def _parse_pw_out(
     converged = False
     notes_list: list[str] = []
     n_atoms: int | None = None
+    magmoms = None
 
     if not os.path.isfile(stdout_path) or os.path.getsize(stdout_path) == 0:
         notes_list.append("pw.out missing or empty")
@@ -227,6 +229,7 @@ def _parse_pw_out(
                 notes_list.append("SCF did not converge")
         except OSError:
             pass
+        magmoms = _parse_site_moments(stdout_path, n_atoms, notes_list)
 
     return DFTResult(
         backend=backend_name,
@@ -239,8 +242,34 @@ def _parse_pw_out(
         n_atoms=n_atoms,
         wall_time_sec=elapsed_sec,
         final_atoms=final_atoms,
+        magmoms_muB=magmoms,
         notes="; ".join(notes_list) if notes_list else None,
     )
+
+
+def _parse_site_moments(stdout_path: str, n_atoms: int | None, notes: list[str]):
+    """Collinear site moments of a pw.x run (zeros when spin-unpolarized); see DFTResult."""
+    import numpy as np
+
+    if n_atoms is None:
+        return None
+    with open(stdout_path, errors="replace") as f:
+        text = f.read()
+    mode = qe_spin_mode(text)
+    if mode == "unpolarized":
+        return np.zeros(n_atoms)
+    if mode == "noncollinear":
+        notes.append("non-collinear site moments are not parsed")
+        return None
+    try:
+        moments = qe_collinear_site_moments(text, n_atoms)
+    except ValueError as exc:
+        notes.append(str(exc))
+        return None
+    if moments is None:
+        notes.append("spin-polarized run printed no complete site-moment block")
+        return None
+    return np.asarray(moments, dtype=np.float64)
 
 
 # --------------------------------------------------------------------------- #

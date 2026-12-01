@@ -187,6 +187,31 @@ are taken as vectors along `z`.
   `hidden_dim` and `moment_scale` (moments are divided by it). A resume keeps
   the recorded value and refuses a different one.
 
+#### Magnetic labels in the active-learning loop
+
+- **DFT moments.** A QE label records the per-site moments that `pw.x` prints
+  after the converged SCF (`DFTResult.magmoms_muB`, parsed by
+  `core/qe_output.py`; zeros for an unpolarized run). Noncollinear runs, VASP
+  labels and runs cut off before the block record `None`, which a magnetic
+  head refuses. Only the `pw.x` layout `atom   N (R=...)  charge= ...  magn=
+  ...` is read; the older `atom: N charge: ... magn:` layout is refused. The
+  moments are written to the dataset as `magmoms`. A cached DFT label without
+  `magmoms_muB` is not reused; it is recomputed.
+- **States.** `ALConfig.magnetism` (`survey`, `states`, `nn_cutoff_A`; needs
+  `dft.backend: qe`) labels every selected geometry once per requested state:
+  `nonmagnetic`, `ferromagnetic` and `antiferromagnetic` (opposite moments on
+  the two sublattices of the neighbour graph cut at `nn_cutoff_A`). A geometry
+  with no antiferromagnetic order is labelled in its other states, and the
+  candidate metadata records what is missing. The expansion runs after
+  any `candidate_expander` and counts against `loop.max_dft_calculations`.
+  Labels of one geometry in different states are distinct dataset frames;
+  deduplication compares geometry and moments (`data.governance.label_identity`).
+- **Fine-tuning.** `mlip.magnetic` (`cutoff`, `num_radial`, `hidden_dim`,
+  `moment_scale`) passes `--magnetic-*` to `finetune_hydragnn_newhead`.
+- **Exploration.** A magnetic surrogate refuses structures without
+  `initial_magmoms`, so MD seeds for it must carry them (an extxyz seed keeps
+  its moments through MD).
+
 ### UMA and MACE
 
 UMA's `omat` task and MACE-MP were pretrained on VASP-PBE totals. Their
@@ -225,6 +250,7 @@ raw MLIP totals, and never train one model on mixed QE and VASP labels.
 | HydraGNN OMat24 branch label (`E_VASP − Σ c_Z`, index 7) | numerically verified on the pretraining data |
 | HydraGNN formation fine-tuning and single restoration | software verified (CPU contract tests); GPU qualification pending |
 | HydraGNN `node_sum` readout and pretraining-label restoration | software verified (CPU contract tests); Frontier training and extensivity gate in progress |
-| HydraGNN magnetic-moment inputs (invariance, zero-moment identity, records) | software verified on a CPU model with the pinned forward loop; not yet run on the pinned PaiNN model or trained (no per-site DFT moments parsed yet) |
+| HydraGNN magnetic-moment inputs (invariance, zero-moment identity, records) | software verified on a CPU model with the pinned forward loop; not yet trained on real magnetic DFT labels |
+| QE per-site moments and magnetic AL states | software verified (parser tests on the `pw.x` 8.0 layout, AL dry-run); real spin-polarized W-rich labels in progress |
 | UMA `omat` scale (normalizer and element references) | verified from fairchem 2.25 source; not checked numerically because no UMA checkpoint is available on Frontier |
 | MACE foundation scale | software verified; not checked numerically here |

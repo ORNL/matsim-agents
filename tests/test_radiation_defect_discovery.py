@@ -226,6 +226,7 @@ def _runtime(monkeypatch, *, fail_once=False):
                 n_atoms=len(spec.atoms),
                 wall_time_sec=0.01,
                 final_atoms=spec.atoms.copy(),
+                magmoms_muB=None,
                 notes=None,
             )
 

@@ -485,6 +485,7 @@ class RetryingTaskBackend:
             n_atoms=None,
             wall_time_sec=seconds,
             final_atoms=None,
+            magmoms_muB=None,
             notes=outcome.get("failure_reason"),
         )
 

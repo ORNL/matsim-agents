@@ -70,6 +70,7 @@ def run_dft_batch(
                     n_atoms=len(spec.atoms),
                     wall_time_sec=None,
                     final_atoms=None,
+                    magmoms_muB=None,
                     notes=f"Python-level exception: {exc!r}",
                 )
             completed.append((spec, result))

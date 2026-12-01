@@ -42,6 +42,10 @@ class DFTResult:
     n_atoms: int | None
     wall_time_sec: float | None
     final_atoms: Atoms | None
+    # Collinear per-atom moments (muB, numpy (N,)) in input order: zeros for a spin-unpolarized
+    # run, ``None`` when the run printed none the backend can read (failed, non-collinear, or a
+    # backend that does not parse them). A magnetic MLIP refuses frames without them.
+    magmoms_muB: Any | None
     notes: str | None = None
 
 

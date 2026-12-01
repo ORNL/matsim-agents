@@ -311,7 +311,15 @@ def _dft_label_log(ledger: Path) -> KeyedResultLog:
 def _load_dft_labels(ledger: Path) -> dict[str, Any]:
     from matsim_agents.backends.dft.base import DFTResult
 
-    return _dft_label_log(ledger).load(lambda result: DFTResult(**result))
+    def decode(result: dict) -> DFTResult:
+        if "magmoms_muB" not in result:
+            raise ValueError(
+                f"DFT label entry in {ledger} predates recorded per-atom moments "
+                "(magmoms_muB); it is not reused and the label is recomputed"
+            )
+        return DFTResult(**result)
+
+    return _dft_label_log(ledger).load(decode)
 
 
 def _save_dft_label(ledger: Path, key: str, result: Any) -> None:

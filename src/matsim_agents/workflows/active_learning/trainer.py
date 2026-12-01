@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from functools import singledispatch
 from pathlib import Path
 
+import numpy as np
 from ase import Atoms
 from ase.io import read as ase_read
 from ase.io import write as ase_write
@@ -57,6 +58,7 @@ class LabelledFrame:
     source_work_dir: str
     iteration: int
     backend: str  # "vasp" | "qe" — never mix backends in a single training set
+    magmoms_muB: object | None  # (N,) DFT moments; None when the run recorded none
 
 
 def dft_results_to_frames(results: Iterable[DFTResult], iteration: int) -> list[LabelledFrame]:
@@ -74,6 +76,7 @@ def dft_results_to_frames(results: Iterable[DFTResult], iteration: int) -> list[
                 source_work_dir=r.work_dir,
                 iteration=iteration,
                 backend=r.backend,
+                magmoms_muB=r.magmoms_muB,
             )
         )
     return frames
@@ -117,6 +120,9 @@ def append_frames_to_extxyz(frames: list[LabelledFrame], path: str | Path) -> in
             atoms.arrays["forces"] = fr.forces_eV_per_A
         if fr.stress_eV_per_A3 is not None:
             atoms.info["stress"] = fr.stress_eV_per_A3
+        # DFT moments, read by a magnetic HydraGNN head; a frame without them is refused there.
+        if fr.magmoms_muB is not None:
+            atoms.arrays["magmoms"] = np.asarray(fr.magmoms_muB, dtype=np.float64)
         ase_write(str(path), atoms, append=True, format="extxyz")
         n += 1
     return n

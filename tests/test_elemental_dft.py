@@ -99,6 +99,7 @@ def setup_references(tmp_path, monkeypatch):
                 n_atoms=len(spec.atoms),
                 wall_time_sec=1,
                 final_atoms=spec.atoms.copy(),
+                magmoms_muB=None,
             )
             return results[0](result) if results else result
 

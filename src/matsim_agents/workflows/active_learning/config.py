@@ -16,6 +16,7 @@ from matsim_agents.backends.dft.config import DFTConfig
 from matsim_agents.backends.dft.qe_neb import QENebConfig
 from matsim_agents.backends.mlip.config import MLIPBackendConfig, MLIPConfig
 from matsim_agents.execution.placement import ResourcePlan
+from matsim_agents.science.magnetism.survey import MagneticSurvey
 from matsim_agents.science.neb.contracts import NebTransition
 
 
@@ -532,6 +533,34 @@ class BenchmarkSet(BaseModel):
         return self
 
 
+class ALMagnetismConfig(BaseModel):
+    """Label every selected candidate in several collinear magnetic states.
+
+    Each selected geometry becomes one DFT label per state in ``states``, with the moments of
+    the ``survey`` (``nonmagnetic``: none; ``ferromagnetic``: all aligned;
+    ``antiferromagnetic``: opposite on the two sublattices of the neighbour graph cut at
+    ``nn_cutoff_A``). A geometry with no antiferromagnetic order (magnetic atoms on one
+    sublattice, or a non-bipartite graph) is labelled in its other states. Each label
+    records its DFT moments, which a magnetic HydraGNN head (``mlip.magnetic``) trains on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    survey: MagneticSurvey
+    states: list[Literal["nonmagnetic", "ferromagnetic", "antiferromagnetic"]] = Field(
+        ..., min_length=1
+    )
+    nn_cutoff_A: float = Field(
+        ..., gt=0, description="First-neighbour cutoff (A) defining the AFM sublattices."
+    )
+
+    @model_validator(mode="after")
+    def _distinct_states(self) -> ALMagnetismConfig:
+        if len(set(self.states)) != len(self.states):
+            raise ValueError(f"magnetism.states repeats a state: {self.states}")
+        return self
+
+
 class LoopConfig(BaseModel):
     """Top-level loop control."""
 
@@ -575,6 +604,7 @@ class ALConfig(BaseModel):
     acquisition: AcquisitionConfig
     dft: DFTConfig
     escalation: NebEscalationConfig | None = None
+    magnetism: ALMagnetismConfig | None = None
     trainer: TrainerConfig
     loop: LoopConfig
     resources: ResourcePlan = Field(
@@ -597,6 +627,14 @@ class ALConfig(BaseModel):
         ):
             raise ValueError(
                 "configure MD either in sampling.strategies or the legacy md field, not both"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_magnetism(self) -> ALConfig:
+        if self.magnetism is not None and self.dft.backend != "qe":
+            raise ValueError(
+                "magnetism labels need dft.backend='qe': only pw.x site moments are recorded"
             )
         return self
 

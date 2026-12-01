@@ -15,6 +15,7 @@ def _frame(backend: str) -> LabelledFrame:
         source_work_dir="work",
         iteration=0,
         backend=backend,
+        magmoms_muB=None,
     )
 
 
@@ -34,3 +35,44 @@ def test_allows_same_backend_across_appends(tmp_path) -> None:
     path = tmp_path / "data.extxyz"
     assert append_frames_to_extxyz([_frame("qe")], path) == 1
     assert append_frames_to_extxyz([_frame("qe")], path) == 1
+
+
+def test_dft_moments_reach_the_magnetic_trainer(tmp_path) -> None:
+    import numpy as np
+    from ase.io import read
+
+    from matsim_agents.backends.mlip.hydragnn_magnetic import labelled_moments
+
+    atoms = Atoms("Cr2", positions=[[0.0, 0.0, 0.0], [1.44, 1.44, 1.44]], cell=[2.88] * 3, pbc=True)
+    magnetic = LabelledFrame(atoms, -1.0, np.zeros((2, 3)), None, "afm", 0, "qe", [0.8, -0.8])
+    unknown = LabelledFrame(atoms, -1.1, np.zeros((2, 3)), None, "nc", 0, "qe", None)
+    path = tmp_path / "data.extxyz"
+    append_frames_to_extxyz([magnetic, unknown], path)
+    first, second = read(path, index=":", format="extxyz")
+    np.testing.assert_allclose(labelled_moments(first)[:, 2], [0.8, -0.8])
+    with pytest.raises(ValueError, match="magmoms"):
+        labelled_moments(second)
+
+
+def test_magnetic_states_of_one_geometry_are_distinct_labels(tmp_path) -> None:
+    import numpy as np
+    from ase.io import read
+
+    from matsim_agents.data.governance import validate_labelled_frames
+
+    atoms = Atoms("Cr2", positions=[[0.0, 0.0, 0.0], [1.44, 1.44, 1.44]], cell=[2.88] * 3, pbc=True)
+
+    def frame(name, moments):
+        return LabelledFrame(atoms.copy(), -1.0, np.zeros((2, 3)), None, name, 0, "qe", moments)
+
+    states = [frame("nm", [0.0, 0.0]), frame("fm", [0.9, 0.9]), frame("afm", [0.8, -0.8])]
+    accepted, summary = validate_labelled_frames(states)
+    assert len(accepted) == 3 and summary.duplicate == 0
+
+    path = tmp_path / "data.extxyz"
+    append_frames_to_extxyz(states, path)
+    existing = read(path, index=":", format="extxyz")
+    again = [frame("afm2", [-0.8, 0.8]), frame("unknown", None), frame("fm2", [0.5, 0.5])]
+    accepted, summary = validate_labelled_frames(again, existing_frames=existing)
+    # A reversed AFM pattern and a frame without moments repeat existing labels.
+    assert [f.source_work_dir for f in accepted] == ["fm2"] and summary.duplicate == 2

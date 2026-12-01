@@ -126,6 +126,7 @@ def _mock_calculations(monkeypatch, *, fail_afm):
                 n_atoms=len(job.atoms),
                 wall_time_sec=0.0,
                 final_atoms=job.atoms.copy(),
+                magmoms_muB=None,
             )
 
     real_dispatch = neb_execution.dispatch_neb_workflow
@@ -397,6 +398,7 @@ def test_endpoint_check_rejects_unconverged_malformed_and_changed_geometry():
         n_atoms=1,
         wall_time_sec=0.0,
         final_atoms=atoms.copy(),
+        magmoms_muB=None,
     )
     assert neb_execution._check_result(result, atoms, 0.05)[0]
     assert not neb_execution._check_result(replace(result, converged=False), atoms, 0.05)[0]

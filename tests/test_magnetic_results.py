@@ -25,25 +25,27 @@ def _atoms(n=2):
     return atoms
 
 
+_HEADER = "     Magnetic moment per site  (integrated on atomic sphere of radius R)"
+
+
+def _site(i, m):
+    """One pw.x report_mag line (format 1020, with a constrained-moment column)."""
+    return f"     atom{i + 1:4d} (R=0.168)  charge={7.0:8.4f}  magn={m:8.4f}   constr={0.0:8.4f}"
+
+
 def _out(moments, total=None, converged=True):
     absolute = sum(abs(m) for m in moments)
     lines = ["     iteration #  1", "     total magnetization       =     9.99 Bohr mag/cell"]
-    lines += ["     Magnetic moment per site:"]
-    lines += [
-        f"     atom:    {i + 1}    charge:    7.0000    magn:    {m:.4f}    constr:    0.0000"
-        for i, m in enumerate(moments)
-    ]
+    lines += [_HEADER]
+    lines += [_site(i, m) for i, m in enumerate(moments)]
     lines += [
         "     iteration #  2",
         f"     total magnetization       =     {sum(moments) if total is None else total:.2f}"
         " Bohr mag/cell",
         f"     absolute magnetization    =     {absolute:.2f} Bohr mag/cell",
-        "     Magnetic moment per site:",
+        _HEADER,
     ]
-    lines += [
-        f"     atom:    {i + 1}    charge:    7.0000    magn:    {m:.4f}    constr:    0.0000"
-        for i, m in enumerate(moments)
-    ]
+    lines += [_site(i, m) for i, m in enumerate(moments)]
     lines += [
         "     convergence has been achieved in   9 iterations"
         if converged

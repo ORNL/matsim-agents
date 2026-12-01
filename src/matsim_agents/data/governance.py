@@ -82,21 +82,54 @@ def structure_identity(atoms: Any) -> str:
     return hashlib.sha256(min(representations).encode("utf-8")).hexdigest()
 
 
+def _label_moments(frame: Any, atoms: Any):
+    moments = getattr(frame, "magmoms_muB", None)
+    if moments is None:
+        moments = atoms.arrays.get("magmoms")
+    if moments is None:
+        results = getattr(getattr(atoms, "calc", None), "results", None) or {}
+        moments = results.get("magmoms")
+    return moments
+
+
+def label_identity(frame: Any) -> str:
+    """Duplicate key of a DFT label: the geometry, plus its magnetic state when it has one.
+
+    Labels of one geometry in different magnetic states (nonmagnetic, ferromagnetic,
+    antiferromagnetic) are distinct labels. The state enters as the sorted multiset of
+    (element, moment rounded to 1e-3 muB), so it does not depend on atom order; two states
+    that differ only by which equal atoms carry which moment share a key. All-zero or
+    unrecorded moments add nothing, so a nonmagnetic label keys by geometry alone.
+    """
+    import numpy as np
+
+    atoms = getattr(frame, "atoms", frame)
+    key = structure_identity(atoms)
+    moments = _label_moments(frame, atoms)
+    if moments is None:
+        return key
+    rounded = np.round(np.asarray(moments, dtype=float).reshape(len(atoms), -1), 3) + 0.0
+    if not rounded.any():
+        return key
+    state = sorted(
+        (int(number), *map(float, row)) for number, row in zip(atoms.numbers, rounded, strict=True)
+    )
+    return hashlib.sha256(json.dumps([key, state]).encode("utf-8")).hexdigest()
+
+
 def validate_labelled_frames(
     frames: Iterable[Any],
     *,
     existing_frames: Iterable[Any] = (),
     expected_atomic_numbers: set[int] | None = None,
 ) -> tuple[list[Any], DatasetValidationSummary]:
-    """Reject malformed/non-finite labels and exact duplicate geometries."""
+    """Reject malformed/non-finite labels and exact duplicates (``label_identity``)."""
 
     import numpy as np
 
     accepted: list[Any] = []
     summary = DatasetValidationSummary()
-    seen = {
-        structure_identity(getattr(existing, "atoms", existing)) for existing in existing_frames
-    }
+    seen = {label_identity(existing) for existing in existing_frames}
     for index, frame in enumerate(frames):
         try:
             atoms = getattr(frame, "atoms", frame)
@@ -121,7 +154,7 @@ def validate_labelled_frames(
                 or not np.isfinite(positions).all()
             ):
                 raise ValueError("energy, forces, and positions must be finite")
-            key = structure_identity(atoms)
+            key = label_identity(frame)
             if key in seen:
                 summary.duplicate += 1
                 continue
@@ -213,6 +246,7 @@ def write_dataset_manifest(
 __all__ = [
     "DatasetManifest",
     "DatasetValidationSummary",
+    "label_identity",
     "load_training_manifest",
     "reject_formation_frames",
     "structure_identity",
