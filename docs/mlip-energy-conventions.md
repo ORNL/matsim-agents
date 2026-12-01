@@ -103,10 +103,48 @@ Consequences:
 - The fine-tuners take the **raw DFT totals** and build the formation labels
   themselves. A dataset that has already been converted is rejected.
 - `energy-convention.json` records the fine-tune protocol under `finetune`:
-  the protocol name, `head_init` (`pretrained` or `random`), the pretrained
-  heads that were kept (for example `["OMat24"]`), and the freezing mode. A
-  kept pretrained head starts from the `E_VASP − Σ c_Z` scale and is adapted
-  to the DFT formation scale; this record makes that visible to evaluation.
+  the protocol name, `energy_readout`, `backbone_from` (always `["OMat24"]`),
+  `head_init`, the pretrained heads that were kept, and the freezing mode.
+  `head_init` is `pretrained` for a fresh `graph` run, `new` for a fresh
+  `node_sum` run and `resumed` for a resume or warm start. `pretrained_heads`
+  is `["OMat24"]` for `graph` and empty for `node_sum`. A kept pretrained head
+  starts from the `E_VASP − Σ c_Z` scale and is adapted to the DFT formation
+  scale; this record makes that visible to evaluation.
+
+#### Node-sum readout
+
+The pretrained branch-7 energy is not extensive: its energy per atom on a
+perfect lattice changes with the supercell size, so energy differences
+between cells with different numbers of atoms are unreliable.
+`finetune_hydragnn_newhead --readout node_sum` keeps the branch-7 backbone,
+drops the pretrained energy decoder, and installs a new per-atom MLP whose
+outputs are summed over the atoms. The cell energy is then a sum of per-atom
+terms. Forces are still the negative position gradient of that energy.
+
+- **Label.** A `node_sum` model is trained on an element subset of the OMat24
+  pretraining dataset, on that dataset's own label `E_VASP − Σ c_Z`
+  (`--energy-labels pretraining`). `hydragnn_adios_subset` extracts the
+  subset. It checks every frame against the linear fit (within
+  `LABEL_TOLERANCE_EV`) and refuses non-finite energies, forces, positions,
+  cells and charge/spin values. `subset-manifest.json` records the source
+  dataset, the elements, the split hashes and the coefficients `c_Z`.
+- **Restoration.** `energy-convention.json` declares
+  `hydragnn:omat24_linear_fit_label` and copies the subset manifest into
+  `training-reference/`. The calculator verifies the checkpoint hash, the
+  manifest hash and that the baseline equals the manifest's `c_Z`. It then
+  adds `Σ c_Z` once, so it returns the dataset's DFT total energies. Only the
+  elements of the subset are covered.
+- **Recorded settings.** `newhead.json` records `head_index: 7`,
+  `energy_readout`, `max_neighbours`, `charge`, `spin`, and for `node_sum`
+  also `node_head` (layers and `activation`) and `backbone_activation`.
+  The activations are `pretrained` (the GFM's ReLU) or `silu`. They apply only
+  to `node_sum`; a `graph` record that carries them is refused. A
+  `newhead.json` that lacks any required field is refused with a request to
+  retrain. Older files are not given defaults.
+- **Checking a model.** `scripts/diagnostics/hydragnn_extensivity_gate.py`
+  measures the spread of energy per atom and the largest force on perfect
+  lattices of increasing size, fits an equation of state and reports test-split
+  errors, with pretrained branch-7 as the baseline.
 
 ### UMA and MACE
 
@@ -145,5 +183,6 @@ raw MLIP totals, and never train one model on mixed QE and VASP labels.
 | QE unit conversion and per-atom maximum force | software verified against `ase.io` on real QE outputs |
 | HydraGNN OMat24 branch label (`E_VASP − Σ c_Z`, index 7) | numerically verified on the pretraining data |
 | HydraGNN formation fine-tuning and single restoration | software verified (CPU contract tests); GPU qualification pending |
+| HydraGNN `node_sum` readout and pretraining-label restoration | software verified (CPU contract tests); Frontier training and extensivity gate in progress |
 | UMA `omat` scale (normalizer and element references) | verified from fairchem 2.25 source; not checked numerically because no UMA checkpoint is available on Frontier |
 | MACE foundation scale | software verified; not checked numerically here |

@@ -28,7 +28,8 @@
 #   SiLU head+backbone:  NODEHEAD_HEAD_ACTIVATION=silu NODEHEAD_BACKBONE_ACTIVATION=silu \
 #                        NODEHEAD_WARMSTART_EPOCHS=200 NODEHEAD_WARMSTART_LR=1e-4 NODEHEAD_TAG=-silu-all
 # The trainer saves only at the end: size the epochs to finish inside the wall time.
-# The subset is extracted only if NODEHEAD_OUT/subset has no subset-manifest.json.
+# NODEHEAD_OUT/subset is shared: the extractor takes a lock, reuses a finished subset of the
+# same dataset and elements, and refuses one with different elements.
 # ---------------------------------------------------------------------------
 
 set -euo pipefail
