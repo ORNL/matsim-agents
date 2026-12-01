@@ -150,3 +150,47 @@ def test_states_of_one_geometry_share_its_trajectory_and_split_partition(tmp_pat
     assert validation
     held_out = {f.atoms.info["magnetic_parent_candidate_id"] for f in validation}
     assert held_out.isdisjoint(f.atoms.info["magnetic_parent_candidate_id"] for f in training)
+
+
+def test_new_states_of_a_persisted_geometry_join_its_partition():
+    from matsim_agents.data.governance import structure_identity
+    from matsim_agents.workflows.active_learning.training import (
+        _split_training_validation_frames,
+    )
+
+    held, trained, fresh = (
+        _cell(symbols) for symbols in (["Cr", "Cr", "W", "W"], ["Cr", "W", "W", "W"], ["W"] * 4)
+    )
+    new = []
+    for name, atoms in (("held", held), ("trained", trained), ("fresh", fresh)):
+        for state in ("ferromagnetic", "antiferromagnetic"):
+            frame = atoms.copy()
+            frame.info["trajectory_id"] = f"iteration-0001/{name}"  # a new trajectory id
+            frame.info["state"] = state
+            new.append(Candidate(candidate_id=f"{name}-{state}", atoms=frame))
+    for seed in range(10):
+        training, validation = _split_training_validation_frames(
+            new,
+            validation_fraction=0.5,
+            seed=seed,
+            existing_training_count=1,
+            existing_validation_count=1,
+            existing_training_geometries={structure_identity(trained)},
+            existing_validation_geometries={structure_identity(held)},
+        )
+        assert {c.candidate_id for c in validation} >= {
+            "held-ferromagnetic",
+            "held-antiferromagnetic",
+        }
+        assert {c.candidate_id for c in training} >= {
+            "trained-ferromagnetic",
+            "trained-antiferromagnetic",
+        }
+    with pytest.raises(ValueError, match="both persisted partitions"):
+        _split_training_validation_frames(
+            new,
+            validation_fraction=0.5,
+            seed=0,
+            existing_training_geometries={structure_identity(held)},
+            existing_validation_geometries={structure_identity(held)},
+        )

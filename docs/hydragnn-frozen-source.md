@@ -30,7 +30,8 @@ The pin is enforced in two places:
 - Fine-tuning also writes `matsim-agents-source.json`: the matsim-agents commit that trained the
   head, its checkout, and any tracked files with uncommitted changes (`dirty`,
   `modified_files`). It is read with `matsim_agents.core.source_provenance` before any work, and
-  fine-tuning from a matsim-agents copy that is not a git checkout is refused.
+  fine-tuning from a matsim-agents copy that is not tracked source of a git checkout is
+  refused, including an installed copy inside the checkout (a wheel in its `.venv`).
 
 ## Clone only: preserve existing installations
 

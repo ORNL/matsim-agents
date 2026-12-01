@@ -211,7 +211,10 @@ are taken as vectors along `z`.
   (`data.governance.label_identity`), so different spin arrangements on one
   geometry stay distinct. The states share the geometry's `trajectory_id`
   (from `magnetic_parent_candidate_id`), so a train/validation split keeps
-  them in one partition.
+  them in one partition. Dataset assembly also partitions by geometry
+  (`structure_identity`): new states of a geometry already in the training or
+  validation set join that set, and states of a geometry in an external
+  `validation_set` are not appended.
 - **Evaluation.** Model evaluation (`evaluate_frames`, and the elemental
   references it uses) runs each labelled frame at its DFT `magmoms`
   (`core.magnetic_labels.evaluation_probe`), replacing any other

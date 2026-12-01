@@ -1102,9 +1102,12 @@ def test_resuming_a_framewise_split_requires_repartitioning(
         loop_mod.run_active_learning(cfg)
 
 
+@pytest.mark.parametrize("held_out_moments", [None, [1.0, -1.0]])
 def test_external_validation_frames_never_enter_training(
-    tmp_path, monkeypatch, elemental_manifest, dataset_method_sidecar
+    tmp_path, monkeypatch, elemental_manifest, dataset_method_sidecar, held_out_moments
 ):
+    # A held-out label in another magnetic state is not a duplicate of the new label,
+    # but its geometry must still stay out of training.
     from ase.calculators.singlepoint import SinglePointCalculator
 
     import matsim_agents.workflows.active_learning.loop as loop_mod
@@ -1113,7 +1116,9 @@ def test_external_validation_frames_never_enter_training(
     cfg.acquisition.n_select = 3
     validation_set = tmp_path / "held-out.extxyz"
     held_out = _make_candidate(1).atoms.copy()
-    held_out.calc = SinglePointCalculator(held_out, energy=-1.0, forces=np.zeros((2, 3)))
+    held_out.calc = SinglePointCalculator(
+        held_out, energy=-1.0, forces=np.zeros((2, 3)), magmoms=held_out_moments
+    )
     ase_write(validation_set, held_out)
     cfg.trainer = TrainerConfig(
         enabled=False,
