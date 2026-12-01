@@ -352,7 +352,12 @@ class HydraGNNConfig(MLIPBackendConfig):
         newhead = Path(self.newhead_ft_config or self.logdir / "newhead.json")
         if not newhead.is_file():
             return self
-        recorded = json.loads(newhead.read_text())
+        try:
+            recorded = json.loads(newhead.read_text())
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{newhead} is not valid JSON: {exc}") from exc
+        if not isinstance(recorded, dict):
+            raise ValueError(f"{newhead} must hold a JSON object")
         for name in missing:
             if recorded.get(name) is not None:
                 self.__dict__[name] = float(recorded[name])

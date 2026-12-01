@@ -202,8 +202,9 @@ def test_uma_fine_tune_directory_resolves_to_its_inference_checkpoint(tmp_path):
 def test_hydragnn_model_files_follow_the_declared_energy_convention(tmp_path):
     logdir = tmp_path / "logdir"
     logdir.mkdir()
-    for name in ("config.json", "epoch_7.pk", "newhead.json"):
+    for name in ("config.json", "epoch_7.pk"):
         (logdir / name).write_text(name)
+    (logdir / "newhead.json").write_text(json.dumps({"head_index": 7}))
     (logdir / "energy-convention.json").write_text(json.dumps({"checkpoint": "epoch_7.pk"}))
     snapshot = logdir / "training-reference"
     # No snapshot: listed as a path that is not a file, so callers refuse to pin the model.

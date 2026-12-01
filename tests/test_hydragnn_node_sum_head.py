@@ -10,6 +10,7 @@ import pytest
 from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 
+from matsim_agents.backends.mlip.config import HydraGNNConfig
 from matsim_agents.backends.mlip.hydragnn_energy import (
     restore_hydragnn_total_energy,
     save_pretraining_label_convention,
@@ -402,3 +403,10 @@ def test_extensivity_gate_refuses_non_finite_forces():
 
     with pytest.raises(ValueError, match="non-finite"):
         gate._lattice_series(NaNAfterFirst(), "W", "bcc", 3.165)
+
+
+@pytest.mark.parametrize("content", ["not json", "[7]"])
+def test_unreadable_newhead_is_refused_naming_the_file(tmp_path, content):
+    (tmp_path / "newhead.json").write_text(content)
+    with pytest.raises(ValueError, match="newhead.json"):
+        HydraGNNConfig(logdir=tmp_path)
