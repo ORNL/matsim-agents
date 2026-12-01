@@ -18,6 +18,9 @@
 # NODEHEAD_MAX_NEIGHBOURS, NODEHEAD_SEED, and NODEHEAD_STRATEGIES ("frozen", "unfrozen" or
 # "frozen unfrozen"). Each strategy trains concurrently on its own GCD into
 # NODEHEAD_OUT/model-<strategy>, with NODEHEAD_EPOCHS_<strategy> and NODEHEAD_LR_<strategy>.
+# NODEHEAD_WARMSTART_EPOCHS/NODEHEAD_WARMSTART_LR (optional): after the strategies, continue the
+# frozen model unfrozen into NODEHEAD_OUT/model-warmstart (needs "frozen" in the strategies).
+# NODEHEAD_TAG (optional) is appended to every model directory name.
 # The trainer saves only at the end: size the epochs to finish inside the wall time.
 # The subset is extracted only if NODEHEAD_OUT/subset has no subset-manifest.json.
 # ---------------------------------------------------------------------------
@@ -44,6 +47,9 @@ BATCH=${NODEHEAD_BATCH:-8}
 LAYERS=${NODEHEAD_LAYERS:-128 128}
 MAX_NEIGHBOURS=${NODEHEAD_MAX_NEIGHBOURS:-80}
 SEED=${NODEHEAD_SEED:-0}
+WARM_EPOCHS=${NODEHEAD_WARMSTART_EPOCHS:-0}
+WARM_LR=${NODEHEAD_WARMSTART_LR:-1e-5}
+TAG=${NODEHEAD_TAG:-}
 export HYDRAGNN_FT_REPO="${HYDRAGNN_FT_REPO:-$PROJ/HydraGNN_GFM_FineTuning4Materials}"
 mkdir -p "$OUT"
 
@@ -79,35 +85,45 @@ if [[ ! -f "$OUT/subset/subset-manifest.json" ]]; then
     --dataset "$DATASET" --output-dir "$OUT/subset" --elements $ELEMENTS
 fi
 
-run_strategy() {
-  local st=$1 model=$OUT/model-$1
+# train STRATEGY NAME INIT_LOGDIR EPOCHS LR: fine-tune into $OUT/model-NAME, then gate it.
+train() {
+  local st=$1 name=$2 init=$3 epochs=$4 lr=$5 model=$OUT/model-$2$TAG
   # shellcheck disable=SC2086
   srun -N 1 -n 1 -c 7 --gpus-per-task=1 --gpu-bind=closest --exact \
     python -m matsim_agents.backends.mlip.training.finetune_hydragnn_newhead \
       --dataset "$OUT/subset/trainset.extxyz" --validation-dataset "$OUT/subset/valset.extxyz" \
       --energy-labels pretraining --readout node_sum --node-head-layers $LAYERS \
       --strategy "$st" --max-neighbours "$MAX_NEIGHBOURS" \
-      --gfm-logdir "$HYDRAGNN_BEST6_LOGDIR" --output-dir "$model" \
-      --epochs "${EPOCHS[$st]}" --lr "${LR[$st]}" --batch-size "$BATCH" --seed "$SEED" \
-      > "$OUT/train-$st.log" 2>&1
+      --gfm-logdir "$init" --output-dir "$model" \
+      --epochs "$epochs" --lr "$lr" --batch-size "$BATCH" --seed "$SEED" \
+      > "$OUT/train-$name$TAG.log" 2>&1
   srun -N 1 -n 1 -c 7 --gpus-per-task=1 --gpu-bind=closest --exact \
     python scripts/diagnostics/hydragnn_extensivity_gate.py --logdir "$model" \
       --element "$GATE_ELEMENT" --lattice "$GATE_LATTICE" --a "$GATE_A" \
       --test-split "$OUT/subset/testset.extxyz" --out "$model/extensivity-gate.json" \
       --baseline-logdir "$HYDRAGNN_BEST6_LOGDIR" --baseline-spin 1 \
-      --baseline-max-neighbours "$MAX_NEIGHBOURS" > "$OUT/gate-$st.log" 2>&1
+      --baseline-max-neighbours "$MAX_NEIGHBOURS" > "$OUT/gate-$name$TAG.log" 2>&1
 }
 
 declare -A PIDS=()
 for st in $STRATEGIES; do
   [[ -n "${EPOCHS[$st]:-}" ]] || { echo "unknown strategy $st"; exit 2; }
-  run_strategy "$st" &
+  train "$st" "$st" "$HYDRAGNN_BEST6_LOGDIR" "${EPOCHS[$st]}" "${LR[$st]}" &
   PIDS[$st]=$!
 done
 status=0
 for st in "${!PIDS[@]}"; do
   if wait "${PIDS[$st]}"; then echo "[$(date)] $st: done"; else echo "[$(date)] $st: FAILED"; status=1; fi
-  tail -n 8 "$OUT/gate-$st.log" 2>/dev/null || tail -n 20 "$OUT/train-$st.log"
+  tail -n 8 "$OUT/gate-$st$TAG.log" 2>/dev/null || tail -n 20 "$OUT/train-$st$TAG.log"
 done
+if (( WARM_EPOCHS > 0 )); then
+  [[ -f "$OUT/model-frozen$TAG/newhead.json" ]] || { echo "warm start needs model-frozen$TAG"; exit 1; }
+  if train unfrozen warmstart "$OUT/model-frozen$TAG" "$WARM_EPOCHS" "$WARM_LR"; then
+    echo "[$(date)] warmstart: done"
+  else
+    echo "[$(date)] warmstart: FAILED"; status=1
+  fi
+  tail -n 8 "$OUT/gate-warmstart$TAG.log" 2>/dev/null || tail -n 20 "$OUT/train-warmstart$TAG.log"
+fi
 echo "[$(date)] Node-sum heads finished in $OUT"
 exit $status
