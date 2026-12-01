@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -333,3 +334,71 @@ def test_finetune_refuses_unknown_activation_before_any_work(tmp_path):
             head_activation="gelu",
         )
     assert not (tmp_path / "out").exists()
+
+
+def _newhead_logdir(tmp_path, **recorded):
+    (tmp_path / "newhead.json").write_text(json.dumps({"head_index": 7, **recorded}))
+    return tmp_path
+
+
+def test_unset_conditioning_survives_copies_and_dump_round_trips(tmp_path):
+    from matsim_agents.backends.mlip.calculator import _newhead_conditioning
+    from matsim_agents.backends.mlip.config import parse_mlip_config
+
+    logdir = _newhead_logdir(tmp_path, charge=0.0, spin=1.0)
+    newhead = json.loads((logdir / "newhead.json").read_text())
+    cfg = parse_mlip_config({"backend": "hydragnn", "logdir": str(logdir)})
+    assert cfg.conditioning() == (0.0, 1.0)
+    assert "spin" not in cfg.model_fields_set
+    # What a relaxation request, a path resolution and a worker pool do to the config.
+    adapted = [
+        cfg.with_conditioning(*cfg.conditioning()),
+        cfg.with_resolved_paths(tmp_path),
+        parse_mlip_config(json.loads(cfg.model_dump_json())),
+    ]
+    for each in adapted:
+        assert _newhead_conditioning(each, newhead) == (0.0, 1.0)
+
+
+def test_explicit_conflicting_conditioning_is_still_refused(tmp_path):
+    from matsim_agents.backends.mlip.calculator import _newhead_conditioning
+    from matsim_agents.backends.mlip.config import parse_mlip_config
+
+    logdir = _newhead_logdir(tmp_path, charge=0.0, spin=1.0)
+    newhead = json.loads((logdir / "newhead.json").read_text())
+    cfg = parse_mlip_config({"backend": "hydragnn", "logdir": str(logdir), "spin": 0.0})
+    with pytest.raises(ValueError, match="trained with spin=1.0"):
+        _newhead_conditioning(cfg, newhead)
+    with pytest.raises(ValueError, match="trained with spin=1.0"):
+        _newhead_conditioning(parse_mlip_config(json.loads(cfg.model_dump_json())), newhead)
+
+
+def test_pretrained_logdir_keeps_the_default_conditioning(tmp_path):
+    from matsim_agents.backends.mlip.config import parse_mlip_config
+
+    cfg = parse_mlip_config({"backend": "hydragnn", "logdir": str(tmp_path)})
+    assert cfg.conditioning() == (0.0, 0.0)
+
+
+def test_extensivity_gate_refuses_non_finite_forces():
+    import importlib.util
+
+    path = Path(__file__).parents[1] / "scripts/diagnostics/hydragnn_extensivity_gate.py"
+    spec = importlib.util.spec_from_file_location("hydragnn_extensivity_gate", path)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+
+    class NaNAfterFirst(Calculator):
+        implemented_properties = ["energy", "forces"]
+        calls = 0
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            NaNAfterFirst.calls += 1
+            forces = np.zeros((len(atoms), 3))
+            if NaNAfterFirst.calls > 1:
+                forces[0, 0] = np.nan
+            self.results = {"energy": -len(atoms), "forces": forces}
+
+    with pytest.raises(ValueError, match="non-finite"):
+        gate._lattice_series(NaNAfterFirst(), "W", "bcc", 3.165)

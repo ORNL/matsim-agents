@@ -106,7 +106,7 @@ train() {
       --head-activation "$HEAD_ACT" --backbone-activation "$BACKBONE_ACT" \
       --gfm-logdir "$init" --output-dir "$model" \
       --epochs "$epochs" --lr "$lr" --batch-size "$BATCH" --seed "$SEED" \
-      > "$OUT/train-$name$TAG.log" 2>&1
+      > "$OUT/train-$name$TAG.log" 2>&1 || return 1  # errexit is off under `if train`
   srun -N 1 -n 1 -c 7 --gpus-per-task=1 --gpu-bind=closest --exact \
     python scripts/diagnostics/hydragnn_extensivity_gate.py --logdir "$model" \
       --element "$GATE_ELEMENT" --lattice "$GATE_LATTICE" --a "$GATE_A" \

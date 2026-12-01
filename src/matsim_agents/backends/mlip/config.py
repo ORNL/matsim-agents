@@ -338,6 +338,26 @@ class HydraGNNConfig(MLIPBackendConfig):
         data["inference_head"] = HYDRAGNN_INFERENCE_HEAD
         return data
 
+    @model_validator(mode="after")
+    def _adopt_recorded_conditioning(self) -> HydraGNNConfig:
+        """Take an unset charge/spin from the fine-tuned head's ``newhead.json``.
+
+        The value is filled in at parse time so that copies and dump/reparse round trips (which
+        mark every field as set) carry the model's own conditioning rather than the 0.0 default.
+        It is not marked as set: the calculator still rejects only an explicit conflicting value.
+        """
+        missing = [name for name in ("charge", "spin") if name not in self.model_fields_set]
+        if not missing:
+            return self
+        newhead = Path(self.newhead_ft_config or self.logdir / "newhead.json")
+        if not newhead.is_file():
+            return self
+        recorded = json.loads(newhead.read_text())
+        for name in missing:
+            if recorded.get(name) is not None:
+                self.__dict__[name] = float(recorded[name])
+        return self
+
     def required_paths(self) -> list[Path]:
         return [self.logdir, *super().required_paths()]
 

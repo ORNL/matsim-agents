@@ -36,7 +36,11 @@ def _lattice_series(calc, element, lattice, a):
     for atoms in cells:
         atoms.calc = calc
         e = atoms.get_potential_energy() / len(atoms)
-        f = float(np.abs(atoms.get_forces()).max())
+        forces = atoms.get_forces()
+        # max() over a list skips a NaN that follows a finite value; refuse it outright.
+        if not (np.isfinite(e) and np.isfinite(forces).all()):
+            raise ValueError(f"non-finite energy or forces on the {len(atoms)}-atom cell")
+        f = float(np.abs(forces).max())
         rows.append({"natoms": len(atoms), "energy_per_atom": e, "max_abs_force": f})
     epa = [r["energy_per_atom"] for r in rows]
     return {
