@@ -156,6 +156,44 @@ def test_extracts_only_frames_made_of_the_requested_elements(subset):
         assert (got.info["charge"], got.info["spin"]) == (0.0, 1.0)
 
 
+def test_concurrent_jobs_extract_a_shared_subset_once(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from matsim_agents.backends.mlip.training import hydragnn_adios_subset as mod
+
+    frames = [_frame("W2", -25.0), _frame("TaW3", -44.0)]
+    bp = tmp_path / "synthetic.bp"
+    _write_dataset(bp, frames)
+    real, calls = mod.extract_subset, []
+
+    def slow_extract(*args, **kwargs):
+        calls.append(1)
+        time.sleep(0.5)  # the second job arrives while the first is still writing
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "extract_subset", slow_extract)
+    out, results, errors = tmp_path / "subset", [], []
+
+    def job():
+        try:
+            results.append(mod.ensure_subset(bp, out, elements=["W", "Ta"], splits=["trainset"]))
+        except Exception as exc:  # surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=job) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors and len(calls) == 1
+    assert results == [out.resolve() / mod.SUBSET_MANIFEST] * 2
+    assert not list(out.glob("*.tmp")) and not (out / ".extract.lock").exists()
+    mod.load_subset_split(out / "trainset.extxyz")
+    with pytest.raises(ValueError, match="different subset"):
+        mod.ensure_subset(bp, out, elements=["W"], splits=["trainset"])
+
+
 def test_label_inconsistent_with_the_linear_fit_is_refused(tmp_path):
     from matsim_agents.backends.mlip.training.hydragnn_adios_subset import extract_subset
 
@@ -359,6 +397,30 @@ def test_unset_conditioning_survives_copies_and_dump_round_trips(tmp_path):
     ]
     for each in adapted:
         assert _newhead_conditioning(each, newhead) == (0.0, 1.0)
+
+
+def test_recorded_conditioning_is_adopted_once_a_relative_logdir_resolves(tmp_path, monkeypatch):
+    # A YAML file outside the working directory names its logdir relative to itself: the
+    # first parse cannot see newhead.json, and path resolution must not freeze the default.
+    from matsim_agents.backends.mlip.calculator import _newhead_conditioning
+    from matsim_agents.backends.mlip.config import parse_mlip_config
+
+    config_dir = tmp_path / "configs"
+    (config_dir / "model").mkdir(parents=True)
+    logdir = _newhead_logdir(config_dir / "model", charge=0.0, spin=1.0)
+    newhead = json.loads((logdir / "newhead.json").read_text())
+    (tmp_path / "run").mkdir()
+    monkeypatch.chdir(tmp_path / "run")
+    cfg = parse_mlip_config({"backend": "hydragnn", "logdir": "model"})
+    assert cfg.conditioning() == (0.0, 0.0)
+    resolved = cfg.with_resolved_paths(config_dir)
+    assert resolved.logdir == logdir.resolve()
+    assert resolved.conditioning() == (0.0, 1.0)
+    assert "spin" not in resolved.model_fields_set
+    assert _newhead_conditioning(resolved, newhead) == (0.0, 1.0)
+    explicit = parse_mlip_config({"backend": "hydragnn", "logdir": "model", "spin": 0.0})
+    with pytest.raises(ValueError, match="trained with spin=1.0"):
+        _newhead_conditioning(explicit.with_resolved_paths(config_dir), newhead)
 
 
 def test_explicit_conflicting_conditioning_is_still_refused(tmp_path):

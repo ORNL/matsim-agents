@@ -197,8 +197,15 @@ class MLIPBackendConfig(BaseModel, ABC):
         return []
 
     def with_resolved_paths(self, base: Path) -> MLIPBackendConfig:
-        """This configuration with relative local paths resolved against ``base``."""
+        """This configuration with relative local paths resolved against ``base``.
+
+        Charge and spin the user left unset stay unset, so the reparse can adopt a model's
+        recorded conditioning that only becomes reachable once the paths are resolved.
+        """
         raw = self.model_dump(mode="json")
+        for name in ("charge", "spin"):
+            if name in raw and name not in self.model_fields_set:
+                del raw[name]
         return parse_mlip_config(type(self).resolve_paths(raw, Path(base)))
 
     def check_loadable(self) -> None:

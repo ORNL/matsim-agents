@@ -33,6 +33,7 @@ from ase.data import atomic_numbers, chemical_symbols
 from matsim_agents.core.energy_conventions import HYDRAGNN_PRETRAINING_LABEL
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
+from matsim_agents.execution.locking import exclusive_lock
 
 log = logging.getLogger(__name__)
 
@@ -217,6 +218,46 @@ def extract_subset(
     return output_dir / SUBSET_MANIFEST
 
 
+def ensure_subset(
+    bp_path: str | Path,
+    output_dir: str | Path,
+    *,
+    elements: Iterable[str],
+    splits: Sequence[str] = SPLITS,
+    lock_timeout_s: float | None = None,
+) -> Path:
+    """The manifest of ``output_dir``'s subset, extracting it first if it is not there yet.
+
+    Jobs sharing ``output_dir`` take turns: the check and the whole extraction happen under one
+    lock, so a second job waits and then reuses the first one's subset instead of writing the
+    same temporary files. An existing subset of another dataset, element set or split list is
+    refused rather than silently reused.
+    """
+    output_dir = Path(output_dir).expanduser().resolve()
+    manifest_path = output_dir / SUBSET_MANIFEST
+    with exclusive_lock(output_dir / ".extract.lock", timeout=lock_timeout_s):
+        if not manifest_path.is_file():
+            return extract_subset(bp_path, output_dir, elements=elements, splits=splits)
+        manifest = json.loads(manifest_path.read_text())
+        wanted = {
+            "source_dataset": str(Path(bp_path).expanduser().resolve()),
+            "elements": sorted(chemical_symbols[z] for z in _element_numbers(elements)),
+            "splits": sorted(splits),
+        }
+        found = {
+            "source_dataset": manifest.get("source_dataset"),
+            "elements": sorted(manifest.get("elements", [])),
+            "splits": sorted(manifest.get("splits", {})),
+        }
+        if found != wanted:
+            raise ValueError(
+                f"{manifest_path} holds a different subset ({found}, requested {wanted}); "
+                "choose another output directory"
+            )
+        log.info("reusing the subset in %s", output_dir)
+        return manifest_path
+
+
 def load_subset_split(dataset_path: str | Path) -> tuple[list[Atoms], dict]:
     """Read one extracted split, verified against its ``subset-manifest.json``."""
     from ase.io import read
@@ -246,9 +287,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--elements", nargs="+", required=True, help="Element symbols to keep.")
     parser.add_argument("--splits", nargs="+", default=list(SPLITS), choices=list(SPLITS))
+    parser.add_argument(
+        "--lock-timeout",
+        type=float,
+        default=None,
+        help="Seconds to wait for another job extracting into this directory (default: no limit).",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    print(extract_subset(args.dataset, args.output_dir, elements=args.elements, splits=args.splits))
+    manifest = ensure_subset(
+        args.dataset,
+        args.output_dir,
+        elements=args.elements,
+        splits=args.splits,
+        lock_timeout_s=args.lock_timeout,
+    )
+    print(manifest)
     return 0
 
 

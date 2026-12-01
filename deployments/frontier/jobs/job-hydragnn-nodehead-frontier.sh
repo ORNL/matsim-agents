@@ -88,11 +88,11 @@ echo "Output:   $OUT"
 echo "=========================================="
 
 cd "$REPO"
-if [[ ! -f "$OUT/subset/subset-manifest.json" ]]; then
-  # shellcheck disable=SC2086
-  python -m matsim_agents.backends.mlip.training.hydragnn_adios_subset \
-    --dataset "$DATASET" --output-dir "$OUT/subset" --elements $ELEMENTS
-fi
+# Jobs with different NODEHEAD_TAG values share $OUT/subset: the extractor takes a lock, then
+# reuses a finished subset of the same dataset and elements or extracts it once.
+# shellcheck disable=SC2086
+python -m matsim_agents.backends.mlip.training.hydragnn_adios_subset \
+  --dataset "$DATASET" --output-dir "$OUT/subset" --elements $ELEMENTS
 
 # train STRATEGY NAME INIT_LOGDIR EPOCHS LR: fine-tune into $OUT/model-NAME, then gate it.
 train() {
