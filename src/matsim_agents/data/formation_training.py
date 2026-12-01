@@ -103,6 +103,15 @@ def prepare_formation_training_dataset(
             if not np.isfinite(stress).all():
                 raise ValueError(f"Training frame {index} has nonfinite DFT stress")
             results["stress"] = stress.copy()
+        if atoms.calc is not None and "magmoms" in atoms.calc.results:
+            # DFT site moments label magnetic models (collinear (N,) or vector (N, 3)).
+            magmoms = np.asarray(atoms.calc.results["magmoms"], dtype=float)
+            if (
+                magmoms.shape not in {(len(atoms),), (len(atoms), 3)}
+                or not np.isfinite(magmoms).all()
+            ):
+                raise ValueError(f"Training frame {index} has invalid DFT magmoms")
+            results["magmoms"] = magmoms.copy()
         frame.calc = SinglePointCalculator(frame, **results)
         converted.append(frame)
 
