@@ -6,8 +6,9 @@ slab numerics differ (k-points, smearing, MLIP noise). The thickness series fit
 ``E_slab(N) = 2 A gamma + N e_bulk`` (Fiorentini and Methfessel) is reported alongside, and the
 two must agree for the result to count as converged.
 
-Only stoichiometric, non-polar terminations of elemental or ordered crystals are handled. For
-polar or off-stoichiometric slabs gamma depends on chemical potentials and is refused here.
+Only stoichiometric slabs whose two faces are equivalent are handled. For polar,
+off-stoichiometric or asymmetrically terminated slabs (for example B2 (001), one face of each
+species) the excess energy is not twice one surface energy and is refused here.
 """
 
 from __future__ import annotations
@@ -93,6 +94,34 @@ def _is_stoichiometric(slab: Atoms, bulk: Atoms) -> bool:
     return set(s) == set(b) and len(ratios) == 1
 
 
+def _layer_profile(z: np.ndarray, symbols: list[str], tol_A: float) -> list[tuple[float, str]]:
+    """``(depth below the first layer, sorted species)`` per layer, from the low-z face."""
+    order = np.argsort(z)
+    layers: list[tuple[float, list[str]]] = []
+    for k in order:
+        if layers and z[k] - (z[order[0]] + layers[-1][0]) < tol_A:
+            layers[-1][1].append(symbols[k])
+        else:
+            layers.append((float(z[k] - z[order[0]]), [symbols[k]]))
+    return [(depth, "".join(sorted(species))) for depth, species in layers]
+
+
+def _faces_are_equivalent(slab: Atoms, tol_A: float = 1e-3) -> bool:
+    """Whether the layer sequence (spacing and species) reads the same from either face.
+
+    Necessary for ``gamma = excess / (2 A)`` to be one surface energy. It does not compare
+    in-plane registry, which for a stoichiometric slab of one bulk crystal follows the stacking.
+    """
+    z = slab.positions[:, 2]
+    symbols = slab.get_chemical_symbols()
+    bottom = _layer_profile(z, symbols, tol_A)
+    top = _layer_profile(-z, symbols, tol_A)
+    return len(bottom) == len(top) and all(
+        sb == st and abs(db - dt) < 10 * tol_A
+        for (db, sb), (dt, st) in zip(bottom, top, strict=True)
+    )
+
+
 def surface_energy_series(
     bulk: Atoms,
     miller: tuple[int, int, int],
@@ -115,6 +144,11 @@ def surface_energy_series(
         slab = build_slab(bulk, miller, layers, vacuum_A, fix_central_layers=fix_central_layers)
         if not _is_stoichiometric(slab, bulk):
             raise ValueError("off-stoichiometric slab: gamma would depend on chemical potentials")
+        if not _faces_are_equivalent(slab):
+            raise ValueError(
+                f"the two {miller} faces of the {layers}-layer slab are not equivalent: the "
+                "excess energy would average two different terminations"
+            )
         a = slab_area_A2(slab)
         if area is not None and abs(a - area) > 1e-6 * area:
             raise ValueError("slab area changed with thickness")

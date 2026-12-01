@@ -430,6 +430,16 @@ class HydraGNNConfig(MLIPBackendConfig):
         for name in ("energy-convention.json", "newhead.json"):
             if (self.logdir / name).is_file():
                 files.append(self.logdir / name)
+        if convention:
+            # The loader checks the training-reference snapshot against the convention. Hash
+            # all of it, so a deleted or edited file changes the identity (or, for an absent
+            # or empty snapshot, leaves a path that is not a file and is refused).
+            snapshot = self.logdir / "training-reference"
+            snapshot_files = sorted(p for p in snapshot.rglob("*") if p.is_file())
+            files += snapshot_files or [snapshot]
+            files += [
+                self.logdir / name for name in convention.get("inference_artifact_sha256", {})
+            ]
         if self.newhead_ft_config is not None:
             files.append(self.newhead_ft_config)
         return sorted(set(files))

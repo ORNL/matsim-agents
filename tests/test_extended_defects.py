@@ -35,6 +35,7 @@ from matsim_agents.science.extended_defects.sinks import (
 from matsim_agents.science.extended_defects.stacking_faults import (
     faulted_cell,
     gamma_line,
+    gamma_surface,
     oriented_cubic,
 )
 from matsim_agents.science.extended_defects.surfaces import build_slab, surface_energy_series
@@ -126,7 +127,30 @@ def test_slab_validation():
     assert len(slab.constraints[0].index) == 2 * len(slab) // 6
 
 
+def test_slab_with_inequivalent_faces_is_refused():
+    # B2 (001): stoichiometric, but one face is Cs and the other Cl.
+    b2 = bulk("CsCl", "cesiumchloride", a=4.12)
+    assert sorted(b2.get_chemical_symbols()) == ["Cl", "Cs"]
+    with pytest.raises(ValueError, match="not equivalent"):
+        surface_energy_series(b2, (0, 0, 1), [3, 4, 5], emt_relax, 0.0)
+
+
 # ── stacking faults ───────────────────────────────────────────────────────── #
+
+
+@pytest.mark.parametrize("failing", [(0, 0), (1, 1)])
+def test_gamma_surface_refuses_unconverged_points(failing):
+    cell = oriented_cubic("Cu", "fcc", A_CU, [[1, -1, 0], [1, 1, -2], [1, 1, 1]], (1, 1, 3))
+    calls = {"n": 0}
+
+    def relax(atoms):
+        i, j = divmod(calls["n"], 2)
+        calls["n"] += 1
+        return atoms, float(i + j), (i, j) != failing
+
+    with pytest.raises(RuntimeError, match=rf"\({failing[0]}, {failing[1]}\)") as err:
+        gamma_surface(cell, relax, n_a=2, n_b=2)
+    assert ("reference" in str(err.value)) == (failing == (0, 0))
 
 
 def test_fcc_intrinsic_stacking_fault_along_112():
@@ -164,6 +188,22 @@ def test_bcc_half_111_loop_construction_counts():
     assert len(sia.atoms) == len(host) + sia.n_defects
     with pytest.raises(ValueError):
         build_prismatic_loop(host, 2 * b, 4.5, "interstitial")  # not the column period
+
+
+def test_interstitial_column_straddling_the_boundary_is_filled_at_its_own_midpoint():
+    # SC column at z = 0, 3, 6, 9 in a 12 A cell; centre 11.5 lies between 9 and the image
+    # of 0 (at 12). The new atom belongs at 10.5, not at the wrapped average (9 + 0) / 2.
+    from ase import Atoms
+
+    a = 3.0
+    host = Atoms("Cu", positions=[[0, 0, 0]], cell=[a, a, a], pbc=True).repeat((5, 5, 4))
+    centre = np.array([0.0, 0.0, 11.5])
+    loop = build_prismatic_loop(
+        host, [0, 0, a], 0.5, "interstitial", center_A=centre, min_separation_A=1.0
+    )
+    assert loop.n_defects == 1
+    z = loop.atoms.positions[loop.inserted_indices[0]]
+    assert z == pytest.approx([0.0, 0.0, 10.5], abs=1e-9)
 
 
 def test_fcc_loop_formation_energy_is_positive_after_relaxation():

@@ -168,19 +168,31 @@ def gamma_line(
 def gamma_surface(
     atoms: Atoms, relax_fn: RelaxFn, *, n_a: int = 8, n_b: int = 8
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Gamma (J/m^2) on an ``n_a x n_b`` grid over the in-plane cell, and the slips (A)."""
+    """Gamma (J/m^2) on an ``n_a x n_b`` grid over the in-plane cell, and the slips (A).
+
+    Raises ``RuntimeError`` naming the slips whose relaxation did not converge: the arrays
+    carry no per-point flag, and every point is referenced to the unslipped cell.
+    """
     cell = np.asarray(atoms.cell)
     area = fault_area_A2(atoms)
     gammas = np.zeros((n_a, n_b))
     slips = np.zeros((n_a, n_b, 2))
     e0 = None
+    failed: list[str] = []
     for i in range(n_a):
         for j in range(n_b):
             s = (i / n_a) * cell[0, :2] + (j / n_b) * cell[1, :2]
-            _, energy, _ = relax_fn(faulted_cell(atoms, s))
+            _, energy, ok = relax_fn(faulted_cell(atoms, s))
+            if not ok:
+                failed.append(f"({i}, {j})")
             e0 = energy if e0 is None else e0
             gammas[i, j] = j_per_m2((energy - e0) / area)
             slips[i, j] = s
+    if failed:
+        raise RuntimeError(
+            f"gamma-surface relaxation did not converge at grid points {', '.join(failed)}"
+            + (" including the reference (0, 0)" if failed[0] == "(0, 0)" else "")
+        )
     return gammas, slips
 
 

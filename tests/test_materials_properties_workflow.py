@@ -345,6 +345,33 @@ def test_unverified_hydragnn_source_disables_reuse(tmp_path, monkeypatch):
     assert identity is None and "uncommitted changes" in reason
 
 
+def test_training_snapshot_is_part_of_the_reuse_identity(tmp_path, monkeypatch):
+    from matsim_agents.backends.mlip import hydragnn_source
+    from matsim_agents.workflows.materials_properties.runner import _mlip_identity
+
+    monkeypatch.setattr(hydragnn_source, "verify_hydragnn_source", lambda logdir: {"commit": "c"})
+    logdir = tmp_path / "logdir"
+    snapshot = logdir / "training-reference"
+    snapshot.mkdir(parents=True)
+    (logdir / "config.json").write_text("{}")
+    (logdir / "model.pk").write_bytes(b"weights")
+    (logdir / "energy-convention.json").write_text(json.dumps({"checkpoint": "model.pk"}))
+    for name in ("energy-convention.json", "elemental-references.json", "formation.extxyz"):
+        (snapshot / name).write_text(name)
+    mlip = {"backend": "hydragnn", "logdir": str(logdir), "inference_head": "OMat24"}
+    before, reason = _mlip_identity(mlip)
+    assert reason is None
+    (snapshot / "formation.extxyz").write_text("edited")
+    edited, _ = _mlip_identity(mlip)
+    assert edited is not None and edited != before
+    (snapshot / "elemental-references.json").unlink()
+    assert _mlip_identity(mlip)[0] not in (None, before, edited)
+    for path in snapshot.iterdir():
+        path.unlink()
+    identity, reason = _mlip_identity(mlip)
+    assert identity is None and "training-reference" in reason
+
+
 def test_qha_drops_volumes_whose_mode_analysis_reports_problems(monkeypatch):
     from types import SimpleNamespace
 

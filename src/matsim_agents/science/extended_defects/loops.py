@@ -110,7 +110,9 @@ def build_prismatic_loop(
                 raise ValueError(
                     "column spacing is not |b|: b must be the shortest translation along the column"
                 )
-            pos = (perfect.positions[lo] + perfect.positions[hi]) / 2
+            # lo and hi are neighbours in the minimum-image frame about the centre; their
+            # wrapped positions can sit on opposite sides of the cell, so average there.
+            pos = center + (rel[lo] + rel[hi]) / 2
         new_positions.append(pos)
         new_symbols.append(symbols[col[0]])
     if kind == "vacancy":
