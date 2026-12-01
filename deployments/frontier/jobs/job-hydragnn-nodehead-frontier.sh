@@ -11,10 +11,10 @@
 # trained on an element subset of the OMat24 pretraining data on its own labels, then the
 # extensivity gate (E/atom independent of supercell size, zero forces on perfect lattices).
 #
-#   PROJECT_ROOT=$PWD NODEHEAD_ELEMENTS="W Ta" NODEHEAD_GATE_ELEMENT=W NODEHEAD_GATE_LATTICE=bcc \
+#   PROJECT_ROOT=$PWD NODEHEAD_DATASET=/path/to/OMat24-v2.bp NODEHEAD_ELEMENTS="W Ta" NODEHEAD_GATE_ELEMENT=W NODEHEAD_GATE_LATTICE=bcc \
 #     NODEHEAD_GATE_A=3.165 sbatch -A <account> deployments/frontier/jobs/job-hydragnn-nodehead-frontier.sh
 #
-# Optional: NODEHEAD_DATASET (ADIOS .bp), NODEHEAD_OUT, NODEHEAD_BATCH, NODEHEAD_LAYERS,
+# Optional: NODEHEAD_OUT, NODEHEAD_BATCH, NODEHEAD_LAYERS,
 # NODEHEAD_MAX_NEIGHBOURS, NODEHEAD_SEED, and NODEHEAD_STRATEGIES ("frozen", "unfrozen" or
 # "frozen unfrozen"). Each strategy trains concurrently on its own GCD into
 # NODEHEAD_OUT/model-<strategy>, with NODEHEAD_EPOCHS_<strategy> and NODEHEAD_LR_<strategy>.
@@ -35,7 +35,7 @@ ELEMENTS=${NODEHEAD_ELEMENTS:?set NODEHEAD_ELEMENTS, e.g. "W Ta"}
 GATE_ELEMENT=${NODEHEAD_GATE_ELEMENT:?set NODEHEAD_GATE_ELEMENT}
 GATE_LATTICE=${NODEHEAD_GATE_LATTICE:?set NODEHEAD_GATE_LATTICE}
 GATE_A=${NODEHEAD_GATE_A:?set NODEHEAD_GATE_A}
-DATASET=${NODEHEAD_DATASET:-/lustre/orion/lrn110/world-shared/adios-files/v2/OMat24-v2.bp}
+DATASET=${NODEHEAD_DATASET:?set NODEHEAD_DATASET to the HydraGNN ADIOS dataset (.bp), e.g. OMat24-v2.bp}
 OUT=${NODEHEAD_OUT:-$PROJ/runs/hydragnn-nodehead/omat24-${ELEMENTS// /}}
 STRATEGIES=${NODEHEAD_STRATEGIES:-frozen}
 declare -A EPOCHS=([frozen]=${NODEHEAD_EPOCHS_frozen:-25} [unfrozen]=${NODEHEAD_EPOCHS_unfrozen:-12})
