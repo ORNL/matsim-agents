@@ -28,6 +28,7 @@ import numpy as np
 from ase import Atoms
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from matsim_agents.core.seeding import numpy_rng
 from matsim_agents.science.alloy_thermo.hamiltonians import LatticeHamiltonian, species_index
 from matsim_agents.science.kinetics.rates import KB_EV_PER_K
 from matsim_agents.science.structures.alloys import (
@@ -138,7 +139,7 @@ def run_monte_carlo(
     index = species_index(atoms, species)
     n = len(index)
     k = len(species)
-    rng = np.random.default_rng(settings.seed)
+    rng = numpy_rng(settings.seed, "alloy-monte-carlo")
     problems: list[str] = []
     if settings.ensemble == "canonical" and len(set(index.tolist())) < 2:
         raise ValueError("canonical swaps need at least two species present")
