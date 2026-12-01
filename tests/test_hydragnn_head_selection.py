@@ -119,7 +119,10 @@ def test_unmarked_relaxation_rejects_fitted_offsets_before_loading(
     logdir.mkdir()
     (logdir / "config.json").write_text("{}")
     if metadata_name is not None:
-        (logdir / metadata_name).write_text(json.dumps({"reference_energies": {"Si": -1}}))
+        metadata = {"reference_energies": {"Si": -1}}
+        if metadata_name == "newhead.json":  # a newhead.json always records the conditioning
+            metadata.update({"head_index": 7, "charge": 0.0, "spin": 0.0})
+        (logdir / metadata_name).write_text(json.dumps(metadata))
     inference = ModuleType("inference_random_structures")
     loaded = []
 
