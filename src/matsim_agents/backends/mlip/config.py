@@ -197,8 +197,15 @@ class MLIPBackendConfig(BaseModel, ABC):
         return []
 
     def with_resolved_paths(self, base: Path) -> MLIPBackendConfig:
-        """This configuration with relative local paths resolved against ``base``."""
+        """This configuration with relative local paths resolved against ``base``.
+
+        Charge and spin the user left unset stay unset, so the reparse can adopt a model's
+        recorded conditioning that only becomes reachable once the paths are resolved.
+        """
         raw = self.model_dump(mode="json")
+        for name in ("charge", "spin"):
+            if name in raw and name not in self.model_fields_set:
+                del raw[name]
         return parse_mlip_config(type(self).resolve_paths(raw, Path(base)))
 
     def check_loadable(self) -> None:
@@ -337,6 +344,37 @@ class HydraGNNConfig(MLIPBackendConfig):
         resolve_hydragnn_inference_head(data.get("inference_head"))
         data["inference_head"] = HYDRAGNN_INFERENCE_HEAD
         return data
+
+    @model_validator(mode="after")
+    def _adopt_recorded_conditioning(self) -> HydraGNNConfig:
+        """Take an unset charge/spin from the fine-tuned head's ``newhead.json``.
+
+        The value is filled in at parse time so that copies and dump/reparse round trips (which
+        mark every field as set) carry the model's own conditioning rather than the 0.0 default.
+        It is not marked as set: the calculator still rejects only an explicit conflicting value.
+        """
+        missing = [name for name in ("charge", "spin") if name not in self.model_fields_set]
+        if not missing:
+            return self
+        newhead = Path(self.newhead_ft_config or self.logdir / "newhead.json")
+        try:
+            text = newhead.read_text() if newhead.is_file() else None
+        except OSError:
+            # Unreadable here (e.g. another project's directory): loading the model reports it.
+            return self
+        if text is None:
+            return self
+        try:
+            recorded = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{newhead} is not valid JSON: {exc}") from exc
+        if not isinstance(recorded, dict):
+            raise ValueError(f"{newhead} must hold a JSON object")
+        for name in missing:
+            if recorded.get(name) is None:
+                raise ValueError(f"{newhead} does not record {name!r}; retrain the head")
+            self.__dict__[name] = float(recorded[name])
+        return self
 
     def required_paths(self) -> list[Path]:
         return [self.logdir, *super().required_paths()]

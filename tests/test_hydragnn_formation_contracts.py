@@ -168,7 +168,7 @@ def test_single_head_resume_loads_readout_after_surgery(monkeypatch):
         trained.weight.fill_(9)
         trained.bias.fill_(-3)
     rebuilt = torch.nn.Linear(1, 1)
-    monkeypatch.setattr(trainer, "apply_newhead_surgery", lambda *_args, **kw: rebuilt)
+    monkeypatch.setattr(trainer, "rebuild_single_head", lambda *_args, **kw: rebuilt)
     model = trainer._resume_single_head_model(
         None, trained.state_dict(), {}, ft_repo=None, freeze_mode="none"
     )
@@ -261,18 +261,29 @@ def test_finetune_protocol_is_recorded_and_still_restores(tmp_path, training_inp
 
 
 @pytest.mark.parametrize(
-    "head_index,resumed,expected",
-    [(7, False, "pretrained"), (7, True, "resumed")],
+    "readout,resumed,head_init,pretrained_heads",
+    [
+        ("graph", False, "pretrained", ["OMat24"]),
+        ("graph", True, "resumed", ["OMat24"]),
+        ("node_sum", False, "new", []),
+        ("node_sum", True, "resumed", []),
+    ],
 )
-def test_newhead_protocol_distinguishes_resumed_readout(tmp_path, head_index, resumed, expected):
+def test_newhead_protocol_records_how_the_energy_head_was_initialized(
+    tmp_path, readout, resumed, head_init, pretrained_heads
+):
     from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import _finetune_protocol
 
     record = _finetune_protocol(
-        "lora", head_index, "none", resumed_from=tmp_path if resumed else None
+        "lora", 7, "none", readout=readout, resumed_from=tmp_path if resumed else None
     )
-    assert record["head_init"] == expected
+    assert record["head_init"] == head_init
+    assert record["pretrained_heads"] == pretrained_heads
+    assert record["backbone_from"] == ["OMat24"]
+    assert record["energy_readout"] == readout
     assert record.get("resumed_from") == (str(tmp_path) if resumed else None)
-    assert record["pretrained_heads"] == ["OMat24"]
+    with pytest.raises(ValueError, match="readout"):
+        _finetune_protocol("lora", 7, "none", readout="mean", resumed_from=None)
 
 
 def test_missing_elements_and_double_wrapping_fail(tmp_path, training_inputs):
@@ -387,7 +398,8 @@ def test_auto_newhead_reload_restores_totals(
         },
     }
     (model_dir / "config.json").write_text(json.dumps(config))
-    (model_dir / "newhead.json").write_text(json.dumps({"ft_config": {}, "head_index": 7}))
+    newhead = {"ft_config": {}, "head_index": 7, "energy_readout": "graph", "max_neighbours": 20}
+    (model_dir / "newhead.json").write_text(json.dumps({**newhead, "charge": 0.0, "spin": 0.0}))
     create = ModuleType("hydragnn.models.create")
     create.create_model_config = lambda **kw: model
     precision = ModuleType("hydragnn.train.train_validate_test")

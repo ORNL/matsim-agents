@@ -32,6 +32,7 @@ from matsim_agents.backends.mlip.config import (
     parse_mlip_config,
 )
 from matsim_agents.backends.mlip.devices import default_torch_device
+from matsim_agents.backends.mlip.hydragnn_newhead import newhead_field
 from matsim_agents.backends.mlip.uma_artifacts import (
     load_uma_predict_unit_from_bundle,
     resolve_uma_artifact_bundle,
@@ -200,6 +201,22 @@ def _branch_7_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
     return restore_hydragnn_total_energy(calculator, logdir, cfg.checkpoint)
 
 
+def _newhead_conditioning(cfg: HydraGNNConfig, newhead: dict) -> tuple[float, float]:
+    """The charge/spin a fine-tuned head was trained with; a conflicting explicit value fails."""
+    conditioning = []
+    for name in ("charge", "spin"):
+        value = float(getattr(cfg, name))
+        recorded = newhead_field(newhead, name)
+        if name in cfg.model_fields_set and value != float(recorded):
+            raise ValueError(
+                f"{cfg.newhead_ft_config} was trained with {name}={recorded}; "
+                f"the config asks for {name}={value}"
+            )
+        value = float(recorded)
+        conditioning.append(value)
+    return conditioning[0], conditioning[1]
+
+
 def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
     """Calculator for a finetune_hydragnn_newhead model (single head initialised from branch-7).
 
@@ -216,20 +233,24 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
     from hydragnn.models.create import create_model_config
     from hydragnn.train.train_validate_test import resolve_precision
 
-    from matsim_agents.backends.mlip.hydragnn_newhead import apply_newhead_surgery
+    from matsim_agents.backends.mlip.hydragnn_newhead import rebuild_single_head
 
     with open(config_path) as f:
         hcfg = json.load(f)
+    with open(cfg.newhead_ft_config) as f:
+        newhead = json.load(f)
+    charge, spin = _newhead_conditioning(cfg, newhead)
 
     # vesin's neighbor-list builder (via RadiusGraphPBC) requires a strict
     # Python float cutoff; HydraGNN configs commonly store radius as an int.
     radius = float(
         cfg.radius if cfg.radius is not None else hcfg["NeuralNetwork"]["Architecture"]["radius"]
     )
-    max_neighbours = (
+    # The graphs the head was trained on set the default neighbour cap.
+    max_neighbours = int(
         cfg.max_neighbours
         if cfg.max_neighbours is not None
-        else hcfg["NeuralNetwork"]["Architecture"]["max_neighbours"]
+        else newhead_field(newhead, "max_neighbours")
     )
     device = torch.device(default_torch_device())
 
@@ -251,14 +272,12 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
     torch.set_default_dtype(param_dtype)
     model = model.to(dtype=param_dtype, device=device)
 
-    with open(cfg.newhead_ft_config) as f:
-        newhead = json.load(f)
     if newhead.get("head_index") != HYDRAGNN_INFERENCE_HEAD_INDEX:
         raise ValueError(
             f"{cfg.newhead_ft_config}: head_index={newhead.get('head_index')!r}; only models "
             "fine-tuned from branch-7 (OMat24) are allowed"
         )
-    model = apply_newhead_surgery(model, newhead["ft_config"], ft_repo=cfg.ft_repo, freeze=False)
+    model = rebuild_single_head(model, newhead, ft_repo=cfg.ft_repo)
     torch.set_default_dtype(param_dtype)
     model = model.to(dtype=param_dtype, device=device)
     if cfg.checkpoint:
@@ -281,8 +300,8 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
         max_neighbours=max_neighbours,
         param_dtype=param_dtype,
         device=device,
-        charge=cfg.charge,
-        spin=cfg.spin,
+        charge=charge,
+        spin=spin,
         autocast_dtype=autocast_dtype,
     )
     return restore_hydragnn_total_energy(calculator, logdir, cfg.checkpoint)
