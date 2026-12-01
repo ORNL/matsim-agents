@@ -371,8 +371,9 @@ class HydraGNNConfig(MLIPBackendConfig):
         if not isinstance(recorded, dict):
             raise ValueError(f"{newhead} must hold a JSON object")
         for name in missing:
-            if recorded.get(name) is not None:
-                self.__dict__[name] = float(recorded[name])
+            if recorded.get(name) is None:
+                raise ValueError(f"{newhead} does not record {name!r}; retrain the head")
+            self.__dict__[name] = float(recorded[name])
         return self
 
     def required_paths(self) -> list[Path]:

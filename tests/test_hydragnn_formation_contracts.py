@@ -387,7 +387,8 @@ def test_auto_newhead_reload_restores_totals(
         },
     }
     (model_dir / "config.json").write_text(json.dumps(config))
-    (model_dir / "newhead.json").write_text(json.dumps({"ft_config": {}, "head_index": 7}))
+    newhead = {"ft_config": {}, "head_index": 7, "energy_readout": "graph", "max_neighbours": 20}
+    (model_dir / "newhead.json").write_text(json.dumps({**newhead, "charge": 0.0, "spin": 0.0}))
     create = ModuleType("hydragnn.models.create")
     create.create_model_config = lambda **kw: model
     precision = ModuleType("hydragnn.train.train_validate_test")

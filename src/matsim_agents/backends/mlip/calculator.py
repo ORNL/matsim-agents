@@ -32,6 +32,7 @@ from matsim_agents.backends.mlip.config import (
     parse_mlip_config,
 )
 from matsim_agents.backends.mlip.devices import default_torch_device
+from matsim_agents.backends.mlip.hydragnn_newhead import newhead_field
 from matsim_agents.backends.mlip.uma_artifacts import (
     load_uma_predict_unit_from_bundle,
     resolve_uma_artifact_bundle,
@@ -205,14 +206,13 @@ def _newhead_conditioning(cfg: HydraGNNConfig, newhead: dict) -> tuple[float, fl
     conditioning = []
     for name in ("charge", "spin"):
         value = float(getattr(cfg, name))
-        recorded = newhead.get(name)
-        if recorded is not None:
-            if name in cfg.model_fields_set and value != float(recorded):
-                raise ValueError(
-                    f"{cfg.newhead_ft_config} was trained with {name}={recorded}; "
-                    f"the config asks for {name}={value}"
-                )
-            value = float(recorded)
+        recorded = newhead_field(newhead, name)
+        if name in cfg.model_fields_set and value != float(recorded):
+            raise ValueError(
+                f"{cfg.newhead_ft_config} was trained with {name}={recorded}; "
+                f"the config asks for {name}={value}"
+            )
+        value = float(recorded)
         conditioning.append(value)
     return conditioning[0], conditioning[1]
 
@@ -250,7 +250,7 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
     max_neighbours = int(
         cfg.max_neighbours
         if cfg.max_neighbours is not None
-        else newhead.get("max_neighbours", hcfg["NeuralNetwork"]["Architecture"]["max_neighbours"])
+        else newhead_field(newhead, "max_neighbours")
     )
     device = torch.device(default_torch_device())
 

@@ -74,6 +74,7 @@ from matsim_agents.backends.mlip.hydragnn_newhead import (
     keep_only_branch_7,
     load_update_model,
     newhead_activations,
+    newhead_field,
     newhead_readout,
     rebuild_single_head,
     set_backbone_activation,
@@ -620,7 +621,7 @@ def finetune_hydragnn_newhead(
         if readout == NODE_SUM_READOUT:
             node_head_layers = resume_metadata["node_head"]["dim_headlayers"]
         if max_neighbours is None:
-            max_neighbours = resume_metadata.get("max_neighbours")
+            max_neighbours = newhead_field(resume_metadata, "max_neighbours")
         # The resumed weights were trained with these activations; keep them.
         resumed_acts = newhead_activations(resume_metadata)
         for name, given, kept in zip(

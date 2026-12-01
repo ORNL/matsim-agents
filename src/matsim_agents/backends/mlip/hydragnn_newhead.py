@@ -149,14 +149,32 @@ def set_backbone_activation(model, activation: str):
     return model
 
 
+def newhead_field(newhead: dict, key: str):
+    """A field every ``newhead.json`` written by ``finetune_hydragnn_newhead`` records.
+
+    Files that lack it come from an earlier fine-tuner and are refused, not given defaults.
+    """
+    if newhead.get(key) is None:
+        raise ValueError(f"newhead.json does not record {key!r}; retrain the head")
+    return newhead[key]
+
+
 def newhead_activations(newhead: dict) -> tuple[str, str]:
-    """``(head, backbone)`` activations a ``newhead.json`` declares (``pretrained`` if absent)."""
-    head = (newhead.get("node_head") or {}).get("activation", PRETRAINED_ACTIVATION)
-    backbone = newhead.get("backbone_activation", PRETRAINED_ACTIVATION)
+    """``(head, backbone)`` activations a ``newhead.json`` declares.
+
+    A node-sum model records both; a graph-readout model keeps the pretrained ones and must
+    record neither.
+    """
+    if newhead_readout(newhead) != NODE_SUM_READOUT:
+        if "node_head" in newhead or "backbone_activation" in newhead:
+            raise ValueError("node_head and backbone_activation apply only to node_sum models")
+        return PRETRAINED_ACTIVATION, PRETRAINED_ACTIVATION
+    node_head = newhead_field(newhead, "node_head")
+    if not isinstance(node_head, dict) or node_head.get("activation") is None:
+        raise ValueError("newhead.json does not record 'node_head.activation'; retrain the head")
+    head, backbone = node_head["activation"], newhead_field(newhead, "backbone_activation")
     check_activation(head, "newhead.json node_head.activation")
     check_activation(backbone, "newhead.json backbone_activation")
-    if newhead_readout(newhead) != NODE_SUM_READOUT and SILU_ACTIVATION in (head, backbone):
-        raise ValueError("activation changes apply only to node_sum models")
     return head, backbone
 
 
@@ -223,8 +241,8 @@ def structure_energies(pred, batch, num_graphs: int, readout: str):
 
 
 def newhead_readout(newhead: dict) -> str:
-    """The energy readout a ``newhead.json`` declares (``graph`` for older models)."""
-    readout = newhead.get("energy_readout", GRAPH_READOUT)
+    """The energy readout a ``newhead.json`` declares."""
+    readout = newhead_field(newhead, "energy_readout")
     if readout not in READOUTS:
         raise ValueError(f"newhead.json energy_readout must be one of {READOUTS}; got {readout!r}")
     return readout

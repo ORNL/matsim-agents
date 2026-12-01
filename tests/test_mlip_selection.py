@@ -204,7 +204,7 @@ def test_hydragnn_model_files_follow_the_declared_energy_convention(tmp_path):
     logdir.mkdir()
     for name in ("config.json", "epoch_7.pk"):
         (logdir / name).write_text(name)
-    (logdir / "newhead.json").write_text(json.dumps({"head_index": 7}))
+    (logdir / "newhead.json").write_text(json.dumps({"head_index": 7, "charge": 0.0, "spin": 0.0}))
     (logdir / "energy-convention.json").write_text(json.dumps({"checkpoint": "epoch_7.pk"}))
     snapshot = logdir / "training-reference"
     # No snapshot: listed as a path that is not a file, so callers refuse to pin the model.

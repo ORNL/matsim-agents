@@ -44,7 +44,8 @@ def test_readouts_reject_mismatched_shapes_and_unknown_names():
         structure_energies([torch.zeros(3, 1)], batch, 2, "graph")
     with pytest.raises(ValueError, match="energy readout"):
         structure_energies([torch.zeros(2, 1)], batch, 2, "mean")
-    assert newhead_readout({}) == "graph"
+    with pytest.raises(ValueError, match="does not record 'energy_readout'"):
+        newhead_readout({})  # an earlier fine-tuner's file is refused, not read as graph
     assert newhead_readout({"energy_readout": "node_sum"}) == "node_sum"
     with pytest.raises(ValueError):
         newhead_readout({"energy_readout": "mixture"})
@@ -315,19 +316,19 @@ def _fake_gfm():
     return model
 
 
-def _node_sum_newhead(**activations):
-    newhead = {"head_index": 7, "energy_readout": "node_sum", "node_head": {"dim_headlayers": [8]}}
-    if "head" in activations:
-        newhead["node_head"]["activation"] = activations["head"]
-    if "backbone" in activations:
-        newhead["backbone_activation"] = activations["backbone"]
-    return newhead
+def _node_sum_newhead(head="pretrained", backbone="pretrained"):
+    return {
+        "head_index": 7,
+        "energy_readout": "node_sum",
+        "node_head": {"dim_headlayers": [8], "activation": head},
+        "backbone_activation": backbone,
+    }
 
 
 @pytest.mark.parametrize(
     ("activations", "head_silu", "backbone_silu"),
     [
-        ({}, False, False),
+        ({"head": "pretrained", "backbone": "pretrained"}, False, False),
         ({"head": "silu", "backbone": "pretrained"}, True, False),
         ({"head": "pretrained", "backbone": "silu"}, False, True),
         ({"head": "silu", "backbone": "silu"}, True, True),
@@ -350,13 +351,24 @@ def test_rebuild_applies_the_recorded_activations(
 def test_activation_records_are_validated():
     from matsim_agents.backends.mlip.hydragnn_newhead import newhead_activations
 
-    assert newhead_activations({"energy_readout": "node_sum"}) == ("pretrained", "pretrained")
+    assert newhead_activations({"energy_readout": "graph"}) == ("pretrained", "pretrained")
+    # A node-sum record without its activations predates them and is refused.
+    with pytest.raises(ValueError, match="does not record 'node_head'"):
+        newhead_activations({"energy_readout": "node_sum"})
+    no_head_act = _node_sum_newhead()
+    del no_head_act["node_head"]["activation"]
+    with pytest.raises(ValueError, match="node_head.activation"):
+        newhead_activations(no_head_act)
+    no_backbone_act = _node_sum_newhead()
+    del no_backbone_act["backbone_activation"]
+    with pytest.raises(ValueError, match="does not record 'backbone_activation'"):
+        newhead_activations(no_backbone_act)
     with pytest.raises(ValueError, match="node_head.activation"):
         newhead_activations(_node_sum_newhead(head="gelu"))
     with pytest.raises(ValueError, match="backbone_activation"):
         newhead_activations(_node_sum_newhead(backbone="tanh"))
     with pytest.raises(ValueError, match="only to node_sum"):
-        newhead_activations({"backbone_activation": "silu"})
+        newhead_activations({"energy_readout": "graph", "backbone_activation": "silu"})
 
 
 def test_finetune_refuses_unknown_activation_before_any_work(tmp_path):
@@ -421,6 +433,31 @@ def test_recorded_conditioning_is_adopted_once_a_relative_logdir_resolves(tmp_pa
     explicit = parse_mlip_config({"backend": "hydragnn", "logdir": "model", "spin": 0.0})
     with pytest.raises(ValueError, match="trained with spin=1.0"):
         _newhead_conditioning(explicit.with_resolved_paths(config_dir), newhead)
+
+
+@pytest.mark.parametrize("dropped", ["charge", "spin"])
+def test_newhead_without_recorded_conditioning_is_refused(tmp_path, dropped):
+    from matsim_agents.backends.mlip.calculator import _newhead_conditioning
+    from matsim_agents.backends.mlip.config import parse_mlip_config
+
+    recorded = {"charge": 0.0, "spin": 1.0}
+    del recorded[dropped]
+    logdir = _newhead_logdir(tmp_path, **recorded)
+    with pytest.raises(ValueError, match=f"does not record '{dropped}'"):
+        parse_mlip_config({"backend": "hydragnn", "logdir": str(logdir)})
+    explicit = parse_mlip_config(
+        {"backend": "hydragnn", "logdir": str(logdir), "charge": 0.0, "spin": 1.0}
+    )
+    with pytest.raises(ValueError, match=f"does not record '{dropped}'"):
+        _newhead_conditioning(explicit, json.loads((logdir / "newhead.json").read_text()))
+
+
+def test_newhead_field_refuses_an_unrecorded_neighbour_cap():
+    from matsim_agents.backends.mlip.hydragnn_newhead import newhead_field
+
+    assert newhead_field({"max_neighbours": 20}, "max_neighbours") == 20
+    with pytest.raises(ValueError, match="does not record 'max_neighbours'"):
+        newhead_field({"head_index": 7}, "max_neighbours")
 
 
 def test_explicit_conflicting_conditioning_is_still_refused(tmp_path):
