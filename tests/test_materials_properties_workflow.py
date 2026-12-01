@@ -262,8 +262,11 @@ def test_agent_executor_runs_a_properties_task_with_the_run_mlip(tmp_path, monke
     from matsim_agents.agents.roles import executor
     from matsim_agents.agents.state import MatSimState, TaskSpec
 
+    monkeypatch.delenv("MATSIM_TEST_UNSET_LOGDIR", raising=False)
     path = tmp_path / "props.yaml"
     path.write_text(
+        # The run's selection replaces this block, so its unset variable must not matter.
+        "mlip: {backend: hydragnn, logdir: '${MATSIM_TEST_UNSET_LOGDIR}'}\n"
         "material: {symbol: Cu, lattice: fcc, lattice_parameter_A: 3.6}\n"
         "output_dir: run\n"
         "equilibrium: {supercell: [1, 1, 1]}\n"
@@ -292,9 +295,14 @@ def test_agent_executor_runs_a_properties_task_with_the_run_mlip(tmp_path, monke
     assert (tmp_path / "run" / "equilibrium.json").is_file()
 
 
-def test_model_identity_hashes_the_pinned_hydragnn_files(tmp_path):
+def test_model_identity_hashes_the_pinned_hydragnn_files(tmp_path, monkeypatch):
+    from matsim_agents.backends.mlip import hydragnn_source
     from matsim_agents.workflows.materials_properties.runner import _mlip_identity
 
+    commit = {"value": "a" * 40}
+    monkeypatch.setattr(
+        hydragnn_source, "verify_hydragnn_source", lambda logdir: {"commit": commit["value"]}
+    )
     logdir = tmp_path / "logdir"
     logdir.mkdir()
     (logdir / "config.json").write_text("{}")
@@ -309,14 +317,89 @@ def test_model_identity_hashes_the_pinned_hydragnn_files(tmp_path):
     (logdir / "model.pk").write_bytes(b"weights-2")  # retrained in place: same config
     second, _ = _mlip_identity(pinned)
     assert second["identifier"] == first["identifier"] and second != first
+    assert second["source"] == {"hydragnn_commit": "a" * 40}
+    commit["value"] = "b" * 40  # same files, different HydraGNN source: no reuse
+    third, _ = _mlip_identity(pinned)
+    assert third["files"] == second["files"] and third != second
 
 
-def test_fallback_planner_queues_properties_configs_and_skips_other_yaml(tmp_path):
+def test_unverified_hydragnn_source_disables_reuse(tmp_path, monkeypatch):
+    from matsim_agents.backends.mlip import hydragnn_source
+    from matsim_agents.workflows.materials_properties.runner import _mlip_identity
+
+    def refuse(logdir):
+        raise ValueError("HydraGNN at /x has uncommitted changes to tracked files")
+
+    monkeypatch.setattr(hydragnn_source, "verify_hydragnn_source", refuse)
+    logdir = tmp_path / "logdir"
+    logdir.mkdir()
+    (logdir / "config.json").write_text("{}")
+    (logdir / "model.pk").write_bytes(b"weights")
+    mlip = {
+        "backend": "hydragnn",
+        "logdir": str(logdir),
+        "inference_head": "OMat24",
+        "checkpoint": "model.pk",
+    }
+    identity, reason = _mlip_identity(mlip)
+    assert identity is None and "uncommitted changes" in reason
+
+
+def test_qha_drops_volumes_whose_mode_analysis_reports_problems(monkeypatch):
+    from types import SimpleNamespace
+
+    from matsim_agents.workflows.materials_properties import phonon_stage
+    from matsim_agents.workflows.materials_properties.config import PhononStage
+
+    stage = PhononStage(
+        supercell=[1, 1, 1],
+        qha_linear_strains=[-0.02, -0.01, 0.0, 0.01, 0.02, 0.03],
+        qha_temperatures_K=[300.0],
+    )
+    calls_made = {"n": 0}
+
+    def fake_modes(atoms, stage, calls):
+        calls_made["n"] += 1
+        flagged = calls_made["n"] == 4  # the third strained volume (strain 0)
+        fc = SimpleNamespace(problems=[], limitations=[], converged=True, calculations=1)
+        modes = SimpleNamespace(
+            problems=["2 soft imaginary modes dropped"] if flagged else [],
+            limitations=[],
+            n_imaginary=0,
+            kind="stable",
+            dynamically_stable=True,
+            real_frequencies_hz=[1e12, 2e12, 3e12],
+            frequencies_hz=[1e12, 2e12, 3e12],
+        )
+        return fc, modes
+
+    captured = {}
+
+    def fake_qha(inp, temperatures):
+        captured["volumes"] = len(inp.volumes)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(phonon_stage, "_modes", fake_modes)
+    monkeypatch.setattr(phonon_stage, "quasi_harmonic", fake_qha)
+    calls = SimpleNamespace(energy=lambda atoms: (-1.0, True))
+    from matsim_agents.workflows.materials_properties.config import MaterialSpec
+
+    out = phonon_stage.run_phonons(
+        MaterialSpec(symbol="Cu", lattice="fcc", lattice_parameter_A=3.6), 3.6, stage, calls
+    )
+    assert captured.get("volumes") == 5, out["problems"]
+    assert any("strain +0.000" in p and "soft imaginary" in p for p in out["problems"])
+    assert out["converged"] is False
+
+
+def test_fallback_planner_queues_properties_configs_and_skips_other_yaml(tmp_path, monkeypatch):
     from matsim_agents.agents.roles.planner import planner_node
     from matsim_agents.agents.state import MatSimState
 
+    monkeypatch.delenv("MATSIM_TEST_UNSET_LOGDIR", raising=False)
     good = tmp_path / "props.yaml"
     good.write_text(
+        "mlip: {backend: hydragnn, logdir: '${MATSIM_TEST_UNSET_LOGDIR}'}\n"
         "material: {symbol: Cu, lattice: fcc, lattice_parameter_A: 3.6}\noutput_dir: run\n"
     )
     other = tmp_path / "other.yaml"

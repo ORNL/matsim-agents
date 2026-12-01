@@ -100,8 +100,7 @@ def _run_properties(task, mlip: MLIPConfig, remaining: list, iteration: int) -> 
             "pending_tasks": remaining,
             "messages": [AIMessage(content="[executor] properties task without config_path")],
         }
-    cfg = load_materials_properties_config(task.config_path)
-    cfg = cfg.model_copy(update={"mlip": mlip.model_dump(mode="json")})
+    cfg = load_materials_properties_config(task.config_path, mlip=mlip.model_dump(mode="json"))
     summary = run_properties(cfg, log=lambda _line: None)
     stages = ", ".join(
         f"{s['name']}={s['status']}" + ("" if s["converged"] is not False else " (unconverged)")

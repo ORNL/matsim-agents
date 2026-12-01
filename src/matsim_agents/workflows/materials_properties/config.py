@@ -8,6 +8,7 @@ when that stage is disabled).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -204,13 +205,16 @@ class MaterialsPropertiesConfig(_Strict):
         return self
 
 
-def load_materials_properties_config(path: str | Path) -> MaterialsPropertiesConfig:
+def load_materials_properties_config(
+    path: str | Path, *, mlip: Mapping[str, Any] | None = None
+) -> MaterialsPropertiesConfig:
     """Read the YAML file; ``${VAR}`` expands from the environment and ``vars:``.
 
     The ``mlip`` block is validated with the backend's own config (so HydraGNN head and
     source checks apply), and ``output_dir`` resolves against the file's directory. A file
-    without an ``mlip`` block loads with an empty one, for callers that supply the model
-    (the agent executor uses the run's MLIP selection).
+    without an ``mlip`` block loads with an empty one. A caller that supplies the model (the
+    agent executor uses the run's MLIP selection) passes it as ``mlip``: the file's own block
+    is then neither expanded nor validated, so its unset variables do not matter.
     """
     import yaml
 
@@ -223,7 +227,10 @@ def load_materials_properties_config(path: str | Path) -> MaterialsPropertiesCon
     defaults = variable_defaults(data.get("vars"), source=path)
     body = {k: v for k, v in data.items() if k not in {"vars", "mlip"}}
     body = yaml.safe_load(expand_variables(yaml.safe_dump(body), defaults, source=path))
-    mlip = load_mlip_config(path).model_dump(mode="json") if "mlip" in data else {}
+    if mlip is not None:
+        mlip = dict(mlip)
+    else:
+        mlip = load_mlip_config(path).model_dump(mode="json") if "mlip" in data else {}
     out = Path(str(body.get("output_dir", "properties-output"))).expanduser()
     body["output_dir"] = out if out.is_absolute() else (path.parent / out).resolve()
     body["mlip"] = mlip

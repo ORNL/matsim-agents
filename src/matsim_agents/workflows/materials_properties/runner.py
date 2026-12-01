@@ -2,13 +2,14 @@
 
 Each finished stage is appended to ``stages.jsonl`` (a ``KeyedResultLog``) under a key that
 hashes the stage settings, the material, the MLIP config, the model's identity (its
-identifier and the SHA-256 of every file that determines its predictions) and the lattice
+identifier, the SHA-256 of every file that determines its predictions and, for HydraGNN, the
+verified source commit) and the lattice
 parameter the stage was built at. A rerun with the same inputs skips finished stages; a
 changed setting misses and reruns. A stage that raises is recorded as an error in the
 summary and is not cached; the stages after it still run, except that nothing runs without
 the equilibrium stage. When the model cannot be identified (a HydraGNN logdir whose
-checkpoint is only chosen at load time, or an injected calculator without
-``model_identity``) nothing is reused.
+checkpoint is only chosen at load time, a HydraGNN checkout that is not the recorded clean
+commit, or an injected calculator without ``model_identity``) nothing is reused.
 """
 
 from __future__ import annotations
@@ -135,9 +136,14 @@ def _mlip_identity(mlip: dict[str, Any]) -> tuple[dict[str, Any] | None, str | N
     missing = [str(p) for p in files if not p.is_file()]
     if missing:
         return None, f"model files not found: {', '.join(missing)}"
+    try:
+        source = backend.model_source()
+    except (ValueError, OSError, ImportError) as error:
+        return None, f"model source not verified: {error}"
     return {
         "identifier": backend.model_identifier(),
         "files": {str(p): sha256_file(p) for p in files},
+        "source": source,
     }, None
 
 

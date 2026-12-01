@@ -231,3 +231,43 @@ def test_sigma5_tilt_bicrystal_and_energy():
     assert len(res.trials) == 4
     assert 0.2 < res.best.gamma_J_m2 < 2.0
     assert res.best.gamma_J_m2 == min(t.gamma_J_m2 for t in res.trials if t.converged)
+
+
+def _interface_environments(atoms, nn, window):
+    """Per-interface multisets of (distance to the interface, sorted neighbour distances)."""
+    from ase.neighborlist import neighbor_list
+
+    height = float(atoms.cell[2, 2]) / 2
+    i, d = neighbor_list("id", atoms, 1.6 * nn)
+    shells = [tuple(sorted(np.round(d[i == k], 3))) for k in range(len(atoms))]
+    out = {}
+    for name, plane in (("internal", height), ("periodic", 0.0)):
+        dz = np.mod(atoms.positions[:, 2] - plane + height, 2 * height) - height
+        out[name] = sorted(
+            (round(abs(float(z)), 3), shells[k]) for k, z in enumerate(dz) if abs(z) < window
+        )
+    return out
+
+
+@pytest.mark.parametrize(
+    ("lattice", "a"), [("sc", 2.5), ("bcc", 3.17), ("fcc", A_CU)], ids=["sc", "bcc", "fcc"]
+)
+def test_both_tilt_boundaries_are_equivalent(lattice, a):
+    from matsim_agents.science.extended_defects.grain_boundaries import (
+        nearest_neighbour_distance_A,
+    )
+
+    nn = nearest_neighbour_distance_A(lattice, a)
+    build = lambda shift: build_symmetric_tilt_bicrystal(  # noqa: E731
+        "W", lattice, a, [0, 0, 1], [3, 1, 0], size=(1, 1, 4), shift_A=shift
+    )
+    window = 1.5 * nn
+    zero = _interface_environments(build((0.0, 0.0)), nn, window)
+    assert zero["internal"] and zero["internal"] == zero["periodic"]
+    # No atom on either mirror plane: the nearest planes sit one half-gap away.
+    assert min(e[0] for e in zero["internal"]) > 0.1
+    # With an in-plane shift the second boundary is the first at the opposite shift.
+    shift = (0.3 * a, 0.2 * a)
+    plus = _interface_environments(build(shift), nn, window)
+    minus = _interface_environments(build((-shift[0], -shift[1])), nn, window)
+    assert plus["periodic"] == minus["internal"]

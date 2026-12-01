@@ -2,9 +2,13 @@
 
 Grain A is oriented with x along the tilt axis and z along the boundary-plane normal (hkl).
 Grain B is its mirror image through the boundary plane, which for a symmetric tilt boundary is
-the same as rotating by the misorientation about x. Stacking A and B along z in a fully periodic
-cell gives two equivalent boundaries, so
-``gamma_GB = (E - N e_bulk) / (2 A)``.
+the same as rotating by the misorientation about x. Grain A is centred in its slab, so that both
+interfaces of the periodic A|B stack are cut midway between atomic planes (no atom on either
+mirror plane). Cubic lattices are centrosymmetric, so inversion maps one interface onto the
+other: at zero in-plane shift the two boundaries are equivalent and
+``gamma_GB = (E - N e_bulk) / (2 A)`` is the energy of one. With an in-plane shift s of B,
+the second boundary is the first at shift -s, so gamma is the mean of gamma(s) and gamma(-s);
+the scan's minimum is exact whenever the gamma surface is symmetric about the shift.
 
 Grain-boundary energies depend strongly on the rigid in-plane translation of B relative to A
 and on which atoms are removed where the grains overlap. Both are scanned here (a translation
@@ -106,12 +110,20 @@ def build_symmetric_tilt_bicrystal(
 ) -> Atoms:
     """Periodic bicrystal with two boundaries; B is A mirrored through z and shifted in-plane.
 
+    A occupies ``(g/2, h - g/2)`` of its slab height ``h``, where ``g`` is the interplanar gap
+    across the slab boundary, so both interfaces sit midway between atomic planes.
     ``overlap_A`` deletes one atom of every cross-boundary pair closer than it (default 0.4
     of the nearest-neighbour distance, i.e. near-duplicates only).
     """
     directions = tilt_directions(axis, normal)
     grain = oriented_cubic(symbol, lattice, lattice_parameter_A, directions, size)
     height = float(grain.cell[2, 2])
+    z = np.mod(grain.positions[:, 2], height)
+    z[z > height - 1e-8] -= height  # an atom on the top face belongs to the bottom plane
+    gap = height - float(z.max() - z.min())
+    centred = grain.positions.copy()
+    centred[:, 2] = z - z.min() + gap / 2
+    grain.positions = centred
     mirrored = grain.copy()
     pos = mirrored.positions
     pos[:, 2] = 2 * height - pos[:, 2]

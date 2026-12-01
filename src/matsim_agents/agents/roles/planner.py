@@ -59,7 +59,8 @@ def _fallback_tasks(objective: str) -> tuple[list[TaskSpec], list[str]]:
             tasks.append(TaskSpec(kind="relax", structure_path=tok))
         elif ext in {".yaml", ".yml"}:
             try:
-                load_materials_properties_config(tok)
+                # The executor replaces the file's mlip block with the run's selection.
+                load_materials_properties_config(tok, mlip={})
             except Exception as exc:  # noqa: BLE001 - any failure means "not runnable"
                 notes.append(f"{tok} is not a loadable materials-properties config ({exc!s})")
                 continue

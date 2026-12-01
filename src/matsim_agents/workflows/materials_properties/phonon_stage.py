@@ -69,6 +69,14 @@ def run_phonons(
             if not ok or not fc_s.converged or not modes_s.dynamically_stable:
                 problems.append(f"QHA strain {s:+.3f}: unconverged or unstable; volume dropped")
                 continue
+            if modes_s.problems:
+                # e.g. soft imaginary modes dropped from the spectrum: the free energy would
+                # be summed over an incomplete set of modes.
+                problems.append(
+                    f"QHA strain {s:+.3f}: mode analysis reported "
+                    f"{'; '.join(modes_s.problems)}; volume dropped"
+                )
+                continue
             points.append(
                 VolumePoint(
                     volume_A3=atoms.get_volume(),
