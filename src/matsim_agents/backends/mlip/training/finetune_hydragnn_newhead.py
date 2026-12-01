@@ -113,6 +113,10 @@ from matsim_agents.core.energy_conventions import (
     HYDRAGNN_PRETRAINING_LABEL,
 )
 from matsim_agents.core.seeding import seed_process
+from matsim_agents.core.source_provenance import (
+    matsim_agents_source_record,
+    write_matsim_agents_source_record,
+)
 
 log = logging.getLogger(__name__)
 
@@ -519,6 +523,7 @@ def _save_single_head_logdir(
     checkpoint_name: str,
     metadata: dict,
     source_record: dict,
+    code_record: dict,
 ) -> Path:
     """Write the checkpoint, the ORIGINAL GFM config, and ``newhead.json``."""
     import torch
@@ -529,6 +534,7 @@ def _save_single_head_logdir(
     shutil.copyfile(config_path, output_dir / "config.json")
     (output_dir / "newhead.json").write_text(json.dumps(metadata, indent=2))
     write_hydragnn_source_record(output_dir, source_record)
+    write_matsim_agents_source_record(output_dir, code_record)
     return ckpt_out
 
 
@@ -603,6 +609,7 @@ def finetune_hydragnn_newhead(
         raise ValueError(
             "pretraining subsets carry no per-atom moments; magnetic features need DFT magmoms"
         )
+    code_record = matsim_agents_source_record()  # the code that trains, before any work
     load_pretrained, freeze_mode = _STRATEGY_SPEC[strategy]
     head_index = _resolve_head_index(head)
 
@@ -869,6 +876,7 @@ def finetune_hydragnn_newhead(
         config_path=config_path,
         checkpoint_name=checkpoint_name,
         source_record=source_record,
+        code_record=code_record,
         metadata={
             "strategy": strategy,
             "head": GFM_HEAD_DATASETS[head_index],
