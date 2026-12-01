@@ -262,7 +262,8 @@ def test_single_head_calculator_preserves_precision_context(monkeypatch, precisi
         def to(self, _device):
             return self
 
-    def graph(atoms, *_args):
+    def graph(atoms, *_args, magmom):
+        assert magmom is None  # a non-magnetic model gets no moments
         return Graph(
             pos=torch.tensor(atoms.positions, dtype=dtype),
             cell=None,

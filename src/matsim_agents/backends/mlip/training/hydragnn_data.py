@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 from ase import Atoms
 
+from matsim_agents.backends.mlip.hydragnn_magnetic import labelled_moments
 from matsim_agents.core.seeding import numpy_rng
 
 _COMP_DIM = 118
@@ -55,8 +56,13 @@ def _reference_forces(atoms: Atoms) -> np.ndarray | None:
         return None
 
 
-def _atoms_to_data(atoms: Atoms, add_edges_pbc, dtype, charge: float, spin: float):
-    """Convert an ASE ``Atoms`` (with energy+forces) to a HydraGNN ``Data``."""
+def _atoms_to_data(
+    atoms: Atoms, add_edges_pbc, dtype, charge: float, spin: float, *, magnetic: bool = False
+):
+    """Convert an ASE ``Atoms`` (with energy+forces) to a HydraGNN ``Data``.
+
+    ``magnetic`` attaches the frame's DFT moments as ``data.magmom`` (refused if missing).
+    """
     import torch
     from torch_geometric.data import Data
 
@@ -83,6 +89,8 @@ def _atoms_to_data(atoms: Atoms, add_edges_pbc, dtype, charge: float, spin: floa
         energy=torch.tensor([float(energy)], dtype=dtype),
         forces=torch.tensor(forces, dtype=dtype),
     )
+    if magnetic:
+        data.magmom = torch.tensor(labelled_moments(atoms), dtype=dtype)
     return add_edges_pbc(data)
 
 

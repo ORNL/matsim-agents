@@ -32,7 +32,7 @@ from matsim_agents.backends.mlip.config import (
     parse_mlip_config,
 )
 from matsim_agents.backends.mlip.devices import default_torch_device
-from matsim_agents.backends.mlip.hydragnn_newhead import newhead_field
+from matsim_agents.backends.mlip.hydragnn_newhead import newhead_field, newhead_magnetic
 from matsim_agents.backends.mlip.uma_artifacts import (
     load_uma_predict_unit_from_bundle,
     resolve_uma_artifact_bundle,
@@ -62,16 +62,19 @@ def _build_single_head_calculator(
     spin,
     autocast_dtype=None,
     autocast_ctx=None,
+    magnetic=False,
 ):
     """ASE calculator for a single-branch HydraGNN whose only branch is (or derives from) branch-7.
 
     The model must already hold exactly one branch (see
     :func:`~matsim_agents.backends.mlip.hydragnn_newhead.keep_only_branch_7`).
-    Energy = ``model(data)[0]`` and forces = ``-dE/dx`` via autograd.
+    Energy = ``model(data)[0]`` and forces = ``-dE/dx`` via autograd. A ``magnetic`` model
+    is evaluated at the atoms' ``initial_magmoms``, which must be set.
     """
     import torch
     from ase.calculators.calculator import Calculator, all_changes
 
+    from matsim_agents.backends.mlip.hydragnn_magnetic import requested_moments
     from matsim_agents.backends.mlip.hydragnn_precision import hydragnn_autocast
     from matsim_agents.backends.mlip.relaxation import atoms_to_graph
 
@@ -91,13 +94,18 @@ def _build_single_head_calculator(
 
         def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
             super().calculate(atoms, properties, system_changes)
-            data = atoms_to_graph(atoms, self.graph_attr, radius, max_neighbours).to(device)
+            magmom = requested_moments(atoms) if magnetic else None
+            data = atoms_to_graph(atoms, self.graph_attr, radius, max_neighbours, magmom=magmom).to(
+                device
+            )
             # Keep float tensors on the model precision regardless of the ambient
             # default dtype at call time.
             data.pos = data.pos.to(param_dtype)
             if hasattr(data, "cell") and data.cell is not None:
                 data.cell = data.cell.to(param_dtype)
             data.x = data.x.to(param_dtype)
+            if magnetic:
+                data.magmom = data.magmom.to(param_dtype)
             data.pos.requires_grad_(True)
             ctx = (
                 autocast_ctx
@@ -252,6 +260,11 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
         if cfg.max_neighbours is not None
         else newhead_field(newhead, "max_neighbours")
     )
+    magnetic = newhead_magnetic(newhead)
+    if magnetic is not None and radius < magnetic["cutoff"]:
+        raise ValueError(
+            f"radius {radius} is below the magnetic cutoff {magnetic['cutoff']} it was trained with"
+        )
     device = torch.device(default_torch_device())
 
     # The model precision is dictated by the training config (the fp64 GFM
@@ -303,6 +316,7 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
         charge=charge,
         spin=spin,
         autocast_dtype=autocast_dtype,
+        magnetic=magnetic is not None,
     )
     return restore_hydragnn_total_energy(calculator, logdir, cfg.checkpoint)
 

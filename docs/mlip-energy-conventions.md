@@ -135,8 +135,9 @@ terms. Forces are still the negative position gradient of that energy.
   adds `Σ c_Z` once, so it returns the dataset's DFT total energies. Only the
   elements of the subset are covered.
 - **Recorded settings.** `newhead.json` records `head_index: 7`,
-  `energy_readout`, `max_neighbours`, `charge`, `spin`, and for `node_sum`
-  also `node_head` (layers and `activation`) and `backbone_activation`.
+  `energy_readout`, `max_neighbours`, `charge`, `spin`, `magnetic_features`
+  (`null` for a model without moment inputs), and for `node_sum` also
+  `node_head` (layers and `activation`) and `backbone_activation`.
   The activations are `pretrained` (the GFM's ReLU) or `silu`. They apply only
   to `node_sum`; a `graph` record that carries them is refused. A
   `newhead.json` that lacks any required field is refused with a request to
@@ -145,6 +146,46 @@ terms. Forces are still the negative position gradient of that energy.
   measures the spread of energy per atom and the largest force on perfect
   lattices of increasing size, fits an equation of state and reports test-split
   errors, with pretrained branch-7 as the baseline.
+
+#### Magnetic-moment inputs
+
+The graph-level `spin` in `graph_attr` is one number per structure, and
+OMat24 stores the same value for every frame. It cannot tell an
+antiferromagnet from a non-magnet. `finetune_hydragnn_newhead
+--magnetic-cutoff R` adds per-atom moments `m_i` as node inputs to the
+branch-7 backbone (`backends/mlip/hydragnn_magnetic.py`). Collinear moments
+are taken as vectors along `z`.
+
+- **Invariance.** The moments enter only through `|m_i|` and the channels
+  `c_i^k = Σ_j φ_k(r_ij) (m_i · m_j)` over the graph edges within `R`.
+  `φ_k` is a sine Bessel basis times a cosine cutoff, so the channels and
+  their position derivatives go to zero at `R`. These scalars do not change
+  under a joint rotation of lattice and spins, a rotation of the spins alone,
+  time reversal `m → −m`, atom permutation, or periodic translation. They do
+  separate ferromagnetic from antiferromagnetic order. The vector moments are
+  not fed into PaiNN's vector channel: that would tie spin directions to
+  lattice directions, as spin-orbit coupling does, and break the spin-rotation
+  and time-reversal symmetry.
+- **Injection.** After the graph conditioning of each message-passing layer,
+  the invariant node features gain `spin_mlp(f_i) ⊙ gate(h_i)`. `spin_mlp` has
+  no biases and its last layer starts at zero. The model therefore starts out
+  identical to the model without moments. A structure whose moments are all
+  zero keeps that output after training too. The new parameters
+  (`magnetic_conditioning`) are trained under both the `frozen` and the
+  `unfrozen` strategy. The energy depends on the positions through `c_i^k`,
+  so the forces include the moment term.
+- **Data.** Every training frame must carry its DFT per-atom moments
+  (`magmoms`, as an ASE calculator result or a per-atom array); a frame
+  without them is refused. The OMat24 subsets carry no moments, so
+  `--energy-labels pretraining` with magnetic features is refused.
+- **Inference.** The calculator evaluates the model at the moments set with
+  `atoms.set_initial_magnetic_moments(...)`. A magnetic model refuses atoms
+  without them; a non-magnetic state must pass zeros. The moments are inputs,
+  not predicted: the energy of each magnetic configuration (for example NM,
+  FM, AFM) is evaluated separately. The inference radius may not be below `R`.
+- **Recorded settings.** `magnetic_features` records `num_radial`, `cutoff`,
+  `hidden_dim` and `moment_scale` (moments are divided by it). A resume keeps
+  the recorded value and refuses a different one.
 
 ### UMA and MACE
 
@@ -184,5 +225,6 @@ raw MLIP totals, and never train one model on mixed QE and VASP labels.
 | HydraGNN OMat24 branch label (`E_VASP − Σ c_Z`, index 7) | numerically verified on the pretraining data |
 | HydraGNN formation fine-tuning and single restoration | software verified (CPU contract tests); GPU qualification pending |
 | HydraGNN `node_sum` readout and pretraining-label restoration | software verified (CPU contract tests); Frontier training and extensivity gate in progress |
+| HydraGNN magnetic-moment inputs (invariance, zero-moment identity, records) | software verified on a CPU model with the pinned forward loop; not yet run on the pinned PaiNN model or trained (no per-site DFT moments parsed yet) |
 | UMA `omat` scale (normalizer and element references) | verified from fairchem 2.25 source; not checked numerically because no UMA checkpoint is available on Frontier |
 | MACE foundation scale | software verified; not checked numerically here |

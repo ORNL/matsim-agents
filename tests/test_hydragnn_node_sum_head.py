@@ -338,6 +338,7 @@ def _node_sum_newhead(head="pretrained", backbone="pretrained"):
         "energy_readout": "node_sum",
         "node_head": {"dim_headlayers": [8], "activation": head},
         "backbone_activation": backbone,
+        "magnetic_features": None,
     }
 
 
