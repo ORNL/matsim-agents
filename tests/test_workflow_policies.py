@@ -814,3 +814,19 @@ def test_label_identity_keeps_distinct_spin_arrangements_on_one_geometry():
     # A nonmagnetic label keys by geometry alone.
     assert label_identity(state([0.0, 0.0, 0.0, 0.0])) == structure_identity(base)
     assert label_identity(paired) != structure_identity(base)
+
+
+def test_label_validation_rejects_malformed_or_nonfinite_moments():
+    atoms = Atoms("Nb2", positions=[[0, 0, 0], [2, 0, 0]], cell=[4, 4, 4], pbc=True)
+
+    def frame(moments, job):
+        return LabelledFrame(atoms, -1.0, np.zeros((2, 3)), None, job, 0, "qe", moments)
+
+    good = frame([1.0, -1.0], "good")
+    vector = frame([[0, 0, 1.0], [0, 0, -1.0]], "vector")
+    accepted, summary = validate_labelled_frames(
+        [good, vector, frame([[1.0, 0.0], [0.0, 1.0]], "n2"), frame([np.nan, 1.0], "nan")]
+    )
+    assert accepted == [good, vector]
+    assert summary.rejected == 2
+    assert all("DFT magmoms must be finite" in reason for reason in summary.rejection_reasons)

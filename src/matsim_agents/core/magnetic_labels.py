@@ -20,13 +20,19 @@ def dft_moments(atoms: Atoms) -> np.ndarray | None:
         raw = atoms.arrays["magmoms"]
     else:
         return None
-    moments = np.asarray(raw, dtype=float)
-    if moments.shape not in {(len(atoms),), (len(atoms), 3)} or not np.isfinite(moments).all():
+    return validated_moments(raw, len(atoms))
+
+
+def validated_moments(raw, n_atoms: int) -> np.ndarray:
+    """``raw`` as a float array, refused unless finite with shape ``(N,)`` or ``(N, 3)``."""
+    moments = np.array(raw, dtype=float)
+    if moments.shape not in {(n_atoms,), (n_atoms, 3)} or not np.isfinite(moments).all():
         raise ValueError(
-            f"DFT magmoms must be finite with shape ({len(atoms)},) or ({len(atoms)}, 3); "
+            f"DFT magmoms must be finite with shape ({n_atoms},) or ({n_atoms}, 3); "
             f"got shape {moments.shape}"
+            + ("" if np.isfinite(moments).all() else " with nonfinite values")
         )
-    return moments.copy()
+    return moments
 
 
 def evaluation_probe(atoms: Atoms) -> Atoms:
@@ -45,4 +51,4 @@ def evaluation_probe(atoms: Atoms) -> Atoms:
     return probe
 
 
-__all__ = ["dft_moments", "evaluation_probe"]
+__all__ = ["dft_moments", "evaluation_probe", "validated_moments"]

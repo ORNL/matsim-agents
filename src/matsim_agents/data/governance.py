@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from matsim_agents.core.energy_conventions import FORMATION_ENERGY_REFERENCE, native_total_energy
 from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.magnetic_labels import validated_moments
 
 
 class DatasetValidationSummary(BaseModel):
@@ -122,7 +123,8 @@ def label_identity(frame: Any) -> str:
     moments = _label_moments(frame, atoms)
     if moments is None:
         return structure_identity(atoms)
-    rounded = np.round(np.asarray(moments, dtype=float).reshape(len(atoms), -1), 3) + 0.0
+    # Malformed or nonfinite moments raise, so validate_labelled_frames rejects the label.
+    rounded = np.round(validated_moments(moments, len(atoms)).reshape(len(atoms), -1), 3) + 0.0
     if not rounded.any():
         return structure_identity(atoms)
     labels = [tuple(map(float, row)) for row in rounded]
