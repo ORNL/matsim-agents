@@ -176,7 +176,10 @@ def test_full_size_inputs_and_manifest(cfg, tmp_path):
             text = (Path(e["output_dir"]) / "pw.in").read_text()
             assert re.search(rf"\bnat\s*=\s*{e['qe_atoms']}\b", text)
             assert len(e["input_sha256"]) == 64
-            assert "HUBBARD {ortho-atomic}\n  U Cr-3d 3.0" in text
+            cr_types = set(re.findall(r"^  (Cr\d*)\s+\d", text, re.MULTILINE))
+            u_types = set(re.findall(r"^\s*U (Cr\d*)-3d\s+3\.0$", text, re.MULTILINE))
+            assert "HUBBARD {ortho-atomic}" in text
+            assert cr_types and u_types == cr_types
             assert e["settings"]["hubbard_u_eV"] == {"Cr": 3.0}
     afm = (Path(by_id["vacancy_antiferromagnetic"]["output_dir"]) / "pw.in").read_text()
     pols = [
