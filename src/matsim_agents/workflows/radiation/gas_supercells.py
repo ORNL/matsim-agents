@@ -273,9 +273,7 @@ def prepare_gas_campaign(
         ase_write(d / "structure.extxyz", ex.atoms, format="extxyz")
         composition = _composition(ex.atoms)
         structure_hubbard_u = {
-            symbol: value
-            for symbol, value in cfg.qe.hubbard_u_eV.items()
-            if symbol in composition
+            symbol: value for symbol, value in cfg.qe.hubbard_u_eV.items() if symbol in composition
         }
         structure_hubbard_manifold = {
             symbol: value
