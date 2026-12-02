@@ -370,6 +370,13 @@ def _pseudo_map(cfg: FullSupercellCampaign) -> dict[str, str]:
     return out
 
 
+NEB_SOURCE_DEFECT = {
+    "neb_vacancy": "vacancy",
+    "neb_interstitial": "interstitial",
+    "neb_recombination": "frenkel_pair",
+}
+
+
 def prepare_campaign(
     cfg: FullSupercellCampaign, root: str | os.PathLike, *, git_revision: str
 ) -> list[dict[str, Any]]:
@@ -518,6 +525,7 @@ def prepare_campaign(
                 "qe_atoms": len(pair.initial),
                 "n_images": cfg.qe.neb_images,
                 "magnetic_config": None,
+                "source_defect": NEB_SOURCE_DEFECT[key],
                 "output_dir": str(d),
                 "input_sha256": None,
                 "status": blocked or "PREPARED",
@@ -720,7 +728,26 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
             results[key]["missing_evidence"].append(
                 f"defect and pristine selected magnetic states are not comparable ({check.verdict})"
             )
-    report = {"campaign_id": entries[0]["campaign_id"], "structures": results}
+    handoffs: dict[str, Any] = {}
+    for entry in entries:
+        if entry.get("kind") != "neb":
+            continue
+        source = entry.get("source_defect")
+        evidence = selected.get(source)
+        ready = bool(results.get(source, {}).get("ready_for_review"))
+        handoffs[entry["calc_id"]] = {
+            "source_defect": source,
+            "selected_calc_id": results.get(source, {}).get("selected_calc_id"),
+            "magnetic_config": None
+            if evidence is None
+            else evidence.config.model_dump(mode="json"),
+            "ready_for_review": ready,
+        }
+    report = {
+        "campaign_id": entries[0]["campaign_id"],
+        "structures": results,
+        "neb_magnetic_handoffs": handoffs,
+    }
     atomic_write_text(
         root / "magnetic_selection.json", json.dumps(report, indent=2, sort_keys=True)
     )

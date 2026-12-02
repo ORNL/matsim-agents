@@ -322,3 +322,45 @@ def test_defect_and_pristine_magnetic_classes_must_match(cfg, tmp_path):
     assert check["verdict"] == "inconsistent"
     assert not report["ready_for_review"]
     assert any("not comparable" in note for note in report["missing_evidence"])
+
+
+def test_neb_entries_name_their_source_defect_and_receive_its_magnetic_state(cfg, tmp_path):
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir()
+    for element in cfg.parent_supercell.composition:
+        write_synthetic_upf(pseudo, f"{element}.pbe.UPF", element)
+    qe = cfg.qe.model_copy(
+        update={
+            "pseudo_dir": str(pseudo),
+            "pseudopotentials": {
+                element: f"{element}.pbe.UPF" for element in cfg.parent_supercell.composition
+            },
+        }
+    )
+    root = tmp_path / "campaign"
+    entries = fsc.prepare_campaign(cfg.model_copy(update={"qe": qe}), root, git_revision="test")
+    nebs = {e["calc_id"]: e for e in entries if e["kind"] == "neb"}
+    assert {k: e["source_defect"] for k, e in nebs.items()} == fsc.NEB_SOURCE_DEFECT
+
+    for entry in entries:
+        if entry.get("structure_key") not in ("pristine", "vacancy"):
+            continue
+        sites = "".join(
+            f"     atom{i + 1:4d} (R=0.168)  charge= 15.4309  magn={1.0:8.4f}\n"
+            for i in range(entry["qe_atoms"])
+        )
+        header = "     Magnetic moment per site  (integrated on atomic sphere of radius R)\n"
+        energy = -102.0 if entry["calc_id"].endswith("ferromagnetic") else -100.0
+        (root / entry["calc_id"] / "pw.out").write_text(
+            f"!    total energy = {energy:.6f} Ry\n"
+            + (header + sites if entry["magnetic_config"]["spin"] else "")
+            + "convergence has been achieved in 9 iterations\nJOB DONE.\n"
+        )
+    report = fsc.collect_magnetic_survey(root)
+    handoffs = report["neb_magnetic_handoffs"]
+    assert set(handoffs) == set(nebs)
+    vacancy = handoffs["neb_vacancy"]
+    assert vacancy["magnetic_config"]["mode"] == "ferromagnetic"
+    assert vacancy["selected_calc_id"] == "vacancy_ferromagnetic"
+    assert handoffs["neb_interstitial"]["magnetic_config"] is None
+    assert not handoffs["neb_interstitial"]["ready_for_review"]
