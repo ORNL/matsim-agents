@@ -179,6 +179,7 @@ class _FakeDFTBackend:
             n_atoms=n,
             wall_time_sec=0.01,
             final_atoms=spec.atoms.copy(),
+            magmoms_muB=None,
             notes=None,
         )
 
@@ -1101,9 +1102,12 @@ def test_resuming_a_framewise_split_requires_repartitioning(
         loop_mod.run_active_learning(cfg)
 
 
+@pytest.mark.parametrize("held_out_moments", [None, [1.0, -1.0]])
 def test_external_validation_frames_never_enter_training(
-    tmp_path, monkeypatch, elemental_manifest, dataset_method_sidecar
+    tmp_path, monkeypatch, elemental_manifest, dataset_method_sidecar, held_out_moments
 ):
+    # A held-out label in another magnetic state is not a duplicate of the new label,
+    # but its geometry must still stay out of training.
     from ase.calculators.singlepoint import SinglePointCalculator
 
     import matsim_agents.workflows.active_learning.loop as loop_mod
@@ -1112,7 +1116,9 @@ def test_external_validation_frames_never_enter_training(
     cfg.acquisition.n_select = 3
     validation_set = tmp_path / "held-out.extxyz"
     held_out = _make_candidate(1).atoms.copy()
-    held_out.calc = SinglePointCalculator(held_out, energy=-1.0, forces=np.zeros((2, 3)))
+    held_out.calc = SinglePointCalculator(
+        held_out, energy=-1.0, forces=np.zeros((2, 3)), magmoms=held_out_moments
+    )
     ase_write(validation_set, held_out)
     cfg.trainer = TrainerConfig(
         enabled=False,
@@ -1678,3 +1684,120 @@ def test_saved_dft_label_is_not_reused_for_a_different_geometry(tmp_path: Path) 
     labels = al_labelling._load_dft_labels(ledger)
     assert list(labels) == [al_labelling._dft_label_key(cfg, spec)]
     assert al_labelling._dft_label_key(cfg, moved) not in labels
+
+
+def test_dft_label_without_moments_is_not_reused(tmp_path: Path, caplog) -> None:
+    import dataclasses
+
+    from ase.io.jsonio import encode
+
+    cfg = _make_cfg(tmp_path)
+    ledger = tmp_path / "labels.jsonl"
+    spec = DFTJobSpec(
+        job_id="cand_000", atoms=_make_candidate(0).atoms, work_dir=str(tmp_path / "x")
+    )
+    old = dataclasses.asdict(_FakeDFTBackend().run_one(spec))
+    del old["magmoms_muB"]
+    key = al_labelling._dft_label_key(cfg, spec)
+    ledger.write_text(encode({"key": key, "result": old}) + "\n")
+
+    assert al_labelling._load_dft_labels(ledger) == {}
+    assert "predates recorded per-atom moments" in caplog.text
+
+
+def _run_magnetic_loop(tmp_path: Path, monkeypatch, max_dft_calculations=None):
+    from dataclasses import replace
+
+    import matsim_agents.workflows.active_learning.loop as loop_mod
+    from matsim_agents.backends.dft.config import QEBackendConfig
+    from matsim_agents.science.magnetism.survey import ElementStart, MagneticSurvey
+    from matsim_agents.workflows.active_learning.config import ALMagnetismConfig
+    from tests.synthetic_upf import write_synthetic_upf
+
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir()
+    write_synthetic_upf(pseudo, "Si.upf", "Si")
+    for name in ("pw.x", "wrap.sh"):
+        (tmp_path / name).write_text("synthetic")
+    base = _make_cfg(tmp_path)
+    cfg = base.model_copy(
+        update={
+            "dft": DFTConfig(
+                backend="qe",
+                qe=QEBackendConfig(
+                    pw_bin=tmp_path / "pw.x",
+                    pw_wrapper=tmp_path / "wrap.sh",
+                    pseudo_dir=pseudo,
+                    pseudopotentials={"Si": "Si.upf"},
+                ),
+            ),
+            "magnetism": ALMagnetismConfig(
+                survey=MagneticSurvey(
+                    elements={"Si": ElementStart(moment_muB=1.0, qe_starting_magnetization=0.2)}
+                ),
+                states=["nonmagnetic", "ferromagnetic", "antiferromagnetic"],
+                nn_cutoff_A=2.6,
+            ),
+        }
+    )
+    ALConfig.model_validate(cfg.model_dump())  # the combination is valid
+    with pytest.raises(ValueError, match="dft.backend='qe'"):
+        ALConfig.model_validate({**cfg.model_dump(), "dft": base.dft.model_dump()})
+
+    class FakeQE(_FakeDFTBackend):
+        name = "qe"
+
+        def run_one(self, spec: DFTJobSpec) -> DFTResult:
+            result = super().run_one(spec)
+            for name in ("pw.in", "pw.out"):
+                (Path(spec.work_dir) / name).write_text(f"synthetic {name}")
+            moments = spec.atoms.get_initial_magnetic_moments() * 0.8
+            shift = {"nonmagnetic": 0.0, "ferromagnetic": -0.1, "antiferromagnetic": -0.2}
+            return replace(
+                result,
+                backend="qe",
+                energy_eV=result.energy_eV + shift[spec.magnetic_config.mode],
+                magmoms_muB=moments,
+            )
+
+    _patch_runtime(loop_mod, monkeypatch)
+    monkeypatch.setattr(al_labelling, "make_backend", lambda dft_cfg: FakeQE())
+    cfg.loop.max_dft_calculations = max_dft_calculations
+    loop_mod.run_active_learning(cfg)
+    return cfg, json.loads((cfg.loop.out_dir / "iteration_0000" / "state.json").read_text())
+
+
+@pytest.mark.parametrize(("cap", "n_labels"), [(4, 3), (5, 3), (2, 0)])
+def test_magnetic_states_are_trimmed_to_the_dft_budget_by_whole_geometry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap, n_labels
+) -> None:
+    # Two selected geometries with three states each; only whole geometries are labelled.
+    cfg, state = _run_magnetic_loop(tmp_path, monkeypatch, max_dft_calculations=cap)
+    assert state["n_selected"] == len(state["selected_candidate_ids"]) == n_labels
+    if n_labels:
+        frames = ase_read(cfg.loop.out_dir / "dataset.extxyz", index=":")
+        assert len(frames) == n_labels
+        assert len({frame.info["magnetic_parent_candidate_id"] for frame in frames}) == 1
+    else:
+        assert state["status"] == "complete"
+        assert "fit the remaining DFT budget" in state["notes"]
+        assert not (cfg.loop.out_dir / "dataset.extxyz").exists()
+        assert not (cfg.loop.out_dir / "iteration_0001").exists()
+
+
+def test_magnetism_labels_every_state_with_its_dft_moments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, state = _run_magnetic_loop(tmp_path, monkeypatch)
+    assert state["n_selected"] == 6 and state["n_dft_converged"] == 6
+    frames = ase_read(cfg.loop.out_dir / "dataset.extxyz", index=":")
+    assert len(frames) == 6  # the three states of one geometry are distinct labels
+    by_id = {frame.info["candidate_id"]: frame for frame in frames}
+    for candidate_id, frame in by_id.items():
+        moments = frame.calc.results["magmoms"]  # ASE reads extxyz magmoms as a result
+        if candidate_id.endswith("-nonmagnetic"):
+            np.testing.assert_array_equal(moments, 0.0)
+        elif candidate_id.endswith("-ferromagnetic"):
+            np.testing.assert_allclose(moments, [0.8, 0.8])
+        else:
+            np.testing.assert_allclose(sorted(moments), [-0.8, 0.8])

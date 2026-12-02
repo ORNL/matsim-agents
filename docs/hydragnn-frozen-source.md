@@ -27,6 +27,11 @@ The pin is enforced in two places:
   `hydragnn-source.json` in the logdir, or from the checkpoint hash in
   `src/matsim_agents/backends/mlip/hydragnn_sources.json`. A logdir with neither is refused.
   Fine-tuning writes `hydragnn-source.json` into its output logdir.
+- Fine-tuning also writes `matsim-agents-source.json`: the matsim-agents commit that trained the
+  head, its checkout, and any tracked files with uncommitted changes (`dirty`,
+  `modified_files`). It is read with `matsim_agents.core.source_provenance` before any work, and
+  fine-tuning from a matsim-agents copy that is not tracked source of a git checkout is
+  refused, including an installed copy inside the checkout (a wheel in its `.venv`).
 
 ## Clone only: preserve existing installations
 

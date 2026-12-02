@@ -82,6 +82,7 @@ def active_learning_contract(output: Path) -> dict[str, Any]:
                 source_work_dir=f"candidate-{index}",
                 iteration=0,
                 backend="qe",
+                magmoms_muB=None,
             )
         )
     # Fixed scores make candidate identity portable across accelerator stacks.
@@ -145,6 +146,7 @@ def active_learning_loop_contract(structure: Path, output: Path) -> dict[str, An
                 n_atoms=len(atoms),
                 wall_time_sec=0.01,
                 final_atoms=atoms.copy(),
+                magmoms_muB=None,
             )
             on_complete(spec, result)
             results.append(result)
@@ -263,6 +265,7 @@ def dft_allocation_contract(output: Path) -> dict[str, Any]:
                 n_atoms=1,
                 wall_time_sec=0.01,
                 final_atoms=spec.atoms,
+                magmoms_muB=None,
             )
 
     specs = [

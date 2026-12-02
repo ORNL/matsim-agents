@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from matsim_agents.core.energy_conventions import FORMATION_ENERGY_REFERENCE, native_total_energy
 from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.magnetic_labels import validated_moments
 
 
 class DatasetValidationSummary(BaseModel):
@@ -40,22 +41,36 @@ class DatasetManifest(BaseModel):
 
 def structure_identity(atoms: Any) -> str:
     """Hash geometry independent of ordering/translation and molecular rotations."""
+    return _canonical_sites_hash(atoms, None)
+
+
+def _canonical_sites_hash(atoms: Any, site_labels: list[tuple[float, ...]] | None) -> str:
+    """Canonical hash of the sites, each optionally carrying a label (its moment).
+
+    A label travels with its site through the same canonicalization (sorting, choice of
+    origin, molecular environments), so it is part of the arrangement rather than a
+    separate multiset. Without labels this is the geometry hash.
+    """
     import numpy as np
 
     numbers = np.asarray(atoms.numbers, dtype=int)
+    species = [
+        (int(number),) if site_labels is None else (int(number), *site_labels[index])
+        for index, number in enumerate(numbers)
+    ]
     pbc = np.asarray(atoms.pbc, dtype=bool)
     if not pbc.any():
         positions = np.asarray(atoms.positions, dtype=float)
         distances = np.linalg.norm(positions[:, None, :] - positions[None, :, :], axis=2)
         environments = sorted(
             (
-                int(number),
+                site[0] if site_labels is None else list(site),
                 sorted(
-                    (int(other), round(float(distance), 6))
-                    for other, distance in zip(numbers, row, strict=True)
+                    (*other, round(float(distance), 6))
+                    for other, distance in zip(species, row, strict=True)
                 ),
             )
-            for number, row in zip(numbers, distances, strict=True)
+            for site, row in zip(species, distances, strict=True)
         )
         payload = {"environments": environments, "pbc": pbc.tolist()}
         return hashlib.sha256(
@@ -70,8 +85,8 @@ def structure_identity(atoms: Any) -> str:
         shifted = scaled - origin
         shifted[:, pbc] = np.mod(shifted[:, pbc], 1.0)
         sites = sorted(
-            (int(number), *(round(float(value), 8) for value in position))
-            for number, position in zip(numbers, shifted, strict=True)
+            (*site, *(round(float(value), 8) for value in position))
+            for site, position in zip(species, shifted, strict=True)
         )
         payload = {
             "sites": sites,
@@ -82,21 +97,55 @@ def structure_identity(atoms: Any) -> str:
     return hashlib.sha256(min(representations).encode("utf-8")).hexdigest()
 
 
+def _label_moments(frame: Any, atoms: Any):
+    moments = getattr(frame, "magmoms_muB", None)
+    if moments is None:
+        moments = atoms.arrays.get("magmoms")
+    if moments is None:
+        results = getattr(getattr(atoms, "calc", None), "results", None) or {}
+        moments = results.get("magmoms")
+    return moments
+
+
+def label_identity(frame: Any) -> str:
+    """Duplicate key of a DFT label: the geometry, plus its magnetic state when it has one.
+
+    Labels of one geometry in different magnetic states (nonmagnetic, ferromagnetic,
+    antiferromagnetic) are distinct labels. Each site's moment (rounded to 1e-3 muB) is
+    canonicalized together with its element and position, so two spin arrangements on one
+    geometry share a key only when a translation and atom reordering maps one onto the
+    other. All-zero or unrecorded moments add nothing, so a nonmagnetic label keys by
+    geometry alone.
+    """
+    import numpy as np
+
+    atoms = getattr(frame, "atoms", frame)
+    moments = _label_moments(frame, atoms)
+    if moments is None:
+        return structure_identity(atoms)
+    # Malformed or nonfinite moments raise, so validate_labelled_frames rejects the label.
+    rounded = np.round(validated_moments(moments, len(atoms)).reshape(len(atoms), -1), 3) + 0.0
+    if not rounded.any():
+        return structure_identity(atoms)
+    labels = [tuple(map(float, row)) for row in rounded]
+    return hashlib.sha256(
+        json.dumps(["magnetic", _canonical_sites_hash(atoms, labels)]).encode("utf-8")
+    ).hexdigest()
+
+
 def validate_labelled_frames(
     frames: Iterable[Any],
     *,
     existing_frames: Iterable[Any] = (),
     expected_atomic_numbers: set[int] | None = None,
 ) -> tuple[list[Any], DatasetValidationSummary]:
-    """Reject malformed/non-finite labels and exact duplicate geometries."""
+    """Reject malformed/non-finite labels and exact duplicates (``label_identity``)."""
 
     import numpy as np
 
     accepted: list[Any] = []
     summary = DatasetValidationSummary()
-    seen = {
-        structure_identity(getattr(existing, "atoms", existing)) for existing in existing_frames
-    }
+    seen = {label_identity(existing) for existing in existing_frames}
     for index, frame in enumerate(frames):
         try:
             atoms = getattr(frame, "atoms", frame)
@@ -121,7 +170,7 @@ def validate_labelled_frames(
                 or not np.isfinite(positions).all()
             ):
                 raise ValueError("energy, forces, and positions must be finite")
-            key = structure_identity(atoms)
+            key = label_identity(frame)
             if key in seen:
                 summary.duplicate += 1
                 continue
@@ -213,6 +262,7 @@ def write_dataset_manifest(
 __all__ = [
     "DatasetManifest",
     "DatasetValidationSummary",
+    "label_identity",
     "load_training_manifest",
     "reject_formation_frames",
     "structure_identity",

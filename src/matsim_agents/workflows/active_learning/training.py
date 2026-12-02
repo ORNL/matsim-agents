@@ -50,6 +50,8 @@ def _split_training_validation_frames(
     existing_validation_count: int = 0,
     existing_training_trajectories: frozenset[str] | set[str] = frozenset(),
     existing_validation_trajectories: frozenset[str] | set[str] = frozenset(),
+    existing_training_geometries: frozenset[str] | set[str] = frozenset(),
+    existing_validation_geometries: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[list[Any], list[Any]]:
     """Assign only new frames to meet the cumulative held-out target.
 
@@ -57,7 +59,9 @@ def _split_training_validation_frames(
     or not at all. New frames of a trajectory already in a persisted partition
     (e.g. on a retried iteration) join that partition. Any other trajectory is
     held out only if it fits the remaining target, so a long trajectory waits
-    for the cumulative target to grow.
+    for the cumulative target to grow. Likewise a trajectory with a frame whose geometry
+    (``structure_identity``) is already persisted joins that geometry's partition, so new
+    magnetic states of a persisted geometry never land on the other side.
     """
     if shared := existing_training_trajectories & existing_validation_trajectories:
         raise ValueError(
@@ -72,14 +76,33 @@ def _split_training_validation_frames(
     for index, frame in enumerate(frames):
         info = getattr(getattr(frame, "atoms", None), "info", {})
         groups.setdefault(info.get("trajectory_id", ("frame", index)), []).append(index)
+
+    def side(key: Any, indices: list[int]) -> str | None:
+        geometries = (
+            {structure_identity(frames[index].atoms) for index in indices}
+            if existing_training_geometries or existing_validation_geometries
+            else set()
+        )
+        sides = {
+            name
+            for name, trajectories, persisted in (
+                ("training", existing_training_trajectories, existing_training_geometries),
+                ("validation", existing_validation_trajectories, existing_validation_geometries),
+            )
+            if key in trajectories or geometries & persisted
+        }
+        if len(sides) > 1:
+            raise ValueError(
+                f"new frames of trajectory {key!r} match both persisted partitions; "
+                "repartition the datasets by geometry before resuming"
+            )
+        return sides.pop() if sides else None
+
+    sides = {key: side(key, indices) for key, indices in groups.items()}
     validation_indices = {
-        index
-        for key, indices in groups.items()
-        if key in existing_validation_trajectories
-        for index in indices
+        index for key, indices in groups.items() if sides[key] == "validation" for index in indices
     }
-    pinned = existing_training_trajectories | existing_validation_trajectories
-    members = [indices for key, indices in groups.items() if key not in pinned]
+    members = [indices for key, indices in groups.items() if sides[key] is None]
     n_validation = max(len(validation_indices), target - existing_validation_count)
     for group in numpy_rng(seed).permutation(len(members)):
         if len(validation_indices) + len(members[group]) <= n_validation:
@@ -184,6 +207,20 @@ def _append_labelled_frames(
         existing_frames=existing_frames + external_validation_frames,
         expected_atomic_numbers=expected_atomic_numbers,
     )
+    # New magnetic states of an externally held-out geometry are not duplicates
+    # (label_identity), but their geometry must still stay out of training.
+    held_out_geometries = {structure_identity(frame) for frame in external_validation_frames}
+    if held_out_geometries:
+        kept = [f for f in frames if structure_identity(f.atoms) not in held_out_geometries]
+        if len(kept) < len(frames):
+            log.info(
+                "Iter %d: %d new labels share a geometry with the external validation set; "
+                "not appended",
+                i,
+                len(frames) - len(kept),
+            )
+            validation.duplicate += len(frames) - len(kept)
+        frames = kept
     training_frames, validation_frames = _split_training_validation_frames(
         frames,
         validation_fraction=cfg.trainer.validation_fraction,
@@ -192,6 +229,8 @@ def _append_labelled_frames(
         existing_validation_count=len(existing_validation_frames),
         existing_training_trajectories=_trajectory_ids(existing_training_frames),
         existing_validation_trajectories=_trajectory_ids(existing_validation_frames),
+        existing_training_geometries={structure_identity(f) for f in existing_training_frames},
+        existing_validation_geometries={structure_identity(f) for f in existing_validation_frames},
     )
     labelled_elements = existing_elements | {
         symbol for frame in frames for symbol in frame.atoms.get_chemical_symbols()

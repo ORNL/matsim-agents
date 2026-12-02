@@ -16,6 +16,10 @@ the GFM's own activation (ReLU for BEST6); ``silu`` replaces it with SiLU in the
 ReLU makes the energy surface piecewise smooth, so forces jump across kinks; SiLU removes
 those kinks. A SiLU backbone no longer matches its pretrained weights and must be trained
 unfrozen.
+
+Magnetic moments (``magnetic_features``, recorded in every ``newhead.json``, ``null`` when
+absent): invariant per-atom moment scalars added after each message-passing layer, see
+:mod:`~matsim_agents.backends.mlip.hydragnn_magnetic`.
 """
 
 from __future__ import annotations
@@ -23,6 +27,12 @@ from __future__ import annotations
 import importlib.util
 import os
 from pathlib import Path
+
+from matsim_agents.backends.mlip.hydragnn_magnetic import (
+    MAGNETIC_FEATURES_KEY,
+    check_magnetic_spec,
+    install_magnetic_conditioning,
+)
 
 BRANCH_7 = "branch-7"
 _PER_BRANCH_DICTS = (
@@ -159,6 +169,18 @@ def newhead_field(newhead: dict, key: str):
     return newhead[key]
 
 
+def newhead_magnetic(newhead: dict) -> dict | None:
+    """The ``magnetic_features`` a ``newhead.json`` declares (``None``: no moment inputs).
+
+    Every file records the key, ``null`` included; a file without it is refused.
+    """
+    if MAGNETIC_FEATURES_KEY not in newhead:
+        raise ValueError(
+            f"newhead.json does not record {MAGNETIC_FEATURES_KEY!r}; retrain the head"
+        )
+    return check_magnetic_spec(newhead[MAGNETIC_FEATURES_KEY])
+
+
 def newhead_activations(newhead: dict) -> tuple[str, str]:
     """``(head, backbone)`` activations a ``newhead.json`` declares.
 
@@ -258,12 +280,19 @@ def rebuild_single_head(model, newhead: dict, *, ft_repo=None):
             "from branch-7 (OMat24) are allowed"
         )
     head_act, backbone_act = newhead_activations(newhead)
+    magnetic = newhead_magnetic(newhead)
     if newhead_readout(newhead) == NODE_SUM_READOUT:
         model = keep_only_branch_7(model)
         # Head first: a ``pretrained`` head must keep the GFM's activation.
         model = install_node_sum_head(model, newhead["node_head"]["dim_headlayers"], head_act)
-        return set_backbone_activation(model, backbone_act)
-    return apply_newhead_surgery(model, newhead["ft_config"], ft_repo=ft_repo, freeze=False)
+        model = set_backbone_activation(model, backbone_act)
+    else:
+        model = apply_newhead_surgery(model, newhead["ft_config"], ft_repo=ft_repo, freeze=False)
+    if magnetic is None:
+        return model
+    return install_magnetic_conditioning(
+        model, magnetic, radius=float(newhead_field(newhead, "radius"))
+    )
 
 
 def load_update_model(ft_repo: str | Path | None = None):

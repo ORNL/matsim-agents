@@ -18,6 +18,7 @@ from matsim_agents.core.energy_references import (
     validate_dataset_reference_method,
 )
 from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.magnetic_labels import dft_moments
 from matsim_agents.data.governance import (
     DatasetValidationSummary,
     load_training_manifest,
@@ -103,6 +104,12 @@ def prepare_formation_training_dataset(
             if not np.isfinite(stress).all():
                 raise ValueError(f"Training frame {index} has nonfinite DFT stress")
             results["stress"] = stress.copy()
+        try:
+            magmoms = dft_moments(atoms)  # DFT site moments label magnetic models
+        except ValueError as exc:
+            raise ValueError(f"Training frame {index} has invalid DFT magmoms: {exc}") from exc
+        if magmoms is not None:
+            results["magmoms"] = magmoms
         frame.calc = SinglePointCalculator(frame, **results)
         converted.append(frame)
 

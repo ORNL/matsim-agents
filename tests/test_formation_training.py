@@ -215,3 +215,45 @@ def test_molecular_reference_normalizes_by_atom_count(
     formed = read(prepare_formation_training_dataset(dataset, reference, tmp_path / "snapshot"))
     assert formed.get_potential_energy() == pytest.approx(2.0)
     assert formed.info["elemental_baseline_energy_eV"] == pytest.approx(-15.0)
+
+
+def test_dft_moments_survive_into_magnetic_training_graphs(
+    tmp_path, elemental_manifest, dataset_method_sidecar
+):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torch_geometric")
+    from matsim_agents.backends.mlip.hydragnn_magnetic import labelled_moments
+    from matsim_agents.backends.mlip.training.hydragnn_data import _atoms_to_data
+
+    reference = elemental_manifest({"Nb": -10.0, "O": -5.0})
+    moments = [np.array([1.2, -0.1, 0.05]), np.array([-1.1, 0.0, 0.2])]
+    frames = []
+    for energy, m in zip((-23.0, -22.0), moments, strict=True):
+        atoms = Atoms("NbO2", positions=[[0, 0, 0], [1.4, 0, 0], [0, 1.4, 0]], cell=[4, 4, 4])
+        atoms.pbc = True
+        atoms.calc = SinglePointCalculator(
+            atoms, energy=energy, forces=np.full((3, 3), 0.2), magmoms=m
+        )
+        frames.append(atoms)
+    dataset = tmp_path / "raw.extxyz"
+    write(dataset, frames)
+    dataset_method_sidecar(dataset, reference)
+
+    formed = read(prepare_formation_training_dataset(dataset, reference, tmp_path / "f"), ":")
+    for frame, m in zip(formed, moments, strict=True):
+        np.testing.assert_allclose(labelled_moments(frame)[:, 2], m)
+        data = _atoms_to_data(frame, lambda d: d, torch.float64, 0.0, 0.0, magnetic=True)
+        np.testing.assert_allclose(data.magmom.numpy(), labelled_moments(frame))
+
+
+def test_rejects_invalid_dft_moments(tmp_path, elemental_manifest, dataset_method_sidecar):
+    reference = elemental_manifest({"Nb": -10.0, "O": -5.0})
+    atoms = Atoms("NbO2", positions=np.arange(9).reshape(3, 3))
+    atoms.calc = SinglePointCalculator(
+        atoms, energy=-23.0, forces=np.zeros((3, 3)), magmoms=[1.0, np.nan, 0.0]
+    )
+    dataset = tmp_path / "raw.extxyz"
+    write(dataset, [atoms])
+    dataset_method_sidecar(dataset, reference)
+    with pytest.raises(ValueError, match="invalid DFT magmoms"):
+        prepare_formation_training_dataset(dataset, reference, tmp_path / "f")

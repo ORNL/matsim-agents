@@ -64,11 +64,19 @@ def _with_polarization(
 
 
 def survey_configurations(
-    parent: Atoms, structure_id: str, survey: MagneticSurvey, *, nn_cutoff_A: float
+    parent: Atoms,
+    structure_id: str,
+    survey: MagneticSurvey,
+    *,
+    nn_cutoff_A: float,
+    omit_impossible_antiferromagnetic: bool = False,
 ) -> list[MagneticConfiguration]:
     """Nonmagnetic, ferromagnetic and antiferromagnetic states of an ideal parent cell.
 
-    A parent without any surveyed element has only the nonmagnetic state.
+    A parent without any surveyed element has only the nonmagnetic state. A parent whose
+    neighbour graph is not bipartite, or whose magnetic atoms sit on one sublattice, has no
+    antiferromagnetic state: that raises, or with ``omit_impossible_antiferromagnetic`` the
+    state is left out.
     """
     nonmagnetic = gen.nonmagnetic(parent, structure_id)
     present = set(parent.get_chemical_symbols())
@@ -78,13 +86,18 @@ def survey_configurations(
     if not moments:
         return [nonmagnetic]
     ferromagnetic = gen.ferromagnetic(parent, structure_id, moments)
-    sublattices = gen.bipartite_sublattices(parent, nn_cutoff_A)
     try:
-        antiferromagnetic = gen.antiferromagnetic(parent, structure_id, sublattices, moments)
-    except ValidationError as error:
-        raise ValueError(
-            "antiferromagnetic order needs the magnetic atoms on both sublattices of the parent"
-        ) from error
+        sublattices = gen.bipartite_sublattices(parent, nn_cutoff_A)
+        try:
+            antiferromagnetic = gen.antiferromagnetic(parent, structure_id, sublattices, moments)
+        except ValidationError as error:
+            raise ValueError(
+                "antiferromagnetic order needs the magnetic atoms on both sublattices of the parent"
+            ) from error
+    except ValueError:
+        if not omit_impossible_antiferromagnetic:
+            raise
+        return [nonmagnetic, _with_polarization(ferromagnetic, survey)]
     return [
         nonmagnetic,
         _with_polarization(ferromagnetic, survey),

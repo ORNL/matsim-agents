@@ -647,8 +647,8 @@ def test_dft_relaxation_requires_dft_configuration():
 
 def test_label_validation_rejects_duplicates_and_nonfinite_values():
     atoms = Atoms("H", positions=[[0.0, 0.0, 0.0]])
-    valid = LabelledFrame(atoms, -1.0, np.zeros((1, 3)), None, "job", 0, "qe")
-    invalid = LabelledFrame(atoms, float("nan"), np.zeros((1, 3)), None, "job2", 0, "qe")
+    valid = LabelledFrame(atoms, -1.0, np.zeros((1, 3)), None, "job", 0, "qe", None)
+    invalid = LabelledFrame(atoms, float("nan"), np.zeros((1, 3)), None, "job2", 0, "qe", None)
     accepted, summary = validate_labelled_frames([valid, valid, invalid])
     assert accepted == [valid]
     assert summary.duplicate == 1
@@ -665,6 +665,7 @@ def test_label_validation_checks_existing_dataset_and_element_scope():
         "existing",
         0,
         "qe",
+        None,
     )
     duplicate = LabelledFrame(
         existing_atoms.copy(),
@@ -674,6 +675,7 @@ def test_label_validation_checks_existing_dataset_and_element_scope():
         "duplicate",
         1,
         "qe",
+        None,
     )
     wrong_atoms = Atoms("Ta", positions=[[0.0, 0.0, 0.0]])
     wrong_element = LabelledFrame(
@@ -684,6 +686,7 @@ def test_label_validation_checks_existing_dataset_and_element_scope():
         "wrong",
         1,
         "qe",
+        None,
     )
 
     accepted, summary = validate_labelled_frames(
@@ -707,8 +710,12 @@ def test_label_validation_rejects_reordered_translated_periodic_duplicate():
     )
     duplicate_atoms = existing_atoms[[1, 0]]
     duplicate_atoms.translate([4.5, -3.5, 0.5])
-    existing = LabelledFrame(existing_atoms, -3.0, np.zeros((2, 3)), None, "existing", 0, "qe")
-    duplicate = LabelledFrame(duplicate_atoms, -3.0, np.zeros((2, 3)), None, "duplicate", 1, "qe")
+    existing = LabelledFrame(
+        existing_atoms, -3.0, np.zeros((2, 3)), None, "existing", 0, "qe", None
+    )
+    duplicate = LabelledFrame(
+        duplicate_atoms, -3.0, np.zeros((2, 3)), None, "duplicate", 1, "qe", None
+    )
 
     accepted, summary = validate_labelled_frames([duplicate], existing_frames=[existing])
 
@@ -774,3 +781,52 @@ def test_stability_keeps_candidate_provenance_across_path_spellings(tmp_path, mo
     assert "(1 prototype + 1 random)" in report.summary
     with pytest.raises(ValueError, match="matches no generated candidate"):
         score_stability("Si", relaxations, candidates=candidates[:1])
+
+
+def test_label_identity_keeps_distinct_spin_arrangements_on_one_geometry():
+    from matsim_agents.data.governance import label_identity
+
+    base = Atoms(
+        "Fe4",
+        scaled_positions=[[0.0, 0.0, 0.0], [0.27, 0.1, 0.0], [0.1, 0.55, 0.2], [0.6, 0.3, 0.7]],
+        cell=[5.0, 5.3, 5.7],
+        pbc=True,
+    )
+
+    def state(moments, atoms=base):
+        frame = atoms.copy()
+        frame.arrays["magmoms"] = np.asarray(moments, dtype=float)
+        return frame
+
+    paired = state([1.0, 1.0, -1.0, -1.0])
+    crossed = state([1.0, -1.0, 1.0, -1.0])
+    # Same element/moment multiset, different arrangement: distinct labels.
+    assert label_identity(paired) != label_identity(crossed)
+    assert structure_identity(paired) == structure_identity(crossed)
+
+    # The same arrangement after reordering and translating the atoms is a duplicate.
+    order = [2, 0, 3, 1]
+    moved = base[order]
+    moved.translate([0.4, -0.3, 1.1])
+    assert label_identity(state(np.asarray([1.0, 1.0, -1.0, -1.0])[order], moved)) == (
+        label_identity(paired)
+    )
+    # A nonmagnetic label keys by geometry alone.
+    assert label_identity(state([0.0, 0.0, 0.0, 0.0])) == structure_identity(base)
+    assert label_identity(paired) != structure_identity(base)
+
+
+def test_label_validation_rejects_malformed_or_nonfinite_moments():
+    atoms = Atoms("Nb2", positions=[[0, 0, 0], [2, 0, 0]], cell=[4, 4, 4], pbc=True)
+
+    def frame(moments, job):
+        return LabelledFrame(atoms, -1.0, np.zeros((2, 3)), None, job, 0, "qe", moments)
+
+    good = frame([1.0, -1.0], "good")
+    vector = frame([[0, 0, 1.0], [0, 0, -1.0]], "vector")
+    accepted, summary = validate_labelled_frames(
+        [good, vector, frame([[1.0, 0.0], [0.0, 1.0]], "n2"), frame([np.nan, 1.0], "nan")]
+    )
+    assert accepted == [good, vector]
+    assert summary.rejected == 2
+    assert all("DFT magmoms must be finite" in reason for reason in summary.rejection_reasons)

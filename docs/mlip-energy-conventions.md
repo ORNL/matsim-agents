@@ -135,8 +135,9 @@ terms. Forces are still the negative position gradient of that energy.
   adds `Σ c_Z` once, so it returns the dataset's DFT total energies. Only the
   elements of the subset are covered.
 - **Recorded settings.** `newhead.json` records `head_index: 7`,
-  `energy_readout`, `max_neighbours`, `charge`, `spin`, and for `node_sum`
-  also `node_head` (layers and `activation`) and `backbone_activation`.
+  `energy_readout`, `max_neighbours`, `charge`, `spin`, `magnetic_features`
+  (`null` for a model without moment inputs), and for `node_sum` also
+  `node_head` (layers and `activation`) and `backbone_activation`.
   The activations are `pretrained` (the GFM's ReLU) or `silu`. They apply only
   to `node_sum`; a `graph` record that carries them is refused. A
   `newhead.json` that lacks any required field is refused with a request to
@@ -145,6 +146,86 @@ terms. Forces are still the negative position gradient of that energy.
   measures the spread of energy per atom and the largest force on perfect
   lattices of increasing size, fits an equation of state and reports test-split
   errors, with pretrained branch-7 as the baseline.
+
+#### Magnetic-moment inputs
+
+The graph-level `spin` in `graph_attr` is one number per structure, and
+OMat24 stores the same value for every frame. It cannot tell an
+antiferromagnet from a non-magnet. `finetune_hydragnn_newhead
+--magnetic-cutoff R` adds per-atom moments `m_i` as node inputs to the
+branch-7 backbone (`backends/mlip/hydragnn_magnetic.py`). Collinear moments
+are taken as vectors along `z`.
+
+- **Invariance.** The moments enter only through `|m_i|` and the channels
+  `c_i^k = Σ_j φ_k(r_ij) (m_i · m_j)` over the graph edges within `R`.
+  `φ_k` is a sine Bessel basis times a cosine cutoff, so the channels and
+  their position derivatives go to zero at `R`. These scalars do not change
+  under a joint rotation of lattice and spins, a rotation of the spins alone,
+  time reversal `m → −m`, atom permutation, or periodic translation. They do
+  separate ferromagnetic from antiferromagnetic order. The vector moments are
+  not fed into PaiNN's vector channel: that would tie spin directions to
+  lattice directions, as spin-orbit coupling does, and break the spin-rotation
+  and time-reversal symmetry.
+- **Injection.** After the graph conditioning of each message-passing layer,
+  the invariant node features gain `spin_mlp(f_i) ⊙ gate(h_i)`. `spin_mlp` has
+  no biases and its last layer starts at zero. The model therefore starts out
+  identical to the model without moments. A structure whose moments are all
+  zero keeps that output after training too. The new parameters
+  (`magnetic_conditioning`) are trained under both the `frozen` and the
+  `unfrozen` strategy. The energy depends on the positions through `c_i^k`,
+  so the forces include the moment term.
+- **Data.** Every training frame must carry its DFT per-atom moments
+  (`magmoms`, as an ASE calculator result or a per-atom array); a frame
+  without them is refused. The OMat24 subsets carry no moments, so
+  `--energy-labels pretraining` with magnetic features is refused.
+- **Inference.** The calculator evaluates the model at the moments set with
+  `atoms.set_initial_magnetic_moments(...)`. A magnetic model refuses atoms
+  without them; a non-magnetic state must pass zeros. The moments are inputs,
+  not predicted: the energy of each magnetic configuration (for example NM,
+  FM, AFM) is evaluated separately. The inference radius may not be below `R`.
+- **Recorded settings.** `magnetic_features` records `num_radial`, `cutoff`,
+  `hidden_dim` and `moment_scale` (moments are divided by it). A resume keeps
+  the recorded value and refuses a different one.
+
+#### Magnetic labels in the active-learning loop
+
+- **DFT moments.** A QE label records the per-site moments that `pw.x` prints
+  after the converged SCF (`DFTResult.magmoms_muB`, parsed by
+  `core/qe_output.py`; zeros for an unpolarized run). Noncollinear runs, VASP
+  labels and runs cut off before the block record `None`, which a magnetic
+  head refuses. Only the `pw.x` layout `atom   N (R=...)  charge= ...  magn=
+  ...` is read; the older `atom: N charge: ... magn:` layout is refused. The
+  moments are written to the dataset as `magmoms`. A cached DFT label without
+  `magmoms_muB` is not reused; it is recomputed.
+- **States.** `ALConfig.magnetism` (`survey`, `states`, `nn_cutoff_A`; needs
+  `dft.backend: qe`) labels every selected geometry once per requested state:
+  `nonmagnetic`, `ferromagnetic` and `antiferromagnetic` (opposite moments on
+  the two sublattices of the neighbour graph cut at `nn_cutoff_A`). A geometry
+  with no antiferromagnetic order is labelled in its other states, and the
+  candidate metadata records what is missing. The expansion runs after
+  any `candidate_expander` and counts against `loop.max_dft_calculations`:
+  geometries are kept whole, in selection order, while their states fit the
+  remaining budget, and the loop ends when no selected geometry fits.
+  Labels of one geometry in different states are distinct dataset frames;
+  deduplication canonicalizes each site's moment with its element and position
+  (`data.governance.label_identity`), so different spin arrangements on one
+  geometry stay distinct. The states share the geometry's `trajectory_id`
+  (from `magnetic_parent_candidate_id`), so a train/validation split keeps
+  them in one partition. Dataset assembly also partitions by geometry
+  (`structure_identity`): new states of a geometry already in the training or
+  validation set join that set, and states of a geometry in an external
+  `validation_set` are not appended.
+- **Evaluation.** Model evaluation (`evaluate_frames`, and the elemental
+  references it uses) runs each labelled frame at its DFT `magmoms`
+  (`core.magnetic_labels.evaluation_probe`), replacing any other
+  `initial_magmoms`. Elemental reference structures written by the QE
+  elemental workflow carry their DFT site moments as a `magmoms` column; a
+  cached elemental calculation without recorded moments is refused.
+- **Fine-tuning.** `mlip.magnetic` (`cutoff`, `num_radial`, `hidden_dim`,
+  `moment_scale`) passes `--magnetic-*` to `finetune_hydragnn_newhead`.
+- **Exploration.** A magnetic surrogate refuses structures without
+  `initial_magmoms`, so MD seeds for it must carry them (an extxyz seed keeps
+  its moments through MD).
 
 ### UMA and MACE
 
@@ -184,5 +265,7 @@ raw MLIP totals, and never train one model on mixed QE and VASP labels.
 | HydraGNN OMat24 branch label (`E_VASP − Σ c_Z`, index 7) | numerically verified on the pretraining data |
 | HydraGNN formation fine-tuning and single restoration | software verified (CPU contract tests); GPU qualification pending |
 | HydraGNN `node_sum` readout and pretraining-label restoration | software verified (CPU contract tests); Frontier training and extensivity gate in progress |
+| HydraGNN magnetic-moment inputs (invariance, zero-moment identity, records) | software verified on a CPU model with the pinned forward loop; not yet trained on real magnetic DFT labels |
+| QE per-site moments and magnetic AL states | software verified (parser tests on the `pw.x` 8.0 layout, AL dry-run); real spin-polarized W-rich labels in progress |
 | UMA `omat` scale (normalizer and element references) | verified from fairchem 2.25 source; not checked numerically because no UMA checkpoint is available on Frontier |
 | MACE foundation scale | software verified; not checked numerically here |

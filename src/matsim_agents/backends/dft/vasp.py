@@ -89,5 +89,6 @@ class VASPBackend:
             n_atoms=parsed.n_atoms,
             wall_time_sec=parsed.wall_time_sec if parsed.wall_time_sec is not None else elapsed,
             final_atoms=parsed.final_atoms,
+            magmoms_muB=None,  # OUTCAR moments are not parsed
             notes=parsed.notes,
         )

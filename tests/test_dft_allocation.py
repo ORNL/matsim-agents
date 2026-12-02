@@ -61,7 +61,7 @@ class _Backend:
         sleep(0.01)
         with self.lock:
             self.active.remove(hosts)
-        return DFTResult("stub", spec.work_dir, 0, True, 0.0, None, None, 1, 0.01, spec.atoms)
+        return DFTResult("stub", spec.work_dir, 0, True, 0.0, None, None, 1, 0.01, spec.atoms, None)
 
 
 def _specs(tmp_path, count):

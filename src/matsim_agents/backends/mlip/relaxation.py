@@ -120,8 +120,11 @@ class RelaxStructureInput(RelaxationSettings):
         )
 
 
-def atoms_to_graph(atoms, graph_attr, radius: float, max_neighbours: int):
-    """Mirror of the helper in the upstream ASE optimization script."""
+def atoms_to_graph(atoms, graph_attr, radius: float, max_neighbours: int, *, magmom=None):
+    """Mirror of the helper in the upstream ASE optimization script.
+
+    ``magmom`` (``(N, 3)`` moments) is attached as ``data.magmom`` for magnetic models.
+    """
     import torch
     from hydragnn.preprocess.graph_samples_checks_and_updates import get_radius_graph_pbc
     from torch_geometric.data import Data
@@ -142,6 +145,8 @@ def atoms_to_graph(atoms, graph_attr, radius: float, max_neighbours: int):
         cell=torch.tensor(cell, dtype=torch.get_default_dtype()),
         pbc=torch.tensor(pbc, dtype=torch.bool),
     )
+    if magmom is not None:
+        data.magmom = torch.tensor(magmom, dtype=torch.get_default_dtype())
     add_edges_pbc = get_radius_graph_pbc(radius=radius, max_neighbours=max_neighbours)
     return add_edges_pbc(data)
 

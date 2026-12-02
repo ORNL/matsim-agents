@@ -23,6 +23,12 @@ Activations (node-sum only): ``head_activation`` and ``backbone_activation`` are
 ``pretrained`` (the GFM's ReLU) or ``silu`` (a smooth energy surface; a SiLU backbone needs
 the ``unfrozen`` strategy to re-adapt its weights). A resumed model keeps its own.
 
+Magnetic moments (``magnetic_features``, a :func:`~matsim_agents.backends.mlip.
+hydragnn_magnetic.magnetic_spec` record): per-atom DFT moments enter the backbone as
+rotation- and time-reversal-invariant scalars (see
+:mod:`~matsim_agents.backends.mlip.hydragnn_magnetic`). Every frame must carry its
+``magmoms``. The new parameters train under both strategies; a resumed model keeps its own.
+
 Energy labels (``energy_labels``):
 
 * ``formation``   -- total-cell formation energies against a declared DFT elemental
@@ -64,6 +70,15 @@ from matsim_agents.backends.mlip.config import (
 )
 from matsim_agents.backends.mlip.devices import ACCELERATOR_TYPES, default_torch_device
 from matsim_agents.backends.mlip.hydragnn_checkpoint import load_hydragnn_state_dict
+from matsim_agents.backends.mlip.hydragnn_magnetic import (
+    DEFAULT_HIDDEN_DIM,
+    DEFAULT_MOMENT_SCALE,
+    DEFAULT_NUM_RADIAL,
+    MAGNETIC_FEATURES_KEY,
+    check_magnetic_spec,
+    install_magnetic_conditioning,
+    magnetic_spec,
+)
 from matsim_agents.backends.mlip.hydragnn_newhead import (
     ACTIVATIONS,
     GRAPH_READOUT,
@@ -75,6 +90,7 @@ from matsim_agents.backends.mlip.hydragnn_newhead import (
     load_update_model,
     newhead_activations,
     newhead_field,
+    newhead_magnetic,
     newhead_readout,
     rebuild_single_head,
     set_backbone_activation,
@@ -97,6 +113,10 @@ from matsim_agents.core.energy_conventions import (
     HYDRAGNN_PRETRAINING_LABEL,
 )
 from matsim_agents.core.seeding import seed_process
+from matsim_agents.core.source_provenance import (
+    matsim_agents_source_record,
+    write_matsim_agents_source_record,
+)
 
 log = logging.getLogger(__name__)
 
@@ -411,6 +431,7 @@ def _build_single_head_model(
     node_head_layers: list[int] | None = None,
     head_activation: str = PRETRAINED_ACTIVATION,
     backbone_activation: str = PRETRAINED_ACTIVATION,
+    magnetic: dict | None = None,
 ) -> tuple[Any, dict]:
     """Build the GFM, load its backbone, and reduce the decoder to one ``branch-0`` head."""
     import torch
@@ -458,6 +479,12 @@ def _build_single_head_model(
                 head_activation,
                 backbone_activation,
             )
+        # After any freezing, so the moment inputs train with a frozen backbone too.
+        model = install_magnetic_conditioning(
+            model, magnetic, radius=float(hcfg["NeuralNetwork"]["Architecture"]["radius"])
+        )
+        if magnetic is not None:
+            log.info("Added magnetic-moment node inputs %s", magnetic)
     # update_architecture builds new Linear layers with the default dtype; make
     # sure the whole model (backbone + new head) is on the training precision.
     torch.set_default_dtype(param_dtype)
@@ -496,6 +523,7 @@ def _save_single_head_logdir(
     checkpoint_name: str,
     metadata: dict,
     source_record: dict,
+    code_record: dict,
 ) -> Path:
     """Write the checkpoint, the ORIGINAL GFM config, and ``newhead.json``."""
     import torch
@@ -506,6 +534,7 @@ def _save_single_head_logdir(
     shutil.copyfile(config_path, output_dir / "config.json")
     (output_dir / "newhead.json").write_text(json.dumps(metadata, indent=2))
     write_hydragnn_source_record(output_dir, source_record)
+    write_matsim_agents_source_record(output_dir, code_record)
     return ckpt_out
 
 
@@ -548,6 +577,7 @@ def finetune_hydragnn_newhead(
     max_neighbours: int | None = None,
     head_activation: str | None = None,
     backbone_activation: str | None = None,
+    magnetic_features: dict | None = None,
 ) -> Path:
     """Keep pretrained branch-7 (OMat24) as the single head and fine-tune it.
 
@@ -557,7 +587,8 @@ def finetune_hydragnn_newhead(
     ``"pretraining"`` (a dataset from ``hydragnn_adios_subset``; per-frame charge/spin).
     ``max_neighbours`` overrides the GFM config's neighbour cap for the training graphs
     and is recorded for inference. ``head_activation``/``backbone_activation`` (node-sum
-    only) are ``"pretrained"`` (default) or ``"silu"``.
+    only) are ``"pretrained"`` (default) or ``"silu"``. ``magnetic_features`` (a
+    ``magnetic_spec`` record) adds the frames' DFT moments as node inputs.
     Returns the output logdir (``config.json`` + ``newhead.json`` +
     ``checkpoint_name``). With ``run=False`` only one forward/loss step runs.
     """
@@ -573,6 +604,12 @@ def finetune_hydragnn_newhead(
     ):
         if value is not None and value not in ACTIVATIONS:
             raise ValueError(f"{name} must be one of {ACTIVATIONS}; got {value!r}")
+    magnetic_features = check_magnetic_spec(magnetic_features)
+    if magnetic_features is not None and energy_labels == "pretraining":
+        raise ValueError(
+            "pretraining subsets carry no per-atom moments; magnetic features need DFT magmoms"
+        )
+    code_record = matsim_agents_source_record()  # the code that trains, before any work
     load_pretrained, freeze_mode = _STRATEGY_SPEC[strategy]
     head_index = _resolve_head_index(head)
 
@@ -649,6 +686,14 @@ def finetune_hydragnn_newhead(
             if given is not None and given != kept:
                 raise ValueError(f"{gfm_logdir} has {name} {kept!r}; cannot resume as {given!r}")
         head_activation, backbone_activation = resumed_acts
+        # The resumed weights include (or lack) moment inputs; keep them as recorded.
+        resumed_magnetic = newhead_magnetic(resume_metadata)
+        if magnetic_features is not None and magnetic_features != resumed_magnetic:
+            raise ValueError(
+                f"{gfm_logdir} has magnetic_features {resumed_magnetic!r}; "
+                f"cannot resume as {magnetic_features!r}"
+            )
+        magnetic_features = resumed_magnetic
     readout = readout or GRAPH_READOUT
     if readout == NODE_SUM_READOUT:
         node_head_layers = [int(d) for d in (node_head_layers or DEFAULT_NODE_HEAD_LAYERS)]
@@ -703,6 +748,7 @@ def finetune_hydragnn_newhead(
         node_head_layers=node_head_layers,
         head_activation=head_activation,
         backbone_activation=backbone_activation,
+        magnetic=magnetic_features,
     )
     # When the backbone is trainable (unfrozen) it must run in train()
     # mode so its norm layers update; a frozen backbone stays in eval() to keep
@@ -723,7 +769,11 @@ def finetune_hydragnn_newhead(
 
     # --- build graphs ---
     add_edges_pbc = get_radius_graph_pbc(radius=radius, max_neighbours=max_neighbours)
-    graphs = [_atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin) for a in frames]
+    magnetic = magnetic_features is not None
+    graphs = [
+        _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
+        for a in frames
+    ]
     graphs = [g for g in graphs if g is not None]
     if len(graphs) < 2:
         raise ValueError(f"Only {len(graphs)} usable frames (need >=2 with energy+forces).")
@@ -732,7 +782,7 @@ def finetune_hydragnn_newhead(
         val_graphs = [
             g
             for g in (
-                _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin)
+                _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
                 for a in validation_frames
             )
             if g is not None
@@ -788,6 +838,7 @@ def finetune_hydragnn_newhead(
             "max_neighbours": max_neighbours,
             "head_activation": head_activation,
             "backbone_activation": backbone_activation,
+            MAGNETIC_FEATURES_KEY: magnetic_features,
         },
     )
 
@@ -825,6 +876,7 @@ def finetune_hydragnn_newhead(
         config_path=config_path,
         checkpoint_name=checkpoint_name,
         source_record=source_record,
+        code_record=code_record,
         metadata={
             "strategy": strategy,
             "head": GFM_HEAD_DATASETS[head_index],
@@ -847,6 +899,7 @@ def finetune_hydragnn_newhead(
             ),
             "radius": radius,
             "max_neighbours": max_neighbours,
+            MAGNETIC_FEATURES_KEY: magnetic_features,
             "charge": charge,
             "spin": spin,
             "normalize": normalize,
@@ -915,6 +968,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Activation after each message-passing layer (silu needs --strategy unfrozen).",
     )
     parser.add_argument("--max-neighbours", type=int, default=None)
+    parser.add_argument(
+        "--magnetic-cutoff",
+        type=float,
+        default=None,
+        help="Add the frames' DFT moments as node inputs, pairing atoms within this cutoff (A).",
+    )
+    parser.add_argument("--magnetic-num-radial", type=int, default=DEFAULT_NUM_RADIAL)
+    parser.add_argument("--magnetic-hidden-dim", type=int, default=DEFAULT_HIDDEN_DIM)
+    parser.add_argument(
+        "--magnetic-moment-scale",
+        type=float,
+        default=DEFAULT_MOMENT_SCALE,
+        help="Moments are divided by this (Bohr magnetons) before entering the model.",
+    )
     parser.add_argument("--output-dir", required=True, help="Output logdir.")
     parser.add_argument("--gfm-logdir", required=True, help="GFM dir (config.json + .pk).")
     parser.add_argument("--strategy", default="unfrozen", choices=list(STRATEGIES))
@@ -987,6 +1054,16 @@ def main(argv: list[str] | None = None) -> int:
         max_neighbours=args.max_neighbours,
         head_activation=args.head_activation,
         backbone_activation=args.backbone_activation,
+        magnetic_features=(
+            magnetic_spec(
+                num_radial=args.magnetic_num_radial,
+                cutoff=args.magnetic_cutoff,
+                hidden_dim=args.magnetic_hidden_dim,
+                moment_scale=args.magnetic_moment_scale,
+            )
+            if args.magnetic_cutoff is not None
+            else None
+        ),
     )
     return 0
 
