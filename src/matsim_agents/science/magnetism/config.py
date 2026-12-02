@@ -181,6 +181,8 @@ class MagneticConfiguration(BaseModel):
             raise MagneticMomentsError(
                 f"{self.config_id}: the structure needs collinear per-site initial_magmoms"
             )
+        if not np.all(np.isfinite(moments)):
+            raise MagneticMomentsError(f"{self.config_id}: initial_magmoms must be finite")
         if not self.spin_polarized:
             if np.any(np.abs(moments) > ZERO_TOLERANCE):
                 raise MagneticMomentsError(f"{self.config_id}: nonzero moments, nspin=1 DFT")

@@ -235,6 +235,10 @@ def test_site_moments_that_differ_from_the_dft_state_are_refused():
         ferro.magnetic_config.check_site_moments(afm.atoms)
     with pytest.raises(MagneticMomentsError, match="nspin=1"):
         states["nonmagnetic"].magnetic_config.check_site_moments(ferro.atoms)
+    nonfinite = states["nonmagnetic"].atoms.copy()
+    nonfinite.set_initial_magnetic_moments([np.nan, 0.0, 0.0, 0.0])
+    with pytest.raises(MagneticMomentsError, match="finite"):
+        states["nonmagnetic"].magnetic_config.check_site_moments(nonfinite)
     bare = ferro.atoms.copy()
     del bare.arrays["initial_magmoms"]
     with pytest.raises(MagneticMomentsError, match="initial_magmoms"):
@@ -262,4 +266,7 @@ def test_polarization_only_configuration_checks_signs():
     config.check_site_moments(atoms)
     atoms.set_initial_magnetic_moments([2.0, 1.0, 0.0, 0.0])
     with pytest.raises(MagneticMomentsError, match="signs"):
+        config.check_site_moments(atoms)
+    atoms.set_initial_magnetic_moments([2.0, -1.0, np.nan, 0.0])
+    with pytest.raises(MagneticMomentsError, match="finite"):
         config.check_site_moments(atoms)
