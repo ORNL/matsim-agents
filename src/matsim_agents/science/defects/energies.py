@@ -90,6 +90,7 @@ def _finite(name: str, value: object) -> float:
 
 def _validate_chemical_potentials(
     host_symbols: Sequence[str],
+    reservoir_symbols: Sequence[str],
     host_energy_eV: float,
     chemical_potentials: Mapping[str, Mapping[str, float]],
     reference_phases: Sequence[Mapping[str, object]],
@@ -100,7 +101,7 @@ def _validate_chemical_potentials(
     if not reference_phases:
         raise ValueError("chemical_potential_references must include competing phase evidence")
     host_counts = Counter(host_symbols)
-    elements = set(host_counts)
+    elements = set(host_counts) | set(reservoir_symbols)
     unary_elements: set[str] = set()
     parsed_phases: list[tuple[str, dict[str, float], float]] = []
     for index, phase in enumerate(reference_phases):
@@ -215,6 +216,7 @@ def classified_defect_formation_energy(
         raise ValueError("at least one chemical-potential vertex is required")
     _validate_chemical_potentials(
         parent.get_chemical_symbols(),
+        relaxed.get_chemical_symbols(),
         host_energy,
         chemical_potentials,
         chemical_potential_references,

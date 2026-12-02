@@ -55,6 +55,7 @@ def test_campaign_generates_hubbard_decks_and_records_method_settings(tmp_path):
 
     assert "HUBBARD {ortho-atomic}\n  U Cr-3d 3.0" in text
     assert scf["settings"]["hubbard_u_eV"] == {"Cr": 3.0}
+    assert set(scf["composition"]) == {"Cr", "W"}
     assert json.loads((tmp_path / "campaign" / "campaign_manifest.json").read_text()) == entries
 
 
@@ -124,6 +125,26 @@ def test_numerical_gate_requires_matching_converged_scans(tmp_path):
     }
 
     assert _numerical_qualification([entry])["status"] == "qualified"
+
+    report_path.write_text(
+        json.dumps(
+            {
+                "status": "qualified",
+                "label": "software verification only",
+                "scans": [
+                    {"parameter": parameter, "status": "qualified"}
+                    for parameter in ("cutoff", "kpoints")
+                ],
+                "case_structure_sha256": {"pristine": "structure-hash"},
+                "selected_settings": {
+                    parameter: {"pristine": settings} for parameter in ("cutoff", "kpoints")
+                },
+            }
+        )
+    )
+    labelled = _numerical_qualification([entry])
+    assert labelled["status"] == "software_verification_only"
+    assert "not production" in labelled["reason"]
 
     report_path.write_text(json.dumps({"status": "not_converged", "scans": []}))
     result = _numerical_qualification([entry])

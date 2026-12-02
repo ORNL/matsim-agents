@@ -273,13 +273,23 @@ def test_planned_decks_have_unquoted_logicals_and_forces_and_stress(config_path)
 
 def test_hubbard_settings_flow_into_scan_inputs_and_reports(config_path):
     config = nc.load_config(config_path)
-    config.base.hubbard_u_eV = {"Cu": 2.5}
-    config.base.hubbard_manifold = {"Cu": "3d"}
+    config.base.hubbard_u_eV = {"Cu": 2.5, "Fe": 4.0}
+    config.base.hubbard_manifold = {"Cu": "3d", "Fe": "3d"}
     runs = nc.plan(config)
     assert "HUBBARD {ortho-atomic}\n  U Cu-3d 2.5" in runs[0].input_path.read_text()
-    outcome = ScanOutcome("cutoff", [60, 480], [], [50, 400], "qualified")
-    data = nc.report(config, [outcome], {"versions": []}, runs)
-    assert data["selected_settings"]["cutoff"]["bulk"]["hubbard_u_eV"] == {"Cu": 2.5}
+    selected_conv_thr = next(run.value for run in runs if run.scan == "conv_thr")
+    outcomes = [
+        ScanOutcome("cutoff", [60, 480], [], [50, 400], "qualified"),
+        ScanOutcome("conv_thr", 1e-8, [], selected_conv_thr, "qualified"),
+    ]
+    data = nc.report(config, outcomes, {"versions": []}, runs)
+    cutoff_settings = data["selected_settings"]["cutoff"]["bulk"]
+    conv_settings = data["selected_settings"]["conv_thr"]["bulk"]
+    assert cutoff_settings["ecutwfc_ry"] == 50.0
+    assert cutoff_settings["ecutrho_ry"] == 400.0
+    assert cutoff_settings["hubbard_u_eV"] == {"Cu": 2.5}
+    assert cutoff_settings["hubbard_manifold"] == {"Cu": "3d"}
+    assert conv_settings["conv_thr_ry"] == float(selected_conv_thr)
 
 
 def test_partial_output_of_a_running_job_stays_pending(config_path):

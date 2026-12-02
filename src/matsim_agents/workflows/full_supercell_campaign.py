@@ -468,6 +468,7 @@ def prepare_campaign(
             "kind": "scf",
             "structure_id": structure_id,
             "structure_sha256": _sha256(d / "structure.extxyz"),
+            "composition": _composition(atoms),
             "qe_atoms": len(atoms),
             "magnetic_config": None
             if mag is None
@@ -647,6 +648,12 @@ def _numerical_qualification(entries: list[dict[str, Any]]) -> dict[str, Any]:
         report = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
         return {"status": "incomplete", "reason": f"cannot read convergence report: {exc}"}
+    if report.get("label"):
+        return {
+            "status": "software_verification_only",
+            "reason": f"convergence report is labelled {report['label']!r}, not production data",
+            "report_sha256": _sha256(path),
+        }
     scans = {item.get("parameter"): item for item in report.get("scans", [])}
     required = ("cutoff", "kpoints")
     if report.get("status") != "qualified" or any(
@@ -698,6 +705,12 @@ def _numerical_qualification(entries: list[dict[str, Any]]) -> dict[str, Any]:
             for setting in settings_to_match:
                 expected = campaign_settings.get(setting)
                 actual = observed.get(setting)
+                if setting in ("hubbard_u_eV", "hubbard_manifold"):
+                    expected = {
+                        element: value
+                        for element, value in (expected or {}).items()
+                        if element in entry.get("composition", {})
+                    }
                 if setting in ("ecutwfc_ry", "ecutrho_ry", "degauss_ry", "conv_thr_ry"):
                     matches = (
                         expected is not None
@@ -927,14 +940,18 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
                 "verdict": "insufficient_evidence",
                 "reasons": ["no selected pristine magnetic state"],
             }
+            results[key]["ready_for_review"] = False
+            results[key]["physics_ready"] = False
+            results[key]["missing_evidence"].append("no selected pristine magnetic state")
             continue
         check = check_formation_energy(evidence, reference)
         results[key]["defect_vs_pristine_magnetic"] = {
             "verdict": check.verdict,
             "reasons": list(check.reasons),
         }
-        if not check.usable:
+        if check.verdict != "consistent":
             results[key]["ready_for_review"] = False
+            results[key]["physics_ready"] = False
             results[key]["missing_evidence"].append(
                 f"defect and pristine selected magnetic states are not comparable ({check.verdict})"
             )

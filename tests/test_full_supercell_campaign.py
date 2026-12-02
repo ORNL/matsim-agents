@@ -299,7 +299,12 @@ def test_collects_magnetic_states_and_blocks_incomplete_results(cfg, tmp_path):
         fsc.collect_magnetic_survey(root)
 
 
-def test_defect_and_pristine_magnetic_classes_must_match(cfg, tmp_path):
+def test_defect_and_pristine_magnetic_classes_must_match(cfg, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        fsc,
+        "_numerical_qualification",
+        lambda entries: {"status": "qualified", "report_sha256": "fixture"},
+    )
     pseudo = tmp_path / "pseudo"
     pseudo.mkdir()
     for element in cfg.parent_supercell.composition:
@@ -338,7 +343,17 @@ def test_defect_and_pristine_magnetic_classes_must_match(cfg, tmp_path):
     check = report["defect_vs_pristine_magnetic"]
     assert check["verdict"] == "inconsistent"
     assert not report["ready_for_review"]
+    assert not report["physics_ready"]
     assert any("not comparable" in note for note in report["missing_evidence"])
+
+    manifest_path = root / fsc.MANIFEST_FILE
+    manifest = json.loads(manifest_path.read_text())
+    manifest_path.write_text(
+        json.dumps([entry for entry in manifest if entry.get("structure_key") != "pristine"])
+    )
+    report = fsc.collect_magnetic_survey(root)["structures"][kind]
+    assert report["defect_vs_pristine_magnetic"]["verdict"] == "insufficient_evidence"
+    assert not report["ready_for_review"] and not report["physics_ready"]
 
 
 def test_neb_entries_name_their_source_defect_and_receive_its_magnetic_state(cfg, tmp_path):

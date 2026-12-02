@@ -18,6 +18,7 @@ Guarantees:
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -43,7 +44,7 @@ from matsim_agents.science.neb.endpoints import (
     generate_vacancy_hop,
     vacancy_neighbors,
 )
-from matsim_agents.science.phonons.modes import ModeAnalysis
+from matsim_agents.science.phonons.modes import ModeAnalysis, StationaryKind
 from matsim_agents.science.phonons.transition import computed_tst_rate
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
 from matsim_agents.workflows.neb.workflow import (
@@ -110,6 +111,39 @@ class RadiationDamageConfig(BaseModel):
             raise ValueError(
                 "mode_method_id must be supplied exactly when mode analyses are supplied"
             )
+        expected_kinds = (
+            StationaryKind.MINIMUM,
+            StationaryKind.MINIMUM,
+            StationaryKind.SADDLE,
+        )
+        for label, analysis, expected_kind, expected_imaginary in zip(
+            ("initial", "final", "saddle"), analyses, expected_kinds, (0, 0, 1), strict=True
+        ):
+            if analysis is None:
+                continue
+            if analysis.kind != expected_kind or analysis.n_imaginary != expected_imaginary:
+                raise ValueError(
+                    f"{label} mode analysis must be {expected_kind.value} with "
+                    f"{expected_imaginary} imaginary mode(s)"
+                )
+            if (
+                analysis.n_soft_imaginary != 0
+                or analysis.n_imaginary != len(analysis.imaginary_frequencies_hz)
+                or len(analysis.frequencies_hz)
+                != len(analysis.real_frequencies_hz)
+                + len(analysis.imaginary_frequencies_hz)
+                + analysis.n_soft_imaginary
+                or any(not math.isfinite(value) for value in analysis.frequencies_hz)
+                or any(value <= 0 for value in analysis.real_frequencies_hz)
+                or any(value >= 0 for value in analysis.imaginary_frequencies_hz)
+            ):
+                raise ValueError(
+                    f"{label} mode analysis has inconsistent frequency counts or signs"
+                )
+            if analysis.problems:
+                raise ValueError(
+                    f"{label} mode analysis has problems: {'; '.join(analysis.problems)}"
+                )
         return self
 
     def config_hash(self) -> str:
@@ -343,6 +377,17 @@ def run_radiation_damage(
         )
     blockers.extend(saved.get("qualification_blockers", ()))
     if has_modes:
+        mode_analyses = (
+            ("initial", config.initial_mode_analysis),
+            ("final", config.final_mode_analysis),
+            ("saddle", config.saddle_mode_analysis),
+        )
+        blockers.extend(
+            f"{label} mode analysis: {limitation}"
+            for label, analysis in mode_analyses
+            if analysis is not None
+            for limitation in analysis.limitations
+        )
         blockers.append(
             "caller-supplied mode analyses are method-matched but their structure fingerprints "
             "are not independently verified"

@@ -51,6 +51,7 @@ def _mode_analysis(kind, real, imaginary=()):
         dynamically_stable=not imaginary,
         real_frequencies_hz=list(real),
         imaginary_frequencies_hz=list(imaginary),
+        limitations=["active-region convergence is not assessed"],
     )
 
 
@@ -122,6 +123,7 @@ def test_harmonic_mode_analyses_supply_directional_tst_prefactors(tmp_path):
     assert run.state.stage("kinetics").status == "done"
     assert "harmonic-TST" in run.state.stage("kinetics").detail
     assert any("structure fingerprints" in blocker for blocker in run.blockers)
+    assert any("active-region convergence" in blocker for blocker in run.blockers)
     assert run.ensemble is not None
 
 
@@ -144,6 +146,17 @@ def test_mode_method_id_is_required_with_phonon_evidence(tmp_path):
             initial_mode_analysis=_mode_analysis(StationaryKind.MINIMUM, (1e12,)),
             final_mode_analysis=_mode_analysis(StationaryKind.MINIMUM, (1e12,)),
             saddle_mode_analysis=_mode_analysis(StationaryKind.SADDLE, (), (-1e12,)),
+        )
+
+
+def test_saddle_mode_count_must_match_frequency_evidence(tmp_path):
+    with pytest.raises(ValueError, match="saddle mode analysis must be first_order_saddle with 1"):
+        _config(
+            tmp_path,
+            attempt_frequency_hz=None,
+            initial_mode_analysis=_mode_analysis(StationaryKind.MINIMUM, (1e12, 2e12, 3e12)),
+            final_mode_analysis=_mode_analysis(StationaryKind.MINIMUM, (1e12, 2e12, 3e12)),
+            saddle_mode_analysis=_mode_analysis(StationaryKind.SADDLE, (1e12,), (-1e12, -0.5e12)),
         )
 
 

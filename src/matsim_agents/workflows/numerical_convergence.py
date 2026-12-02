@@ -600,6 +600,35 @@ def overall_status(outcomes: Sequence[ScanOutcome]) -> str:
     return "not_converged"
 
 
+def _effective_settings_for_run(base: BaseSettings, run: PlannedRun) -> dict[str, Any]:
+    ecutwfc_ry, ecutrho_ry = base.ecutwfc_ry, base.ecutrho_ry
+    degauss_ry, conv_thr_ry = base.degauss_ry, base.conv_thr_ry
+    if run.scan == "cutoff":
+        ecutwfc_ry, ecutrho_ry = map(float, run.value)
+    elif run.scan == "smearing":
+        degauss_ry = float(run.value)
+    elif run.scan == "conv_thr":
+        conv_thr_ry = float(run.value)
+    species = set(run.pseudo_sha256)
+    return {
+        "kpts": list(run.kpts),
+        "ecutwfc_ry": ecutwfc_ry,
+        "ecutrho_ry": ecutrho_ry,
+        "pseudopotential_sha256": dict(run.pseudo_sha256),
+        "functional": base.functional,
+        "smearing": base.smearing,
+        "degauss_ry": degauss_ry,
+        "conv_thr_ry": conv_thr_ry,
+        "hubbard_u_eV": {
+            element: value for element, value in base.hubbard_u_eV.items() if element in species
+        },
+        "hubbard_manifold": {
+            element: value for element, value in base.hubbard_manifold.items() if element in species
+        },
+        "hubbard_projector": base.hubbard_projector,
+    }
+
+
 def report(
     config: ConvergenceConfig,
     outcomes: Sequence[ScanOutcome],
@@ -616,19 +645,7 @@ def report(
         if outcome.selected_value is None:
             continue
         selected_settings[outcome.parameter] = {
-            run.case: {
-                "kpts": list(run.kpts),
-                "ecutwfc_ry": run.ecutwfc_ry,
-                "ecutrho_ry": run.ecutrho_ry,
-                "pseudopotential_sha256": dict(run.pseudo_sha256),
-                "functional": base.functional,
-                "smearing": base.smearing,
-                "degauss_ry": base.degauss_ry,
-                "conv_thr_ry": base.conv_thr_ry,
-                "hubbard_u_eV": dict(base.hubbard_u_eV),
-                "hubbard_manifold": dict(base.hubbard_manifold),
-                "hubbard_projector": base.hubbard_projector,
-            }
+            run.case: _effective_settings_for_run(base, run)
             for run in runs
             if run.scan == outcome.parameter and run.value == outcome.selected_value
         }

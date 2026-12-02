@@ -19,6 +19,7 @@ def _evidence(**over):
         "reverse_barrier_eV": 0.9,
         "endpoints_qualified": True,
         "climbing_image_used": True,
+        "n_imaginary_modes_at_saddle": 1,
         "n_images": 6,
         "synthetic": True,
     }

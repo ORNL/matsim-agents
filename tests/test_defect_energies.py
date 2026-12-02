@@ -65,6 +65,25 @@ def test_interstitial_energy_adds_the_inserted_atoms_chemical_potential():
     assert result.stoichiometry_change == (("Ta", 1),)
 
 
+def test_interstitial_can_introduce_a_reservoir_species_absent_from_host():
+    relaxed, config = generate_bcc_interstitial(PARENT, "p", 0, "Fe", "tetrahedral", A)
+    chemical_potentials = {vertex: {**values, "Fe": -8.0} for vertex, values in MU.items()}
+    references = [
+        *CHEMICAL_POTENTIAL_REFERENCES,
+        {"phase_id": "Fe", "method_id": "mlip-x", "composition": {"Fe": 1}, "energy_eV": -7.5},
+    ]
+    result = _energy(
+        relaxed,
+        config,
+        _prepare(relaxed, config),
+        defect_energy_eV=-590.0,
+        chemical_potentials=chemical_potentials,
+        chemical_potential_references=references,
+    )
+    assert result.stoichiometry_change == (("Fe", 1),)
+    assert dict(result.formation_energy_eV_by_vertex) == pytest.approx({"v1": 18.0, "v2": 18.0})
+
+
 def test_frenkel_pair_is_stoichiometry_conserving_and_vertex_independent():
     relaxed, config = generate_frenkel_pair(PARENT, "p", 5, 0, A)
     result = _energy(relaxed, config, _prepare(relaxed, config), defect_energy_eV=-596.5)
