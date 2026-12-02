@@ -16,8 +16,8 @@ MAGNETISM = {
 }
 
 
-def _arguments(tmp_path, counts):
-    (tmp_path / "al.yaml").write_text(yaml.safe_dump({"dft": {"qe": {}}}))
+def _arguments(tmp_path, counts, qe=None):
+    (tmp_path / "al.yaml").write_text(yaml.safe_dump({"dft": {"qe": qe or {}}}))
     (tmp_path / "campaign.yaml").write_text(yaml.safe_dump(MAGNETISM))
     (tmp_path / "compositions.json").write_text(json.dumps({"c": counts}))
     return [
@@ -42,6 +42,14 @@ def fake_qe(monkeypatch):
         lambda atoms, settings, path, **kw: written.append((path, kw["magnetic_config"])),
     )
     return written
+
+
+def test_pw_template_configuration_is_refused(tmp_path, fake_qe):
+    arguments = _arguments(tmp_path, {"W": 28, "Cr": 4}, qe={"pw_template": "pw.tmpl"})
+    with pytest.raises(SystemExit, match="pw_template is not supported"):
+        prepare.main(arguments)
+    assert fake_qe == []
+    assert not (tmp_path / "out").exists()
 
 
 def test_wrong_atom_count_is_refused(tmp_path, fake_qe):

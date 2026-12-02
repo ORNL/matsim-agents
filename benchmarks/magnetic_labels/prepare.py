@@ -48,6 +48,11 @@ def main(argv: list[str] | None = None) -> None:
 
     al = yaml.safe_load(args.al_config.read_text())
     camp = yaml.safe_load(args.magnetism_campaign.read_text())
+    if al["dft"]["qe"].get("pw_template") is not None:
+        raise SystemExit(
+            f"{args.al_config}: dft.qe.pw_template is not supported here; the inputs are "
+            "written from the QE settings, so the template's namelists would be ignored"
+        )
     qe = {**al["dft"]["qe"], "pw_bin": args.pw_bin, "pw_wrapper": args.pw_wrapper}
     qe["pseudo_dir"] = args.pseudo_dir
     backend = QEBackend(DFTConfig(backend="qe", qe=qe).qe)
