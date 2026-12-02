@@ -238,6 +238,16 @@ are taken as vectors along `z`.
   (`MagneticConfiguration.check_site_moments`): moments and QE starting
   magnetizations must agree, and a nonmagnetic state carries none. A mismatch
   raises `MagneticMomentsError`.
+- **Converged state.** SCF can leave the requested state (for example, an
+  antiferromagnetic start that collapses to nonmagnetic). Each label records
+  `magnetic_state_requested`, `magnetic_state_converged` (from
+  `classify_moments`) and `magnetic_state_relation` (from
+  `compare_with_request`), and a warning is logged when the state is not kept.
+  The label is still kept, since its training moments are the converged ones,
+  but it is no longer evidence for the requested state. An elemental reference
+  phase with per-site magnetizations records the same check as
+  `magnetic_outcome` in the manifest audit, including when the collapsed phase
+  becomes the selected reference.
 - **States.** `ALConfig.magnetism` (`survey`, `states`, `nn_cutoff_A`; needs
   `dft.backend: qe`) labels every selected geometry once per requested state:
   `nonmagnetic`, `ferromagnetic` and `antiferromagnetic` (opposite moments on

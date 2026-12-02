@@ -167,6 +167,92 @@ def test_states_of_one_geometry_share_its_trajectory_and_split_partition(tmp_pat
     assert held_out.isdisjoint(f.atoms.info["magnetic_parent_candidate_id"] for f in training)
 
 
+@pytest.mark.parametrize(
+    "dft_moments, expected",
+    [
+        (
+            {"ferromagnetic": [1.1, 1.0, 0.0, 0.0], "antiferromagnetic": [-1.1, 1.0, 0.0, 0.0]},
+            {
+                "nonmagnetic": ("same_arrangement", "nonmagnetic"),
+                "ferromagnetic": ("same_arrangement", "fm_like"),
+                "antiferromagnetic": ("same_up_to_global_reversal", "afm_like"),
+            },
+        ),
+        (
+            {"ferromagnetic": [0.02, 0.01, 0.0, 0.0], "antiferromagnetic": [1.0, 1.0, 0.0, 0.0]},
+            {
+                "nonmagnetic": ("same_arrangement", "nonmagnetic"),
+                "ferromagnetic": ("collapsed_to_nonmagnetic", "nonmagnetic"),
+                "antiferromagnetic": ("different_arrangement", "fm_like"),
+            },
+        ),
+    ],
+)
+def test_labels_record_whether_dft_kept_the_requested_state(
+    tmp_path, caplog, dft_moments, expected
+):
+    from types import SimpleNamespace
+
+    from matsim_agents.workflows.active_learning.labelling import _record_provenance
+
+    selected = expand_magnetic_states(
+        [
+            Candidate(
+                candidate_id="g", atoms=_cell(["Cr", "Cr", "W", "W"]), sampling_method="cascade"
+            )
+        ],
+        _cfg(),
+    )
+    frames = [
+        SimpleNamespace(
+            atoms=c.atoms.copy(),
+            source_work_dir=str(tmp_path / c.candidate_id),
+            magmoms_muB=dft_moments.get(c.metadata["magnetic_state"], [0.0] * 4),
+        )
+        for c in selected
+    ]
+    cfg = SimpleNamespace(loop=SimpleNamespace(out_dir=tmp_path), md=None)
+    with caplog.at_level("WARNING"):
+        _record_provenance(cfg, frames, selected, 0)
+    got = {
+        f.atoms.info["magnetic_state_requested"]: (
+            f.atoms.info["magnetic_state_relation"],
+            f.atoms.info["magnetic_state_converged"],
+        )
+        for f in frames
+    }
+    assert got == expected
+    left = {
+        mode
+        for mode, (relation, _) in expected.items()
+        if relation.startswith(("collapsed", "different"))
+    }
+    assert {mode for mode in expected if f"g-{mode}: requested" in caplog.text} == left
+
+
+def test_label_without_dft_moments_is_indeterminate(tmp_path):
+    from types import SimpleNamespace
+
+    from matsim_agents.workflows.active_learning.labelling import _record_provenance
+
+    selected = expand_magnetic_states(
+        [
+            Candidate(
+                candidate_id="g", atoms=_cell(["Cr", "Cr", "W", "W"]), sampling_method="cascade"
+            )
+        ],
+        _cfg(["ferromagnetic"]),
+    )
+    frame = SimpleNamespace(
+        atoms=selected[0].atoms.copy(),
+        source_work_dir=str(tmp_path / selected[0].candidate_id),
+        magmoms_muB=None,
+    )
+    cfg = SimpleNamespace(loop=SimpleNamespace(out_dir=tmp_path), md=None)
+    _record_provenance(cfg, [frame], selected, 0)
+    assert frame.atoms.info["magnetic_state_relation"] == "indeterminate"
+
+
 def test_new_states_of_a_persisted_geometry_join_its_partition():
     from matsim_agents.data.governance import structure_identity
     from matsim_agents.workflows.active_learning.training import (

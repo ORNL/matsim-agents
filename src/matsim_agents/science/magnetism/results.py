@@ -165,6 +165,9 @@ class StateComparison:
     notes: tuple[str, ...] = ()
 
 
+KEPT_STATE = frozenset({"same_arrangement", "same_up_to_global_reversal"})
+
+
 def compare_with_request(
     config: MagneticConfiguration,
     result: MagneticResult,
@@ -180,7 +183,8 @@ def compare_with_request(
         return StateComparison(cls, config.mode, relation)
     if cls == "nonmagnetic":
         return StateComparison(cls, config.mode, "collapsed_to_nonmagnetic")
-    requested = dict(zip(config.atom_ids, config.initial_moments_muB or (), strict=False))
+    reference = config.initial_moments_muB or config.qe_starting_magnetization or ()
+    requested = dict(zip(config.atom_ids, reference, strict=False))
     got = dict(zip(result.atom_ids, result.local_moments_muB, strict=True))
     if set(requested) != set(got):
         return StateComparison(cls, config.mode, "indeterminate", ("atom_ids differ",))
