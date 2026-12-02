@@ -1,0 +1,50 @@
+import json
+
+from ase.io import write
+from typer.testing import CliRunner
+
+from matsim_agents.cli import app
+from matsim_agents.science.defects.classification import classify_defect_outcome
+from matsim_agents.science.defects.point_defects import generate_vacancy
+from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
+
+
+def test_formation_energy_cli_persists_classified_evidence(tmp_path):
+    parent = generate_alloy(AlloySpec(counts={"Mo": 8, "W": 8}, repeats=(2, 2, 2), seed=7))
+    relaxed, config = generate_vacancy(parent, "parent", 0)
+    outcome = classify_defect_outcome(parent, relaxed, config, 3.16, relaxation_converged=True)
+    write(tmp_path / "host.extxyz", parent)
+    write(tmp_path / "defect.extxyz", relaxed)
+    bundle = tmp_path / "evidence.json"
+    contents = json.dumps(
+        {
+            "parent_structure": "host.extxyz",
+            "relaxed_structure": "defect.extxyz",
+            "defect_configuration": config.model_dump(mode="json"),
+            "defect_outcome": outcome.model_dump(mode="json"),
+            "host_energy_eV": -100.0,
+            "defect_energy_eV": -90.0,
+            "host_method": "synthetic",
+            "defect_method": "synthetic",
+            "chemical_potentials": {"vertex": {"Mo": -5.0, "W": -6.0}},
+        }
+    )
+    bundle.write_text(contents)
+
+    result = CliRunner().invoke(app, ["defects", "formation-energy", str(bundle)])
+
+    assert result.exit_code == 0, result.output
+    report_path = tmp_path / "evidence.formation-energy.json"
+    report = json.loads(report_path.read_text())
+    assert report["result"]["config_id"] == config.config_id
+    assert report["result"]["magnetic_verdict"] == "not_assessed"
+    assert len(report["parent_structure_sha256"]) == 64
+    assert "no DFT or relaxation was run" in result.output
+
+    overwrite = CliRunner().invoke(
+        app,
+        ["defects", "formation-energy", str(bundle), "--output", str(bundle)],
+    )
+    assert overwrite.exit_code == 2
+    assert "must not overwrite" in overwrite.output
+    assert bundle.read_text() == contents

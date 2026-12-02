@@ -51,3 +51,19 @@ def test_magnetic_atoms_on_one_sublattice_cannot_be_antiferromagnetic():
     atoms.symbols[centres] = "Cr"
     with pytest.raises(ValueError, match="both sublattices"):
         survey_configurations(atoms, "s", CR, nn_cutoff_A=gen.bcc_nn_cutoff(A))
+
+
+def test_seeded_alternative_collinear_orders_are_reproducible():
+    atoms = _cell()
+    sublattices = gen.bcc_two_sublattices(atoms, A)
+    on_a = [i for i, sublattice in sublattices.items() if sublattice == "A"][:2]
+    on_b = [i for i, sublattice in sublattices.items() if sublattice == "B"][:2]
+    atoms.symbols[on_a + on_b] = "Cr"
+    survey = CR.model_copy(update={"alternative_states": 3, "seed": 17})
+    first = survey_configurations(atoms, "s", survey, nn_cutoff_A=gen.bcc_nn_cutoff(A))
+    repeated = survey_configurations(atoms, "s", survey, nn_cutoff_A=gen.bcc_nn_cutoff(A))
+    alternatives = [config for config in first if config.mode == "custom_collinear"]
+    assert len(alternatives) == 3
+    assert [config.fingerprint() for config in first] == [
+        config.fingerprint() for config in repeated
+    ]

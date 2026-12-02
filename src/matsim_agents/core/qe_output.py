@@ -28,7 +28,8 @@ _SITE_RE = re.compile(
 
 def qe_spin_mode(text: str) -> SpinMode:
     """Spin treatment of a ``pw.x`` run, from the lines its summary prints."""
-    if "Noncollinear calculation" in text:
+    lowered = text.lower()
+    if any(token in lowered for token in ("noncollinear", "spin-orbit", "lspinorb")):
         return "noncollinear"
     if "Starting magnetic structure" in text:
         return "collinear"

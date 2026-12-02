@@ -472,7 +472,7 @@ WP1 (`science/cascade/`, `workflows/radiation/cascade_candidates.py`) has recoil
   and no protocol is qualified. See
   [dft-parameterization.md](../examples/fusion_bcc_1024/dft-parameterization.md).
 * Debug QoS is not sufficient for production 1,024-atom QE.
-* With the `magnetism` block of `examples/fusion_bcc_1024/campaign.yaml`, every structure is prepared nonmagnetic, ferromagnetic and antiferromagnetic (`<structure>_<state>`); gas examples are nonmagnetic (`nspin: 1`).
+* With the `magnetism` block of `examples/fusion_bcc_1024/campaign.yaml`, every structure is prepared nonmagnetic, ferromagnetic and two-sublattice antiferromagnetic (`<structure>_<state>`); optional seeded collinear alternatives are a bounded start-state sample, not a ground-state search or finite-temperature model. Gas examples are nonmagnetic (`nspin: 1`). QE DFT+U settings are optional and carried into the SCF method identity and magnetic NEB handoff; no U values are scientifically recommended here.
 
 ## Tests
 

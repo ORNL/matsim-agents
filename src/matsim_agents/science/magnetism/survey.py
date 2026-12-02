@@ -32,11 +32,13 @@ class ElementStart(BaseModel):
 
 
 class MagneticSurvey(BaseModel):
-    """Elements that are tried nonmagnetic, ferromagnetic and antiferromagnetic."""
+    """Requested collinear starting states; no finite-temperature spin disorder is implied."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     elements: dict[str, ElementStart] = Field(min_length=1)
+    alternative_states: int = Field(default=0, ge=0, le=64)
+    seed: int = 0
 
     @model_validator(mode="after")
     def _non_empty_symbols(self) -> MagneticSurvey:
@@ -97,11 +99,38 @@ def survey_configurations(
     except ValueError:
         if not omit_impossible_antiferromagnetic:
             raise
-        return [nonmagnetic, _with_polarization(ferromagnetic, survey)]
+        alternatives = (
+            gen.seeded_collinear_alternatives(
+                parent,
+                structure_id,
+                moments,
+                n=survey.alternative_states,
+                seed=survey.seed,
+            )
+            if survey.alternative_states
+            else []
+        )
+        return [
+            nonmagnetic,
+            _with_polarization(ferromagnetic, survey),
+            *[_with_polarization(config, survey) for config in alternatives],
+        ]
+    alternatives = (
+        gen.seeded_collinear_alternatives(
+            parent,
+            structure_id,
+            moments,
+            n=survey.alternative_states,
+            seed=survey.seed,
+        )
+        if survey.alternative_states
+        else []
+    )
     return [
         nonmagnetic,
         _with_polarization(ferromagnetic, survey),
         _with_polarization(antiferromagnetic, survey),
+        *[_with_polarization(config, survey) for config in alternatives],
     ]
 
 

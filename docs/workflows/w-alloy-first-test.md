@@ -135,16 +135,59 @@ unqualified names such as `vacancy`.
 
 Relax the defect endpoints first. The prepared `neb_*` entries require relaxed endpoints.
 
-`matsim-agents neb prepare` cannot use them. It builds its own vacancy hop from the `parent` and
-`defect` keys of its config and rejects the interstitial and recombination mechanisms
-([`cli/neb.py`](../../src/matsim_agents/cli/neb.py)), so it ignores the prior relaxation and covers
-only `neb_vacancy`. For all three paths, build a `matsim_agents.science.neb.endpoints.MigrationPair`
-in Python from the relaxed structures with their endpoint provenance and call
-`matsim_agents.workflows.neb.workflow.run_neb_workflow`.
-Then use `matsim-agents neb validate|inspect|resume` on the resulting workflow directory
+`matsim-agents neb prepare` still builds its endpoint pair from the NEB config; it does not yet
+load relaxed endpoint structures directly from the campaign manifest. It rejects the interstitial
+and recombination mechanisms ([`cli/neb.py`](../../src/matsim_agents/cli/neb.py)), so it covers
+only `neb_vacancy`. For a magnetic campaign handoff, first collect results with
+`matsim-agents magnetic collect CAMPAIGN_DIR`, then pass the selection file and matching `calc_id`
+to `neb prepare --magnetic-selection CAMPAIGN_DIR/magnetic_selection.json
+--magnetic-handoff neb_vacancy`. The selected magnetic state is checked against both endpoints;
+the NEB config's DFT+U settings must match the campaign settings. This handoff does not qualify
+the endpoints or the calculation.
+
+For interstitial and recombination paths, build a
+`matsim_agents.science.neb.endpoints.MigrationPair` in Python from the relaxed structures with
+their endpoint provenance and call `matsim_agents.workflows.neb.workflow.run_neb_workflow`.
+`neb inspect --magnetic-results RESULTS.json` imports a JSON array with one magnetic result (or
+`null`) per image and persists it with the path assessment. Then use
+`matsim-agents neb validate|inspect|resume` on the resulting workflow directory
 (see [Run a workflow](run-campaigns.md)).
 
 A barrier from this chain is at most `unqualified`.
+
+### Defect formation energies
+
+The campaign's magnetic survey does not calculate defect formation energies: it prepares SCF
+inputs, not relaxed and classified defect outcomes or chemical-potential references. To score
+completed evidence, provide a JSON bundle with these fields:
+
+```json
+{
+  "parent_structure": "host.extxyz",
+  "relaxed_structure": "defect.extxyz",
+  "defect_configuration": {},
+  "defect_outcome": {},
+  "host_energy_eV": -100.0,
+  "defect_energy_eV": -90.0,
+  "host_method": "method-id",
+  "defect_method": "method-id",
+  "chemical_potentials": {"vertex": {"W": -12.0}},
+  "host_magnetic": null,
+  "defect_magnetic": null
+}
+```
+
+`defect_configuration` and `defect_outcome` are serialized `DefectConfiguration` and
+`DefectOutcome` objects; structure paths are relative to the bundle. When both magnetic evidence
+records are provided, they must pass the magnetic consistency check. Otherwise the returned
+energy is explicitly `not_assessed` for magnetism. Run:
+
+```bash
+matsim-agents defects formation-energy evidence.json
+```
+
+This evaluates supplied energies only. It refuses unresolved or unconverged defect outcomes and
+does not run, qualify, or validate DFT/MLIP calculations.
 
 ## 7. Radiation inputs
 

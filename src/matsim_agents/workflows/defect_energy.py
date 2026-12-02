@@ -1,0 +1,93 @@
+"""Evaluate defect-formation-energy bundles with explicit structural and magnetic evidence."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from ase.io import read as ase_read
+
+from matsim_agents.core.fileio import atomic_write_text
+from matsim_agents.core.hashing import sha256_file
+from matsim_agents.science.defects.energies import classified_defect_formation_energy
+from matsim_agents.science.defects.point_defects import DefectConfiguration, DefectOutcome
+from matsim_agents.science.magnetism.config import MagneticConfiguration
+from matsim_agents.science.magnetism.consistency import MagneticEvidence
+from matsim_agents.science.magnetism.results import MagneticResult
+
+
+def _magnetic_evidence(data: dict[str, Any] | None) -> MagneticEvidence | None:
+    if data is None:
+        return None
+    result_data = data.get("result")
+    config_data = data.get("config")
+    result = None
+    if result_data is not None:
+        result_data = dict(result_data)
+        for key in ("local_moments_muB", "atom_ids", "notes"):
+            result_data[key] = tuple(result_data.get(key, ()))
+        result = MagneticResult(**result_data)
+    config = MagneticConfiguration.model_validate(config_data) if config_data is not None else None
+    return MagneticEvidence(
+        label=data["label"],
+        method_hash=data["method_hash"],
+        config=config,
+        result=result,
+        qualification=data.get("qualification", "unqualified"),
+    )
+
+
+def evaluate_defect_energy_bundle(
+    evidence_path: str | Path, output_path: str | Path | None = None
+) -> dict[str, Any]:
+    """Validate a JSON evidence bundle, calculate its defect energy, and persist the report.
+
+    Structure paths in the bundle are resolved relative to the bundle file. This function
+    evaluates supplied energies; it does not run or qualify a relaxation or electronic-structure
+    calculation.
+    """
+    evidence_path = Path(evidence_path)
+    data = json.loads(evidence_path.read_text())
+    parent_path = evidence_path.parent / data["parent_structure"]
+    relaxed_path = evidence_path.parent / data["relaxed_structure"]
+    parent = ase_read(parent_path)
+    relaxed = ase_read(relaxed_path)
+    config = DefectConfiguration.model_validate(data["defect_configuration"])
+    outcome = DefectOutcome.model_validate(data["defect_outcome"])
+    result = classified_defect_formation_energy(
+        parent,
+        relaxed,
+        config,
+        outcome,
+        host_energy_eV=data["host_energy_eV"],
+        defect_energy_eV=data["defect_energy_eV"],
+        host_method=data["host_method"],
+        defect_method=data["defect_method"],
+        chemical_potentials=data["chemical_potentials"],
+        host_magnetic=_magnetic_evidence(data.get("host_magnetic")),
+        defect_magnetic=_magnetic_evidence(data.get("defect_magnetic")),
+    )
+    report = {
+        "schema": "matsim_agents.defect_formation_energy.v1",
+        "input_sha256": sha256_file(evidence_path),
+        "parent_structure_sha256": sha256_file(parent_path),
+        "relaxed_structure_sha256": sha256_file(relaxed_path),
+        "result": asdict(result),
+    }
+    destination = (
+        Path(output_path)
+        if output_path is not None
+        else evidence_path.with_name(f"{evidence_path.stem}.formation-energy.json")
+    )
+    protected_inputs = {evidence_path.resolve(), parent_path.resolve(), relaxed_path.resolve()}
+    if destination.resolve() in protected_inputs:
+        raise ValueError(
+            "formation-energy report must not overwrite an evidence or structure input"
+        )
+    atomic_write_text(destination, json.dumps(report, indent=2, sort_keys=True))
+    return report
+
+
+__all__ = ["evaluate_defect_energy_bundle"]

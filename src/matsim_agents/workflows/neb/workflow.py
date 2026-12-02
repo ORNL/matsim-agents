@@ -16,6 +16,7 @@ import json
 import math
 import os
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
@@ -385,18 +386,45 @@ def assess_path_magnetism(
             (f"received {len(results)} magnetic results for {len(images)} NEB images",),
         )
     for index, (image, result) in enumerate(zip(images, results, strict=True)):
-        if (
-            result is not None
-            and result.local_moments_muB
-            and (
-                "atom_id" not in image.arrays
-                or len(result.atom_ids) != len(image)
-                or len(result.local_moments_muB) != len(image)
-                or len(set(result.atom_ids)) != len(image)
-                or set(result.atom_ids)
-                != set(int(atom_id) for atom_id in image.get_array("atom_id"))
-                or not all(math.isfinite(moment) for moment in result.local_moments_muB)
+        if result is None:
+            continue
+        if not isinstance(result.local_moments_muB, (tuple, list)) or not isinstance(
+            result.atom_ids, (tuple, list)
+        ):
+            return NebMagneticAssessment(
+                "insufficient_evidence",
+                (f"image {index + 1}: magnetic moments or atom IDs are not arrays",),
             )
+        scalars = (result.total_magnetization_muB, result.absolute_magnetization_muB)
+        if (
+            not isinstance(result.converged, bool)
+            or not isinstance(result.spin_polarized, bool)
+            or result.moment_method not in ("qe_integrated_site", "projwfc_lowdin", "external")
+            or result.magnetism_model not in ("collinear", "noncollinear")
+            or any(
+                value is not None
+                and (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                )
+                for value in (*scalars, *result.local_moments_muB)
+            )
+        ):
+            return NebMagneticAssessment(
+                "insufficient_evidence",
+                (f"image {index + 1}: magnetic results contain invalid or non-finite values",),
+            )
+        if result.local_moments_muB and (
+            "atom_id" not in image.arrays
+            or len(result.atom_ids) != len(image)
+            or len(result.local_moments_muB) != len(image)
+            or len(set(result.atom_ids)) != len(image)
+            or any(
+                isinstance(atom_id, bool) or not isinstance(atom_id, int)
+                for atom_id in result.atom_ids
+            )
+            or set(result.atom_ids) != set(int(atom_id) for atom_id in image.get_array("atom_id"))
         ):
             return NebMagneticAssessment(
                 "insufficient_evidence",
@@ -473,7 +501,12 @@ def ingest_neb_results(
         blockers.append(f"NEB not converged (state {result.state})")
     if not qualified_endpoints:
         blockers.append(f"endpoints not numerically qualified ({pathway.assessment.state})")
-    magnetic = assess_path_magnetism(config, pathway.images, magnetic_results)
+    resolved_magnetic_results = (
+        list(magnetic_results)
+        if magnetic_results is not None
+        else discover_image_magnetic_results(config, pathway.images)
+    )
+    magnetic = assess_path_magnetism(config, pathway.images, resolved_magnetic_results)
     if magnetic.applicable:
         if magnetic.verdict != "consistent":
             blockers.append(
@@ -502,6 +535,9 @@ def ingest_neb_results(
             "evidence_id": evidence_id,
             "qualification_blockers": blockers,
             "magnetic": magnetic.as_dict(),
+            "magnetic_results": [
+                None if result is None else asdict(result) for result in resolved_magnetic_results
+            ],
             "log_sha256": file_sha256(log),
         },
     )

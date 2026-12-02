@@ -274,6 +274,7 @@ matsim-agents ledger  show LEDGER.jsonl      # evidence counts and current hypot
 matsim-agents benchmark known-answers [--tier replay|live]  # grade the Si/SiC known-answer suite
 matsim-agents benchmark agent-eval CONFIG.yaml [--case ID]  # compare LLM agent arms on graded claims
 matsim-agents neb prepare|validate|inspect|resume ...  # QE NEB for defect migration; dry run unless --dispatch
+matsim-agents defects formation-energy EVIDENCE.json [--output FILE]  # classify and score supplied defect evidence
 matsim-agents external spectra-pka check|prepare|run|status|import ...  # optional interface to externally installed SPECTRA-PKA; dry run by default
 matsim-agents external lammps check  # report the LAMMPS executable, version and packages (docs/external/lammps.md)
 matsim-agents capabilities check [--kind K] [--require NAME]  # which backends can run here
