@@ -259,6 +259,9 @@ def prepare_gas_campaign(
         "conv_thr_ry": cfg.qe.conv_thr_ry,
         "mixing_beta": cfg.qe.mixing_beta,
         "nspin": 1,
+        "hubbard_u_eV": dict(cfg.qe.hubbard_u_eV),
+        "hubbard_manifold": dict(cfg.qe.hubbard_manifold),
+        "hubbard_projector": cfg.qe.hubbard_projector,
     }
     entries: list[dict[str, Any]] = []
     for ex in examples:
@@ -269,6 +272,16 @@ def prepare_gas_campaign(
         d.mkdir(exist_ok=True)
         ase_write(d / "structure.extxyz", ex.atoms, format="extxyz")
         composition = _composition(ex.atoms)
+        structure_hubbard_u = {
+            symbol: value
+            for symbol, value in cfg.qe.hubbard_u_eV.items()
+            if symbol in composition
+        }
+        structure_hubbard_manifold = {
+            symbol: value
+            for symbol, value in cfg.qe.hubbard_manifold.items()
+            if symbol in composition
+        }
         pseudo = assess_pseudopotentials(composition, cfg.qe.pseudo_dir, files)
         entry: dict[str, Any] = {
             "calc_id": ex.calc_id,
@@ -284,7 +297,11 @@ def prepare_gas_campaign(
             "composition": composition,
             "atom_count_rule": "N_atoms = N_parent - N_vac + N_He + N_H",
             "provenance": dict(ex.provenance),
-            "settings": settings,
+            "settings": {
+                **settings,
+                "hubbard_u_eV": structure_hubbard_u,
+                "hubbard_manifold": structure_hubbard_manifold,
+            },
             "magnetic_treatment": "nonmagnetic",
             "pseudopotentials": {r.species: r.file for r in pseudo.records},
             "pseudopotential_sha256": {r.species: r.sha256 for r in pseudo.records if r.sha256},
@@ -317,6 +334,9 @@ def prepare_gas_campaign(
             kpts=cfg.qe.kpts,
             conv_thr_ry=cfg.qe.conv_thr_ry,
             mixing_beta=cfg.qe.mixing_beta,
+            hubbard_u_eV=structure_hubbard_u,
+            hubbard_manifold=structure_hubbard_manifold,
+            hubbard_projector=cfg.qe.hubbard_projector,
             pseudopotentials={r.species: r.file for r in pseudo.records},
             pseudo_manifest=pseudo_manifest,
         )

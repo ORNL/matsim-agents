@@ -374,6 +374,13 @@ def discover_image_magnetic_results(
     return found
 
 
+def _magnetic_output_hashes(config: QENebConfig, images: Sequence[Atoms]) -> list[str | None]:
+    return [
+        file_sha256(path) if path.is_file() else None
+        for path in (_image_output(config, number) for number in range(1, len(images) + 1))
+    ]
+
+
 def assess_path_magnetism(
     config: QENebConfig,
     images: Sequence[Atoms],
@@ -514,6 +521,8 @@ def ingest_neb_results(
         blockers.append(f"NEB not converged (state {result.state})")
     if not qualified_endpoints:
         blockers.append(f"endpoints not numerically qualified ({pathway.assessment.state})")
+    magnetic_source = "explicit" if magnetic_results is not None else None
+    magnetic_output_hashes = _magnetic_output_hashes(config, pathway.images)
     resolved_magnetic_results = list(magnetic_results) if magnetic_results is not None else None
     if resolved_magnetic_results is None:
         previous = root / RESULT_FILE
@@ -527,7 +536,12 @@ def ingest_neb_results(
                 and saved_provenance["input_sha256"] == stage.input_sha256
                 and saved["log_sha256"] == file_sha256(log)
                 and len(saved_results) == len(pathway.images)
+                and (
+                    saved.get("magnetic_results_source") == "explicit"
+                    or saved.get("magnetic_output_hashes") == magnetic_output_hashes
+                )
             ):
+                magnetic_source = saved.get("magnetic_results_source")
                 resolved_magnetic_results = [
                     None
                     if item is None
@@ -544,6 +558,7 @@ def ingest_neb_results(
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
             resolved_magnetic_results = None
     if resolved_magnetic_results is None:
+        magnetic_source = "discovery"
         resolved_magnetic_results = discover_image_magnetic_results(config, pathway.images)
     magnetic = assess_path_magnetism(config, pathway.images, resolved_magnetic_results)
     if magnetic.applicable:
@@ -577,6 +592,8 @@ def ingest_neb_results(
             "magnetic_results": [
                 None if result is None else asdict(result) for result in resolved_magnetic_results
             ],
+            "magnetic_results_source": magnetic_source,
+            "magnetic_output_hashes": magnetic_output_hashes,
             "log_sha256": file_sha256(log),
         },
     )

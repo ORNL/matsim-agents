@@ -462,7 +462,7 @@ def prepare_campaign(
             else {
                 "config_id": mag.config_id,
                 "mode": mag.mode,
-                "requested_mode": requested_mode or mag.mode,
+                "requested_mode": requested_mode or mag.provenance.get("parent_mode", mag.mode),
                 "spin": mag.spin_polarized,
                 "configuration": mag.model_dump(mode="json"),
             },
@@ -570,7 +570,7 @@ def prepare_campaign(
                     config,
                     structure_key=key,
                     competition_skip=reason,
-                    requested_mode=config.mode,
+                    requested_mode=config.provenance.get("parent_mode", config.mode),
                 )
 
         parent_mags = survey_configurations(
@@ -836,8 +836,16 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
             if evidence is None
             else evidence.config.model_dump(mode="json"),
             "hubbard": {
-                "u_eV": entry["settings"].get("hubbard_u_eV", {}),
-                "manifold": entry["settings"].get("hubbard_manifold", {}),
+                "u_eV": {
+                    symbol: value
+                    for symbol, value in entry["settings"].get("hubbard_u_eV", {}).items()
+                    if evidence is not None and symbol in evidence.config.species
+                },
+                "manifold": {
+                    symbol: value
+                    for symbol, value in entry["settings"].get("hubbard_manifold", {}).items()
+                    if evidence is not None and symbol in evidence.config.species
+                },
                 "projector": entry["settings"].get("hubbard_projector", "ortho-atomic"),
             },
             "ready_for_review": ready,

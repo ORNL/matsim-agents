@@ -38,6 +38,8 @@ def _magnetic_evidence(data: dict[str, Any] | None, atoms) -> MagneticEvidence |
     config = MagneticConfiguration.model_validate(config_data) if config_data is not None else None
     if config is not None:
         config.validate_against(atoms)
+        if result is not None and result.spin_polarized != config.spin_polarized:
+            raise ValueError("magnetic result spin treatment differs from its configuration")
     return MagneticEvidence(
         label=data["label"],
         method_hash=data["method_hash"],
