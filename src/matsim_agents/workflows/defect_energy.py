@@ -86,6 +86,7 @@ def evaluate_defect_energy_bundle(
         temperature_K=data.get("temperature_K"),
         host_vibrational_frequencies_hz=data.get("host_vibrational_frequencies_hz"),
         defect_vibrational_frequencies_hz=data.get("defect_vibrational_frequencies_hz"),
+        charged_evidence=data.get("charged_defect"),
     )
     report = {
         "schema": "matsim_agents.defect_formation_energy.v1",

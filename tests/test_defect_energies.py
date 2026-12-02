@@ -121,6 +121,42 @@ def test_harmonic_vibrational_correction_is_added_at_temperature():
     assert all("vibrational" not in text.lower() for text in result.limitations)
 
 
+def test_charged_defect_evidence_is_added_and_validated():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    charged = {
+        "charge": 1,
+        "method_id": "mlip-x",
+        "valence_band_max_eV": -6.0,
+        "conduction_band_min_eV": -4.0,
+        "fermi_level_from_vbm_eV": 0.5,
+        "dielectric_constant": 10.0,
+        "supercell_volume_A3": 1000.0,
+        "potential_alignment_eV": -0.1,
+    }
+    result = _energy(relaxed, config, outcome, charge=1, charged_evidence=charged)
+    assert result.charge == 1
+    assert result.charged_formation_correction_eV != 0.0
+    assert all("charged defects need" not in text.lower() for text in result.limitations)
+
+    with pytest.raises(ValueError, match="charge evidence has q"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            charge=-1,
+            charged_evidence=charged,
+        )
+    with pytest.raises(ValueError, match="method_id"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            charge=1,
+            charged_evidence={**charged, "method_id": "dft-y"},
+        )
+
+
 def test_charged_and_incomplete_vibrational_evidence_are_rejected():
     relaxed, config = generate_vacancy(PARENT, "p", 10)
     outcome = _prepare(relaxed, config)

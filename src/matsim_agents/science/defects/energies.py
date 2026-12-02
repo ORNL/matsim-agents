@@ -78,7 +78,9 @@ class ClassifiedDefectEnergy:
     formation_energy_max_eV: float
     stoichiometry_conserving: bool
     limitations: tuple[str, ...]
+    charge: int = 0
     finite_size_correction_eV: float = 0.0
+    charged_formation_correction_eV: float = 0.0
     vibrational_free_energy_correction_eV: float = 0.0
     vibrational_entropy_correction_eV_K: float = 0.0
     electronic_smearing_correction_eV: float = 0.0
@@ -192,6 +194,7 @@ def classified_defect_formation_energy(
     temperature_K: float | None = None,
     host_vibrational_frequencies_hz: Sequence[float] | None = None,
     defect_vibrational_frequencies_hz: Sequence[float] | None = None,
+    charged_evidence: object | None = None,
 ) -> ClassifiedDefectEnergy:
     """Formation energy of a converged, classified defect against explicit references.
 
@@ -206,11 +209,30 @@ def classified_defect_formation_energy(
     """
     if isinstance(charge, bool) or not isinstance(charge, int):
         raise ValueError("charge must be an integer charge state")
-    if charge != 0:
-        raise ValueError(
-            "charged defects need Fermi-level and finite-size electrostatic corrections; "
-            "this evaluator currently accepts neutral charge=0 only"
-        )
+    from matsim_agents.science.defects.charged import ChargedDefectEvidence
+
+    charged_evidence_typed = None
+    if charged_evidence is not None:
+        if isinstance(charged_evidence, ChargedDefectEvidence):
+            charged_evidence_typed = charged_evidence
+        elif isinstance(charged_evidence, dict):
+            charged_evidence_typed = ChargedDefectEvidence.model_validate(charged_evidence)
+        else:
+            raise ValueError("charged_evidence must be ChargedDefectEvidence or a mapping")
+    if charge == 0:
+        if charged_evidence_typed is not None:
+            raise ValueError("charged_evidence is only valid for charge != 0")
+    else:
+        if charged_evidence_typed is None:
+            raise ValueError(
+                "charged defects need Fermi-level and finite-size electrostatic corrections"
+            )
+        if charged_evidence_typed.charge != charge:
+            raise ValueError(
+                f"charge evidence has q={charged_evidence_typed.charge}, expected q={charge}"
+            )
+        if charged_evidence_typed.method_id != host_method:
+            raise ValueError("charged evidence method_id must match host_method")
     if not host_method or not defect_method:
         raise ValueError("host_method and defect_method must be nonempty strings")
     if host_method != defect_method:
@@ -315,15 +337,29 @@ def classified_defect_formation_energy(
         defect_energy,
         {vertex: dict(mu) for vertex, mu in chemical_potentials.items()},
     )
-    correction = finite_size_correction + smearing_correction + vibrational_correction
+    charged_correction = (
+        0.0 if charged_evidence_typed is None else charged_evidence_typed.formation_correction_eV()
+    )
+    correction = (
+        finite_size_correction + smearing_correction + vibrational_correction + charged_correction
+    )
     free_energies = {vertex: value + correction for vertex, value in energies.items()}
     limitations: list[str] = []
     if magnetic_verdict == "consistent":
         limitations.append(CONSISTENT_MAGNETISM_LIMITATION)
     else:
         limitations.append(MAGNETISM_LIMITATION)
-    limitations.extend((CHARGE_LIMITATION, CHEMICAL_POTENTIAL_LIMITATION))
-    if finite_size_correction == 0:
+    limitations.append(CHEMICAL_POTENTIAL_LIMITATION)
+    if charge == 0:
+        limitations.append(CHARGE_LIMITATION)
+    else:
+        assert charged_evidence_typed is not None
+        if charged_evidence_typed.quadrupole_correction_eV == 0:
+            limitations.append(
+                "Charged-defect correction uses an isotropic Makov-Payne image term; "
+                "anisotropic quadrupole or higher-order finite-size corrections are not included."
+            )
+    if finite_size_correction == 0 and charged_evidence_typed is None:
         limitations.append(FINITE_SIZE_LIMITATION)
     if not frequencies_supplied:
         limitations.append(THERMAL_LIMITATION)
@@ -340,9 +376,11 @@ def classified_defect_formation_energy(
         formation_energy_max_eV=max(energies.values()),
         stoichiometry_conserving=not change,
         limitations=tuple(limitations),
+        charge=charge,
         magnetic_verdict=magnetic_verdict,
         magnetic_reasons=magnetic_reasons,
         finite_size_correction_eV=finite_size_correction,
+        charged_formation_correction_eV=charged_correction,
         vibrational_free_energy_correction_eV=vibrational_correction,
         vibrational_entropy_correction_eV_K=vibrational_entropy,
         electronic_smearing_correction_eV=smearing_correction,
