@@ -177,9 +177,10 @@ def derive_stage_config(
 
 def check_restart_compatible(first: Mapping[str, Any], later: QENebConfig) -> None:
     """Reject a stage whose physics, structure counts or file layout differ from stage 1."""
+    first_config = QENebConfig.model_validate(first).model_dump(mode="json")
     new = later.model_dump(mode="json")
     differing = sorted(
-        key for key in new if key not in _RESTART_MAY_CHANGE and new[key] != first.get(key)
+        key for key in new if key not in _RESTART_MAY_CHANGE and new[key] != first_config[key]
     )
     if differing:
         raise StageError(f"restart config differs from the first stage in: {differing}")

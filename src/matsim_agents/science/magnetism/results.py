@@ -61,6 +61,40 @@ class MagneticResult:
     magnetism_model: Literal["collinear", "noncollinear"] = "collinear"
 
 
+def validate_magnetic_result(result: MagneticResult) -> MagneticResult:
+    """Validate imported magnetic-result fields before they reach classification."""
+    if not isinstance(result.converged, bool):
+        raise ValueError("magnetic result converged must be a boolean")
+    if not isinstance(result.spin_polarized, bool):
+        raise ValueError("magnetic result spin_polarized must be a boolean")
+    if result.moment_method not in ("qe_integrated_site", "projwfc_lowdin", "external"):
+        raise ValueError("magnetic result moment_method is invalid")
+    if result.magnetism_model not in ("collinear", "noncollinear"):
+        raise ValueError("magnetic result magnetism_model is invalid")
+    for name, value in (
+        ("total_magnetization_muB", result.total_magnetization_muB),
+        ("absolute_magnetization_muB", result.absolute_magnetization_muB),
+    ):
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value)
+        ):
+            raise ValueError(f"magnetic result {name} is non-finite")
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value)
+        for value in result.local_moments_muB
+    ):
+        raise ValueError("magnetic result local moments contain non-finite numbers")
+    if any(
+        isinstance(atom_id, bool) or not isinstance(atom_id, int) for atom_id in result.atom_ids
+    ):
+        raise ValueError("magnetic result atom IDs must be integers")
+    if len(set(result.atom_ids)) != len(result.atom_ids):
+        raise ValueError("magnetic result atom IDs must be unique")
+    if len(result.local_moments_muB) != len(result.atom_ids):
+        raise ValueError("magnetic result moments and atom IDs must have matching coverage")
+    return result
+
+
 def parse_qe_magnetic_output(
     text: str, atoms: Atoms, *, spin_polarized: bool = True
 ) -> MagneticResult:

@@ -15,10 +15,10 @@ from matsim_agents.science.defects.energies import classified_defect_formation_e
 from matsim_agents.science.defects.point_defects import DefectConfiguration, DefectOutcome
 from matsim_agents.science.magnetism.config import MagneticConfiguration
 from matsim_agents.science.magnetism.consistency import MagneticEvidence
-from matsim_agents.science.magnetism.results import MagneticResult
+from matsim_agents.science.magnetism.results import MagneticResult, validate_magnetic_result
 
 
-def _magnetic_evidence(data: dict[str, Any] | None) -> MagneticEvidence | None:
+def _magnetic_evidence(data: dict[str, Any] | None, atoms) -> MagneticEvidence | None:
     if data is None:
         return None
     result_data = data.get("result")
@@ -28,8 +28,16 @@ def _magnetic_evidence(data: dict[str, Any] | None) -> MagneticEvidence | None:
         result_data = dict(result_data)
         for key in ("local_moments_muB", "atom_ids", "notes"):
             result_data[key] = tuple(result_data.get(key, ()))
-        result = MagneticResult(**result_data)
+        result = validate_magnetic_result(MagneticResult(**result_data))
+        if result.local_moments_muB:
+            atom_ids = {int(value) for value in atoms.get_array("atom_id")}
+            if set(result.atom_ids) != atom_ids or len(result.atom_ids) != len(atoms):
+                raise ValueError("magnetic result moments do not cover the corresponding structure")
+        elif result.atom_ids:
+            raise ValueError("magnetic result has atom IDs without local moments")
     config = MagneticConfiguration.model_validate(config_data) if config_data is not None else None
+    if config is not None:
+        config.validate_against(atoms)
     return MagneticEvidence(
         label=data["label"],
         method_hash=data["method_hash"],
@@ -66,8 +74,8 @@ def evaluate_defect_energy_bundle(
         host_method=data["host_method"],
         defect_method=data["defect_method"],
         chemical_potentials=data["chemical_potentials"],
-        host_magnetic=_magnetic_evidence(data.get("host_magnetic")),
-        defect_magnetic=_magnetic_evidence(data.get("defect_magnetic")),
+        host_magnetic=_magnetic_evidence(data.get("host_magnetic"), parent),
+        defect_magnetic=_magnetic_evidence(data.get("defect_magnetic"), relaxed),
     )
     report = {
         "schema": "matsim_agents.defect_formation_energy.v1",

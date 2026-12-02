@@ -443,6 +443,7 @@ def prepare_campaign(
         mag: MagneticConfiguration | None,
         structure_key: str | None = None,
         competition_skip: str | None = None,
+        requested_mode: str | None = None,
     ):
         if mag is not None:
             validate_magnetic(atoms, mag)
@@ -461,6 +462,7 @@ def prepare_campaign(
             else {
                 "config_id": mag.config_id,
                 "mode": mag.mode,
+                "requested_mode": requested_mode or mag.mode,
                 "spin": mag.spin_polarized,
                 "configuration": mag.model_dump(mode="json"),
             },
@@ -486,6 +488,8 @@ def prepare_campaign(
         elif not missing and competition_skip is None:
             from matsim_agents.backends.dft.pseudo_validation import load_manifest
 
+            structure_species = set(atoms.get_chemical_symbols())
+
             qs = QESettings(
                 pseudo_dir=cfg.qe.pseudo_dir,
                 calculation="scf",
@@ -497,8 +501,16 @@ def prepare_campaign(
                 kpts=cfg.qe.kpts,
                 conv_thr_ry=cfg.qe.conv_thr_ry,
                 mixing_beta=cfg.qe.mixing_beta,
-                hubbard_u_eV=cfg.qe.hubbard_u_eV,
-                hubbard_manifold=cfg.qe.hubbard_manifold,
+                hubbard_u_eV={
+                    symbol: value
+                    for symbol, value in cfg.qe.hubbard_u_eV.items()
+                    if symbol in structure_species
+                },
+                hubbard_manifold={
+                    symbol: value
+                    for symbol, value in cfg.qe.hubbard_manifold.items()
+                    if symbol in structure_species
+                },
                 hubbard_projector=cfg.qe.hubbard_projector,
                 pseudopotentials=pseudos,
                 pseudo_manifest=load_manifest(cfg.qe.pseudo_manifest)
@@ -530,7 +542,9 @@ def prepare_campaign(
             configurations: list[MagneticConfiguration],
         ) -> None:
             plan = plan_competition(configurations, method)
-            config_by_id = {config.config_id: config for config in configurations}
+            config_by_id: dict[str, list[MagneticConfiguration]] = {}
+            for config in configurations:
+                config_by_id.setdefault(config.config_id, []).append(config)
 
             def calc_id(config: MagneticConfiguration) -> str:
                 if config.mode in SURVEY_MODES:
@@ -539,6 +553,7 @@ def prepare_campaign(
 
             for request in plan.requests:
                 config = request.config
+                config_by_id[config.config_id].remove(config)
                 scf(
                     calc_id(config),
                     atoms,
@@ -547,7 +562,7 @@ def prepare_campaign(
                     structure_key=key,
                 )
             for config_id, reason in plan.skipped:
-                config = config_by_id[config_id]
+                config = config_by_id[config_id].pop(0)
                 scf(
                     calc_id(config),
                     atoms,
@@ -555,6 +570,7 @@ def prepare_campaign(
                     config,
                     structure_key=key,
                     competition_skip=reason,
+                    requested_mode=config.mode,
                 )
 
         parent_mags = survey_configurations(
@@ -624,7 +640,11 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
         competition_skips: list[dict[str, str]] = []
         structure_identities: set[str] = set()
         methods: set[str] = set()
-        modes = [(entry.get("magnetic_config") or {}).get("mode") for entry in group]
+        modes = [
+            (entry.get("magnetic_config") or {}).get("requested_mode")
+            or (entry.get("magnetic_config") or {}).get("mode")
+            for entry in group
+        ]
         core_modes = [mode for mode in modes if mode in SURVEY_MODES]
         if len(set(core_modes)) != len(core_modes) or set(modes) - set(
             (*SURVEY_MODES, "custom_collinear")

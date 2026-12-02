@@ -135,6 +135,7 @@ def neb_prepare(
                 update={
                     "magnetic_config": handoff_config,
                     "nspin": (2 if selected.spin_polarized else 1),
+                    "starting_magnetization": {},
                 }
             )
         except (KeyError, TypeError, ValueError, OSError) as exc:
