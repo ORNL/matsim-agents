@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from matsim_agents.science.kinetics.cluster_dynamics import SinkTerm
 
@@ -34,12 +34,20 @@ class InternalSinks(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     dislocation_density_m2: float = Field(0.0, ge=0, allow_inf_nan=False)
-    dislocation_bias: float = Field(1.0, gt=0, allow_inf_nan=False)
+    dislocation_bias: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     loop_radius_m: float = Field(0.0, ge=0, allow_inf_nan=False)
     loop_density_m3: float = Field(0.0, ge=0, allow_inf_nan=False)
-    loop_bias: float = Field(1.0, gt=0, allow_inf_nan=False)
+    loop_bias: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     cavity_radius_m: float = Field(0.0, ge=0, allow_inf_nan=False)
     cavity_density_m3: float = Field(0.0, ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _require_active_sink_biases(self) -> InternalSinks:
+        if self.dislocation_density_m2 > 0 and self.dislocation_bias is None:
+            raise ValueError("dislocation_bias is required when dislocation sinks are present")
+        if self.loop_density_m3 > 0 and self.loop_bias is None:
+            raise ValueError("loop_bias is required when loop sinks are present")
+        return self
 
 
 class SinkBreakdown(BaseModel):
@@ -55,8 +63,8 @@ class SinkBreakdown(BaseModel):
 
 def internal_sink_strengths(sinks: InternalSinks) -> tuple[float, float, float]:
     """``(dislocations, loops, cavities)`` sink strengths in m^-2."""
-    disl = sinks.dislocation_bias * sinks.dislocation_density_m2
-    loops = 2 * math.pi * sinks.loop_radius_m * sinks.loop_density_m3 * sinks.loop_bias
+    disl = (sinks.dislocation_bias or 0.0) * sinks.dislocation_density_m2
+    loops = 2 * math.pi * sinks.loop_radius_m * sinks.loop_density_m3 * (sinks.loop_bias or 0.0)
     cav = 4 * math.pi * sinks.cavity_radius_m * sinks.cavity_density_m3
     return disl, loops, cav
 

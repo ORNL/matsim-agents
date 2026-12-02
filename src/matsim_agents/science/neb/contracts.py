@@ -134,8 +134,12 @@ def endpoint_from_atoms(
         defect_type=defect_type,
         atom_ids=tuple(int(i) for i in atoms.get_array("atom_id")),
         species=tuple(atoms.get_chemical_symbols()),
-        cell=tuple(tuple(float(x) for x in row) for row in atoms.cell.array),
-        pbc=tuple(bool(p) for p in atoms.pbc),
+        cell=(
+            (float(atoms.cell[0, 0]), float(atoms.cell[0, 1]), float(atoms.cell[0, 2])),
+            (float(atoms.cell[1, 0]), float(atoms.cell[1, 1]), float(atoms.cell[1, 2])),
+            (float(atoms.cell[2, 0]), float(atoms.cell[2, 1]), float(atoms.cell[2, 2])),
+        ),
+        pbc=(bool(atoms.pbc[0]), bool(atoms.pbc[1]), bool(atoms.pbc[2])),
         geometry_fingerprint=geometry_fingerprint(atoms),
         status=status,
         relaxation_converged=relaxation_converged,
@@ -318,6 +322,7 @@ class NebResult(BaseModel):
     forward_barrier_eV: float | None = Field(default=None, allow_inf_nan=False)
     reverse_barrier_eV: float | None = Field(default=None, allow_inf_nan=False)
     saddle_image_index: StrictInt | None = Field(default=None, ge=1)
+    n_imaginary_modes_at_saddle: StrictInt | None = Field(default=None, ge=0)
     optimization_steps: StrictInt | None = Field(default=None, ge=0)
     max_force_eV_per_A: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     pathway_uncertainty_eV: float | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -353,8 +358,13 @@ class NebResult(BaseModel):
             self.endpoints_qualified
             and self.forward_barrier_eV is not None
             and self.reverse_barrier_eV is not None
+            and self.climbing_image_used
+            and self.n_imaginary_modes_at_saddle == 1
         ):
-            raise ValueError("a qualified result needs qualified endpoints and both barriers")
+            raise ValueError(
+                "a qualified result needs qualified endpoints, both barriers, a climbing image, "
+                "and exactly one saddle imaginary mode"
+            )
         if self.state != "qualified" and self.endpoints_qualified and not self.relative_energies_eV:
             raise ValueError("endpoints_qualified without energies is meaningless")
         return self

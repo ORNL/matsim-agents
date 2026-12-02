@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from ase import Atoms
 from ase.io import read as ase_read
 
 from matsim_agents.core.fileio import atomic_write_text
@@ -62,8 +63,8 @@ def evaluate_defect_energy_bundle(
     data = json.loads(evidence_path.read_text())
     parent_path = evidence_path.parent / data["parent_structure"]
     relaxed_path = evidence_path.parent / data["relaxed_structure"]
-    parent = ase_read(parent_path)
-    relaxed = ase_read(relaxed_path)
+    parent = cast(Atoms, ase_read(parent_path, index=-1))
+    relaxed = cast(Atoms, ase_read(relaxed_path, index=-1))
     config = DefectConfiguration.model_validate(data["defect_configuration"])
     outcome = DefectOutcome.model_validate(data["defect_outcome"])
     result = classified_defect_formation_energy(
@@ -76,6 +77,7 @@ def evaluate_defect_energy_bundle(
         host_method=data["host_method"],
         defect_method=data["defect_method"],
         chemical_potentials=data["chemical_potentials"],
+        chemical_potential_references=data["chemical_potential_references"],
         host_magnetic=_magnetic_evidence(data.get("host_magnetic"), parent),
         defect_magnetic=_magnetic_evidence(data.get("defect_magnetic"), relaxed),
     )

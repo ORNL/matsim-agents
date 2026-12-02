@@ -10,9 +10,14 @@ SPEC = AlloySpec(counts={"Mo": 18, "Ta": 18, "W": 18}, repeats=(3, 3, 3), seed=2
 A = SPEC.lattice_parameter
 PARENT = generate_alloy(SPEC)
 MU = {
-    "v1": {"Mo": -10.0, "Ta": -11.0, "W": -12.0},
-    "v2": {"Mo": -10.5, "Ta": -11.5, "W": -12.5},
+    "v1": {"Mo": -10.0, "Ta": -11.0, "W": -12.333333333333334},
+    "v2": {"Mo": -10.5, "Ta": -11.5, "W": -11.333333333333334},
 }
+CHEMICAL_POTENTIAL_REFERENCES = [
+    {"phase_id": "Mo", "method_id": "mlip-x", "composition": {"Mo": 1}, "energy_eV": -9.5},
+    {"phase_id": "Ta", "method_id": "mlip-x", "composition": {"Ta": 1}, "energy_eV": -10.5},
+    {"phase_id": "W", "method_id": "mlip-x", "composition": {"W": 1}, "energy_eV": -11.0},
+]
 
 
 def _prepare(relaxed, config, converged=True, **kwargs):
@@ -29,6 +34,7 @@ def _energy(relaxed, config, outcome, **overrides):
         "host_method": "mlip-x",
         "defect_method": "mlip-x",
         "chemical_potentials": MU,
+        "chemical_potential_references": CHEMICAL_POTENTIAL_REFERENCES,
     } | overrides
     return classified_defect_formation_energy(PARENT, relaxed, config, outcome, **arguments)
 
@@ -48,6 +54,7 @@ def test_vacancy_energy_subtracts_the_removed_atoms_chemical_potential_at_each_v
     assert result.classification == "persisted" and result.config_id == config.config_id
     assert any("Magnetism" in text for text in result.limitations)
     assert any("neutral" in text for text in result.limitations)
+    assert any("supplied reference phases" in text for text in result.limitations)
 
 
 def test_interstitial_energy_adds_the_inserted_atoms_chemical_potential():
@@ -56,6 +63,25 @@ def test_interstitial_energy_adds_the_inserted_atoms_chemical_potential():
     expected = {v: 10.0 - mu["Ta"] for v, mu in MU.items()}
     assert dict(result.formation_energy_eV_by_vertex) == pytest.approx(expected)
     assert result.stoichiometry_change == (("Ta", 1),)
+
+
+def test_interstitial_can_introduce_a_reservoir_species_absent_from_host():
+    relaxed, config = generate_bcc_interstitial(PARENT, "p", 0, "Fe", "tetrahedral", A)
+    chemical_potentials = {vertex: {**values, "Fe": -8.0} for vertex, values in MU.items()}
+    references = [
+        *CHEMICAL_POTENTIAL_REFERENCES,
+        {"phase_id": "Fe", "method_id": "mlip-x", "composition": {"Fe": 1}, "energy_eV": -7.5},
+    ]
+    result = _energy(
+        relaxed,
+        config,
+        _prepare(relaxed, config),
+        defect_energy_eV=-590.0,
+        chemical_potentials=chemical_potentials,
+        chemical_potential_references=references,
+    )
+    assert result.stoichiometry_change == (("Fe", 1),)
+    assert dict(result.formation_energy_eV_by_vertex) == pytest.approx({"v1": 18.0, "v2": 18.0})
 
 
 def test_frenkel_pair_is_stoichiometry_conserving_and_vertex_independent():
@@ -110,6 +136,29 @@ def test_missing_or_nonfinite_references_and_energies_are_rejected():
         _energy(relaxed, config, outcome, chemical_potentials=incomplete)
     with pytest.raises(ValueError, match="at least one"):
         _energy(relaxed, config, outcome, chemical_potentials={})
+    with pytest.raises(ValueError, match="do not reproduce the host energy"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            chemical_potentials={"bad": {"Mo": -10.0, "Ta": -11.0, "W": -12.0}},
+        )
+    with pytest.raises(ValueError, match="destabilize reference phase"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            chemical_potentials={"v1": MU["v1"]},
+            chemical_potential_references=[
+                *CHEMICAL_POTENTIAL_REFERENCES,
+                {
+                    "phase_id": "MoTa",
+                    "method_id": "mlip-x",
+                    "composition": {"Mo": 1, "Ta": 1},
+                    "energy_eV": -30.0,
+                },
+            ],
+        )
     for bad in (float("nan"), float("inf"), True):
         with pytest.raises(ValueError, match="finite"):
             _energy(relaxed, config, outcome, defect_energy_eV=bad)

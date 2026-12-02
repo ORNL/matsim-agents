@@ -4,6 +4,7 @@ import pytest
 
 from matsim_agents.workflows.full_supercell_campaign import (
     FullSupercellCampaign,
+    _numerical_qualification,
     prepare_campaign,
 )
 from tests.synthetic_upf import write_synthetic_upf
@@ -54,6 +55,7 @@ def test_campaign_generates_hubbard_decks_and_records_method_settings(tmp_path):
 
     assert "HUBBARD {ortho-atomic}\n  U Cr-3d 3.0" in text
     assert scf["settings"]["hubbard_u_eV"] == {"Cr": 3.0}
+    assert set(scf["composition"]) == {"Cr", "W"}
     assert json.loads((tmp_path / "campaign" / "campaign_manifest.json").read_text()) == entries
 
 
@@ -79,3 +81,161 @@ def test_competition_skips_are_not_dispatchable_campaign_entries(tmp_path):
     assert all(entry["status"] == "COMPETITION_SKIPPED" for entry in skipped)
     assert all(entry["input_sha256"] is None for entry in skipped)
     assert len({entry["calc_id"] for entry in entries}) == len(entries)
+
+
+def test_numerical_gate_requires_matching_converged_scans(tmp_path):
+    settings = {
+        "ecutwfc_ry": 70.0,
+        "ecutrho_ry": 560.0,
+        "kpts": [2, 2, 2],
+        "functional": "PBE",
+        "smearing": "mv",
+        "degauss_ry": 0.01,
+        "conv_thr_ry": 1e-8,
+        "hubbard_u_eV": {"Mo": 2.0},
+        "hubbard_manifold": {"Mo": "3d"},
+        "hubbard_projector": "ortho-atomic",
+        "pseudopotential_sha256": {"Mo": "pseudo-hash"},
+    }
+    report_path = tmp_path / "convergence.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "status": "qualified",
+                "scans": [
+                    {"parameter": parameter, "status": "qualified"}
+                    for parameter in ("cutoff", "kpoints")
+                ],
+                "case_structure_sha256": {"pristine": "structure-hash"},
+                "selected_settings": {
+                    parameter: {"pristine": settings} for parameter in ("cutoff", "kpoints")
+                },
+                "accepted_settings": {
+                    parameter: {"pristine": [settings]} for parameter in ("cutoff", "kpoints")
+                },
+                "case_magnetic_treatment": {
+                    "pristine": {
+                        "spin_polarized": False,
+                        "magnetic_state_id": None,
+                        "magnetic_state_fingerprint": "nonmagnetic",
+                        "starting_magnetization": {},
+                        "afm_lattice_A": None,
+                    }
+                },
+            }
+        )
+    )
+    entry = {
+        "kind": "scf",
+        "numerical_convergence_report": str(report_path),
+        "structure_sha256": "structure-hash",
+        "composition": {"Mo": 1},
+        "settings": {
+            key: value for key, value in settings.items() if key != "pseudopotential_sha256"
+        },
+        "pseudopotential_sha256": {"Mo": "pseudo-hash"},
+    }
+
+    assert _numerical_qualification([entry])["status"] == "qualified"
+
+    report_path.write_text(
+        json.dumps(
+            {
+                "status": "qualified",
+                "label": "software verification only",
+                "scans": [
+                    {"parameter": parameter, "status": "qualified"}
+                    for parameter in ("cutoff", "kpoints")
+                ],
+                "case_structure_sha256": {"pristine": "structure-hash"},
+                "selected_settings": {
+                    parameter: {"pristine": settings} for parameter in ("cutoff", "kpoints")
+                },
+                "accepted_settings": {
+                    parameter: {"pristine": [settings]} for parameter in ("cutoff", "kpoints")
+                },
+                "case_magnetic_treatment": {
+                    "pristine": {
+                        "spin_polarized": False,
+                        "magnetic_state_id": None,
+                        "magnetic_state_fingerprint": "nonmagnetic",
+                        "starting_magnetization": {},
+                        "afm_lattice_A": None,
+                    }
+                },
+            }
+        )
+    )
+    labelled = _numerical_qualification([entry])
+    assert labelled["status"] == "software_verification_only"
+    assert "not production" in labelled["reason"]
+
+    report_path.write_text(json.dumps({"status": "not_converged", "scans": []}))
+    result = _numerical_qualification([entry])
+    assert result["status"] == "not_converged"
+
+
+def test_numerical_gate_matches_magnetic_state_not_only_structure(tmp_path):
+    report_path = tmp_path / "convergence.json"
+    settings = {
+        "ecutwfc_ry": 70.0,
+        "ecutrho_ry": 560.0,
+        "kpts": [2, 2, 2],
+        "functional": "PBE",
+        "smearing": "mv",
+        "degauss_ry": 0.01,
+        "conv_thr_ry": 1e-8,
+        "hubbard_u_eV": {},
+        "hubbard_manifold": {},
+        "hubbard_projector": "ortho-atomic",
+        "pseudopotential_sha256": {"Mo": "pseudo-hash"},
+    }
+    magnetic_treatment = {
+        "spin_polarized": True,
+        "magnetic_state_id": "ferromagnetic-state",
+        "magnetic_state_fingerprint": "ferromagnetic-state",
+        "starting_magnetization": {"Mo": 1.0},
+        "afm_lattice_A": None,
+    }
+    report_path.write_text(
+        json.dumps(
+            {
+                "status": "qualified",
+                "scans": [
+                    {"parameter": parameter, "status": "qualified"}
+                    for parameter in ("cutoff", "kpoints")
+                ],
+                "case_structure_sha256": {"pristine": "structure-hash"},
+                "case_magnetic_treatment": {"pristine": magnetic_treatment},
+                "accepted_settings": {
+                    parameter: {"pristine": [settings]} for parameter in ("cutoff", "kpoints")
+                },
+            }
+        )
+    )
+    entry = {
+        "kind": "scf",
+        "numerical_convergence_report": str(report_path),
+        "structure_sha256": "structure-hash",
+        "composition": {"Mo": 1},
+        "magnetic_config": {
+            "spin": True,
+            "config_id": "ferromagnetic-state",
+            "configuration": None,
+        },
+        "settings": {
+            key: value for key, value in settings.items() if key != "pseudopotential_sha256"
+        },
+        "pseudopotential_sha256": {"Mo": "pseudo-hash"},
+    }
+
+    assert _numerical_qualification([entry])["status"] == "qualified"
+
+    mismatch_report = json.loads(report_path.read_text())
+    mismatch_treatment = mismatch_report["case_magnetic_treatment"]["pristine"]
+    mismatch_treatment["magnetic_state_id"] = "antiferromagnetic-state"
+    mismatch_treatment["magnetic_state_fingerprint"] = "antiferromagnetic-state"
+    report_path.write_text(json.dumps(mismatch_report))
+    mismatch = _numerical_qualification([entry])
+    assert mismatch["status"] == "incomplete"
+    assert "magnetic state" in mismatch["reason"]

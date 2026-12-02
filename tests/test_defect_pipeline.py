@@ -28,6 +28,15 @@ REFERENCE = AlloySpec(
 )
 SMALL = AlloySpec(counts={"Mo": 18, "Ta": 18, "W": 18}, repeats=(3, 3, 3), seed=2)
 MU = {"v": {"W": -12.0, "Ta": -11.0, "Cr": -9.0, "V": -9.5, "Hf": -10.0, "Mo": -10.5}}
+CHEMICAL_POTENTIAL_REFERENCES = [
+    {
+        "phase_id": element,
+        "method_id": "synthetic",
+        "composition": {element: 1},
+        "energy_eV": value + 1.0,
+    }
+    for element, value in MU["v"].items()
+]
 
 # name -> (builder, expected classification of the unrelaxed structure)
 CASES = {
@@ -108,11 +117,15 @@ def test_energy_interface_uses_the_classified_outcome_on_the_reference_cell(name
         defective,
         config,
         outcome,
-        host_energy_eV=-1000.0,
-        defect_energy_eV=-990.0,
+        host_energy_eV=sum(count * MU["v"][element] for element, count in REFERENCE.counts.items()),
+        defect_energy_eV=sum(
+            count * MU["v"][element] for element, count in REFERENCE.counts.items()
+        )
+        + 10.0,
         host_method="synthetic",
         defect_method="synthetic",
         chemical_potentials=MU,
+        chemical_potential_references=CHEMICAL_POTENTIAL_REFERENCES,
     )
     change = dict(result.stoichiometry_change)
     expected = 10.0 - sum(n * MU["v"][element] for element, n in change.items())
@@ -139,4 +152,5 @@ def test_dumbbell_with_foreign_species_is_unresolved_and_never_scored():
             host_method="synthetic",
             defect_method="synthetic",
             chemical_potentials={"v": {"Mo": -10.0, "Ta": -11.0, "W": -12.0}},
+            chemical_potential_references=CHEMICAL_POTENTIAL_REFERENCES,
         )

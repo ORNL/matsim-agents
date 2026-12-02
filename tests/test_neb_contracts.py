@@ -157,7 +157,7 @@ def test_result_states_are_not_equivalent():
         state="unconverged", relative_energies_eV=(0.0, 0.2, 0.4, 0.2, 0.1), **base
     )
     assert unconverged.state == "unconverged"
-    with pytest.raises(ValidationError, match="qualified endpoints and both barriers"):
+    with pytest.raises(ValidationError, match="qualified endpoints"):
         NebResult(
             state="qualified",
             relative_energies_eV=(0.0, 0.2, 0.4, 0.2, 0.1),
@@ -172,9 +172,22 @@ def test_result_states_are_not_equivalent():
         forward_barrier_eV=0.4,
         reverse_barrier_eV=0.3,
         endpoints_qualified=True,
+        climbing_image_used=True,
+        n_imaginary_modes_at_saddle=1,
         **base,
     )
     assert ok.state == "qualified"
+    with pytest.raises(ValidationError, match="exactly one saddle imaginary mode"):
+        NebResult(
+            state="qualified",
+            relative_energies_eV=(0.0, 0.2, 0.4, 0.2, 0.1),
+            forward_barrier_eV=0.4,
+            reverse_barrier_eV=0.3,
+            endpoints_qualified=True,
+            climbing_image_used=True,
+            n_imaginary_modes_at_saddle=2,
+            **base,
+        )
     with pytest.raises(ValidationError):
         NebResult(state="converged_unqualified", forward_barrier_eV=float("nan"), **base)
 

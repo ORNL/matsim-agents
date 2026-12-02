@@ -24,9 +24,10 @@ import tempfile
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
+from ase import Atoms
 from ase.io import read
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -47,7 +48,7 @@ from matsim_agents.backends.dft.qe_convergence import (
 )
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.core.fileio import atomic_write_text
-from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.hashing import sha256_file, sha256_json
 from matsim_agents.core.restart import KeyedResultLog
 from matsim_agents.core.yamlio import load_yaml_mapping
 from matsim_agents.science.magnetism.generators import bcc_afm
@@ -65,6 +66,7 @@ class CaseConfig(BaseModel):
     structure: str  # path read by ASE
     kind: str = "bulk"  # bulk | vacancy | substitution | interstitial | gas | neb_image | ...
     magnetic: bool = False
+    magnetic_state_id: str | None = None
     starting_magnetization: dict[str, float] = Field(default_factory=dict)
     # Set with ``magnetic``: two-sublattice (corner / body-centre) antiferromagnet of a cubic BCC
     # supercell of this lattice parameter. The sign of ``starting_magnetization`` alternates.
@@ -93,6 +95,9 @@ class BaseSettings(BaseModel):
     smearing: str = "mv"
     degauss_ry: float = 0.01
     conv_thr_ry: float = 1.0e-8
+    hubbard_u_eV: dict[str, float] = Field(default_factory=dict)
+    hubbard_manifold: dict[str, str] = Field(default_factory=dict)
+    hubbard_projector: str = "ortho-atomic"
 
 
 class Resources(BaseModel):
@@ -203,7 +208,7 @@ def _settings_for(
         degauss = float(value)
     else:
         conv = float(value)
-    kpts = tuple(kpts_for_spacing(case_atoms, spacing))
+    kpts = cast(tuple[int, int, int], tuple(kpts_for_spacing(case_atoms, spacing)))
     manifest = load_manifest(base.pseudo_manifest) if base.pseudo_manifest else None
     minimum_ok = validate_pseudopotentials(
         base.pseudopotentials,
@@ -223,6 +228,17 @@ def _settings_for(
         degauss_ry=degauss,
         kpts=kpts,
         conv_thr_ry=conv,
+        hubbard_u_eV={
+            symbol: value
+            for symbol, value in base.hubbard_u_eV.items()
+            if symbol in set(case_atoms.get_chemical_symbols())
+        },
+        hubbard_manifold={
+            symbol: value
+            for symbol, value in base.hubbard_manifold.items()
+            if symbol in set(case_atoms.get_chemical_symbols())
+        },
+        hubbard_projector=base.hubbard_projector,
         pseudopotentials=dict(base.pseudopotentials),
         pseudo_manifest=manifest,
         functional=base.functional,
@@ -249,7 +265,7 @@ def plan(config: ConvergenceConfig) -> list[PlannedRun]:
                 "preserve it and use a new out_dir for new runs"
             )
     runs: list[PlannedRun] = []
-    structures = {c.name: read(c.structure) for c in config.cases}
+    structures = {c.name: cast(Atoms, read(c.structure, index=-1)) for c in config.cases}
     for scan in config.scans:
         for value in scan.values:
             for case in config.cases:
@@ -312,6 +328,7 @@ def plan(config: ConvergenceConfig) -> list[PlannedRun]:
                     atomic_write_text(input_path, text)
                 key = hashlib.sha256(f"{identity_hash}|{text}".encode()).hexdigest()
                 below = settings.cutoff_override_reason is not None
+                assert settings.ecutwfc_ry is not None and settings.ecutrho_ry is not None
                 runs.append(
                     PlannedRun(
                         key=key,
@@ -584,16 +601,69 @@ def overall_status(outcomes: Sequence[ScanOutcome]) -> str:
     return "not_converged"
 
 
+def _effective_settings_for_run(base: BaseSettings, run: PlannedRun) -> dict[str, Any]:
+    ecutwfc_ry, ecutrho_ry = base.ecutwfc_ry, base.ecutrho_ry
+    degauss_ry, conv_thr_ry = base.degauss_ry, base.conv_thr_ry
+    if run.scan == "cutoff":
+        ecutwfc_ry, ecutrho_ry = map(float, run.value)
+    elif run.scan == "smearing":
+        degauss_ry = float(run.value)
+    elif run.scan == "conv_thr":
+        conv_thr_ry = float(run.value)
+    species = set(run.pseudo_sha256)
+    return {
+        "kpts": list(run.kpts),
+        "ecutwfc_ry": ecutwfc_ry,
+        "ecutrho_ry": ecutrho_ry,
+        "pseudopotential_sha256": dict(run.pseudo_sha256),
+        "functional": base.functional,
+        "smearing": base.smearing,
+        "degauss_ry": degauss_ry,
+        "conv_thr_ry": conv_thr_ry,
+        "hubbard_u_eV": {
+            element: value for element, value in base.hubbard_u_eV.items() if element in species
+        },
+        "hubbard_manifold": {
+            element: value for element, value in base.hubbard_manifold.items() if element in species
+        },
+        "hubbard_projector": base.hubbard_projector,
+    }
+
+
 def report(
     config: ConvergenceConfig,
     outcomes: Sequence[ScanOutcome],
     collected: Mapping[str, Any],
+    runs: Sequence[PlannedRun],
     out_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Write ``report.json`` and ``report.md``; the status is that of the parsed outputs."""
     out = Path(out_dir or config.out_dir)
     base = config.base
     manifest_sha = sha256_file(base.pseudo_manifest) if base.pseudo_manifest else None
+    selected_settings: dict[str, dict[str, dict[str, Any]]] = {}
+    accepted_settings: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for outcome in outcomes:
+        if outcome.selected_value is None:
+            continue
+        accepted_values = [
+            comparison.value for comparison in outcome.comparisons if comparison.accepted
+        ]
+        selected_settings[outcome.parameter] = {
+            run.case: _effective_settings_for_run(base, run)
+            for run in runs
+            if run.scan == outcome.parameter and run.value == outcome.selected_value
+        }
+        accepted_settings[outcome.parameter] = {
+            case.name: [
+                _effective_settings_for_run(base, run)
+                for run in runs
+                if run.scan == outcome.parameter
+                and run.case == case.name
+                and run.value in accepted_values
+            ]
+            for case in config.cases
+        }
     data = {
         "protocol": config.protocol,
         "status": overall_status(outcomes),
@@ -601,6 +671,31 @@ def report(
         "config_hash": config.config_hash,
         "pseudo_manifest_sha256": manifest_sha,
         "functional": base.functional,
+        "case_structure_sha256": {
+            case.name: sha256_file(Path(case.structure)) for case in config.cases
+        },
+        "case_magnetic_treatment": {
+            case.name: {
+                "spin_polarized": case.magnetic,
+                "magnetic_state_id": case.magnetic_state_id,
+                "magnetic_state_fingerprint": (
+                    case.magnetic_state_id
+                    if case.magnetic_state_id is not None
+                    else sha256_json(
+                        {
+                            "spin_polarized": case.magnetic,
+                            "starting_magnetization": dict(case.starting_magnetization),
+                            "afm_lattice_A": case.afm_lattice_A,
+                        }
+                    )
+                ),
+                "starting_magnetization": dict(case.starting_magnetization),
+                "afm_lattice_A": case.afm_lattice_A,
+            }
+            for case in config.cases
+        },
+        "selected_settings": selected_settings,
+        "accepted_settings": accepted_settings,
         "qe_versions": collected.get("versions", []),
         "python": platform.python_version(),
         "criteria": AcceptanceCriteria.from_mapping(config.criteria).__dict__,
@@ -667,7 +762,7 @@ def run_stage(
     if stage == "collect":
         return collected
     outcomes = analyse(config, runs, log)
-    return report(config, outcomes, collected)
+    return report(config, outcomes, collected, runs)
 
 
 def main(argv: list[str] | None = None) -> int:

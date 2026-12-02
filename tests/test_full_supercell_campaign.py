@@ -176,7 +176,10 @@ def test_full_size_inputs_and_manifest(cfg, tmp_path):
             text = (Path(e["output_dir"]) / "pw.in").read_text()
             assert re.search(rf"\bnat\s*=\s*{e['qe_atoms']}\b", text)
             assert len(e["input_sha256"]) == 64
-            assert "HUBBARD {ortho-atomic}\n  U Cr-3d 3.0" in text
+            cr_types = set(re.findall(r"^  (Cr\d*)\s+\d", text, re.MULTILINE))
+            u_types = set(re.findall(r"^\s*U (Cr\d*)-3d\s+3\.0$", text, re.MULTILINE))
+            assert "HUBBARD {ortho-atomic}" in text
+            assert cr_types and u_types == cr_types
             assert e["settings"]["hubbard_u_eV"] == {"Cr": 3.0}
     afm = (Path(by_id["vacancy_antiferromagnetic"]["output_dir"]) / "pw.in").read_text()
     pols = [
@@ -299,7 +302,12 @@ def test_collects_magnetic_states_and_blocks_incomplete_results(cfg, tmp_path):
         fsc.collect_magnetic_survey(root)
 
 
-def test_defect_and_pristine_magnetic_classes_must_match(cfg, tmp_path):
+def test_defect_and_pristine_magnetic_classes_must_match(cfg, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        fsc,
+        "_numerical_qualification",
+        lambda entries: {"status": "qualified", "report_sha256": "fixture"},
+    )
     pseudo = tmp_path / "pseudo"
     pseudo.mkdir()
     for element in cfg.parent_supercell.composition:
@@ -338,7 +346,17 @@ def test_defect_and_pristine_magnetic_classes_must_match(cfg, tmp_path):
     check = report["defect_vs_pristine_magnetic"]
     assert check["verdict"] == "inconsistent"
     assert not report["ready_for_review"]
+    assert not report["physics_ready"]
     assert any("not comparable" in note for note in report["missing_evidence"])
+
+    manifest_path = root / fsc.MANIFEST_FILE
+    manifest = json.loads(manifest_path.read_text())
+    manifest_path.write_text(
+        json.dumps([entry for entry in manifest if entry.get("structure_key") != "pristine"])
+    )
+    report = fsc.collect_magnetic_survey(root)["structures"][kind]
+    assert report["defect_vs_pristine_magnetic"]["verdict"] == "insufficient_evidence"
+    assert not report["ready_for_review"] and not report["physics_ready"]
 
 
 def test_neb_entries_name_their_source_defect_and_receive_its_magnetic_state(cfg, tmp_path):

@@ -42,6 +42,7 @@ def attach_neb_result(
     artifacts: Mapping[str, str] | None = None,
     energy_tolerance_eV: float = ENERGY_TOLERANCE_EV,
     magnetic: NebMagneticAssessment | None = None,
+    attempt_frequencies_hz: Mapping[str, float] | None = None,
 ) -> tuple[TransitionEvent, ...]:
     """Record NEB barriers on the forward event and, if present, its reverse event.
 
@@ -91,17 +92,26 @@ def attach_neb_result(
         raise EvidenceError("NEB final endpoint does not match the event target state")
 
     warnings = list(result.warnings)
+    prefactors = dict(attempt_frequencies_hz or {})
+    if attempt_frequency_hz is not None:
+        prefactors.setdefault("forward", attempt_frequency_hz)
+        prefactors.setdefault("reverse", attempt_frequency_hz)
+    if set(prefactors) - {"forward", "reverse"}:
+        raise EvidenceError("attempt-frequency keys must be forward or reverse")
+    if any(not math.isfinite(value) or value <= 0 for value in prefactors.values()):
+        raise EvidenceError("attempt frequencies must be positive and finite")
     can_qualify = (
         result.state == "qualified"
         and result.endpoints_qualified
         and result.climbing_image_used
-        and attempt_frequency_hz is not None
+        and result.n_imaginary_modes_at_saddle == 1
+        and all(direction in prefactors for direction in events)
     )
     if result.state == "qualified" and not result.climbing_image_used:
         warnings.append("no climbing image: the image maximum is not a refined saddle")
-    if result.state == "qualified" and attempt_frequency_hz is None:
+    if result.state == "qualified" and not all(direction in prefactors for direction in events):
         warnings.append("no attempt frequency supplied")
-    magnetic_verdict = None
+    magnetic_verdict: str | None = None
     if magnetic is not None and magnetic.applicable:
         magnetic_verdict = magnetic.verdict
     elif magnetic is None and magnetic_elements(transition.initial.species):
@@ -123,6 +133,7 @@ def attach_neb_result(
             reverse_barrier_eV=rev,
             endpoints_qualified=result.endpoints_qualified,
             climbing_image_used=result.climbing_image_used,
+            n_imaginary_modes_at_saddle=result.n_imaginary_modes_at_saddle,
             n_images=result.n_images,
             synthetic=synthetic,
             source_hash=result.provenance.get("pathway_id"),
@@ -138,8 +149,8 @@ def attach_neb_result(
             update={
                 "evidence": evidence(*pair),
                 "qualification": level,
-                "attempt_frequency_hz": attempt_frequency_hz,
-                "prefactor_note": prefactor_note,
+                "attempt_frequency_hz": prefactors.get(direction),
+                "prefactor_note": prefactor_note if direction in prefactors else None,
             }
         )
         new = TransitionEvent.model_validate(new.model_dump())

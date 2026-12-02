@@ -56,6 +56,7 @@ class BarrierEvidence(BaseModel):
     reverse_barrier_eV: float = Field(ge=0, allow_inf_nan=False)
     endpoints_qualified: bool = False
     climbing_image_used: bool = False
+    n_imaginary_modes_at_saddle: StrictInt | None = Field(default=None, ge=0)
     n_images: StrictInt = Field(ge=4)
     synthetic: bool = False
     source_hash: str | None = None
@@ -105,6 +106,8 @@ class TransitionEvent(BaseModel):
                 raise ValueError("qualified needs qualified NEB evidence and endpoints")
             if not ev.climbing_image_used:
                 raise ValueError("qualified needs a climbing-image NEB")
+            if ev.n_imaginary_modes_at_saddle != 1:
+                raise ValueError("qualified needs exactly one imaginary saddle mode")
             if self.attempt_frequency_hz is None:
                 raise ValueError("qualified needs an explicit attempt frequency")
         return self

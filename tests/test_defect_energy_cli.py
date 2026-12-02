@@ -26,7 +26,21 @@ def test_formation_energy_cli_persists_classified_evidence(tmp_path):
             "defect_energy_eV": -90.0,
             "host_method": "synthetic",
             "defect_method": "synthetic",
-            "chemical_potentials": {"vertex": {"Mo": -5.0, "W": -6.0}},
+            "chemical_potentials": {"vertex": {"Mo": -6.0, "W": -6.5}},
+            "chemical_potential_references": [
+                {
+                    "phase_id": "Mo",
+                    "method_id": "synthetic",
+                    "composition": {"Mo": 1},
+                    "energy_eV": -5.5,
+                },
+                {
+                    "phase_id": "W",
+                    "method_id": "synthetic",
+                    "composition": {"W": 1},
+                    "energy_eV": -6.0,
+                },
+            ],
         }
     )
     bundle.write_text(contents)
