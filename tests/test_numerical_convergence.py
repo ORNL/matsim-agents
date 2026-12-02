@@ -290,6 +290,9 @@ def test_hubbard_settings_flow_into_scan_inputs_and_reports(config_path):
     assert cutoff_settings["hubbard_u_eV"] == {"Cu": 2.5}
     assert cutoff_settings["hubbard_manifold"] == {"Cu": "3d"}
     assert conv_settings["conv_thr_ry"] == float(selected_conv_thr)
+    magnetic = data["case_magnetic_treatment"]["bulk"]
+    assert magnetic["spin_polarized"] is False
+    assert magnetic["magnetic_state_fingerprint"]
 
 
 def test_partial_output_of_a_running_job_stays_pending(config_path):

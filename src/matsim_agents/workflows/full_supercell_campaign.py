@@ -676,8 +676,11 @@ def _numerical_qualification(entries: list[dict[str, Any]]) -> dict[str, Any]:
         }
 
     campaign_settings = campaign_entries[0]["settings"]
-    selected = report.get("selected_settings", {})
-    report_case_names = {digest: name for name, digest in report_cases.items()}
+    accepted = report.get("accepted_settings", {})
+    report_cases_by_hash: dict[str, list[str]] = {}
+    for name, digest in report_cases.items():
+        report_cases_by_hash.setdefault(digest, []).append(name)
+    report_magnetic = report.get("case_magnetic_treatment", {})
     settings_to_match = (
         "ecutwfc_ry",
         "ecutrho_ry",
@@ -692,48 +695,92 @@ def _numerical_qualification(entries: list[dict[str, Any]]) -> dict[str, Any]:
     )
     for entry in campaign_entries:
         digest = entry.get("structure_sha256")
-        case_name = report_case_names.get(digest)
-        if case_name is None:
-            return {"status": "incomplete", "reason": "campaign structure is absent from scan"}
+        candidates = report_cases_by_hash.get(digest, [])
+        campaign_magnetic = entry.get("magnetic_config")
+        campaign_spin = bool(campaign_magnetic and campaign_magnetic.get("spin"))
+        campaign_configuration = (
+            campaign_magnetic.get("configuration") if campaign_magnetic is not None else None
+        )
+        campaign_magnetic_fingerprint = None
+        if campaign_configuration is not None:
+            try:
+                campaign_magnetic_fingerprint = MagneticConfiguration.model_validate(
+                    campaign_configuration
+                ).fingerprint()
+            except (TypeError, ValueError):
+                campaign_magnetic_fingerprint = None
+        case_names = []
+        for name in candidates:
+            treatment = report_magnetic.get(name)
+            if treatment is None or treatment.get("spin_polarized") != campaign_spin:
+                continue
+            if not campaign_spin:
+                case_names.append(name)
+                continue
+            state_id = campaign_magnetic.get("config_id")
+            reported_id = treatment.get("magnetic_state_id")
+            reported_fingerprint = treatment.get("magnetic_state_fingerprint")
+            if reported_id == state_id or reported_fingerprint in (
+                state_id,
+                campaign_magnetic_fingerprint,
+            ):
+                case_names.append(name)
+        if len(case_names) != 1:
+            reason = (
+                "campaign structure and magnetic state are absent from convergence cases"
+                if candidates
+                else "campaign structure is absent from scan"
+            )
+            return {"status": "incomplete", "reason": reason, "report_sha256": _sha256(path)}
+        case_name = case_names[0]
         for parameter in required:
-            observed = selected.get(parameter, {}).get(case_name)
-            if observed is None:
+            observed_options = accepted.get(parameter, {}).get(case_name, [])
+            if not observed_options:
                 return {
                     "status": "incomplete",
-                    "reason": f"selected {parameter} settings are missing for {case_name}",
+                    "reason": f"accepted {parameter} settings are missing for {case_name}",
                 }
-            for setting in settings_to_match:
-                expected = campaign_settings.get(setting)
-                actual = observed.get(setting)
-                if setting in ("hubbard_u_eV", "hubbard_manifold"):
-                    expected = {
-                        element: value
-                        for element, value in (expected or {}).items()
-                        if element in entry.get("composition", {})
-                    }
-                if setting in ("ecutwfc_ry", "ecutrho_ry", "degauss_ry", "conv_thr_ry"):
-                    matches = (
-                        expected is not None
-                        and actual is not None
-                        and math.isclose(float(expected), float(actual), rel_tol=0.0, abs_tol=1e-8)
-                    )
-                else:
-                    matches = actual == expected
-                if not matches:
-                    return {
-                        "status": "incomplete",
-                        "reason": f"selected {parameter} {setting} differs from campaign settings",
-                        "report_sha256": _sha256(path),
-                    }
             expected_pseudo_hashes = {
                 element: digest
                 for element, digest in entry.get("pseudopotential_sha256", {}).items()
                 if element in entry.get("composition", {})
             }
-            if observed.get("pseudopotential_sha256") != expected_pseudo_hashes:
+
+            composition = entry.get("composition", {})
+
+            def matches_campaign_settings(
+                observed: dict[str, Any],
+                case_composition: dict[str, Any] = composition,
+                pseudo_hashes: dict[str, str] = expected_pseudo_hashes,
+            ) -> bool:
+                for setting in settings_to_match:
+                    expected = campaign_settings.get(setting)
+                    actual = observed.get(setting)
+                    if setting in ("hubbard_u_eV", "hubbard_manifold"):
+                        expected = {
+                            element: value
+                            for element, value in (expected or {}).items()
+                            if element in case_composition
+                        }
+                    if setting in ("ecutwfc_ry", "ecutrho_ry", "degauss_ry", "conv_thr_ry"):
+                        if (
+                            expected is None
+                            or actual is None
+                            or not math.isclose(
+                                float(expected), float(actual), rel_tol=1e-12, abs_tol=0.0
+                            )
+                        ):
+                            return False
+                    elif actual != expected:
+                        return False
+                return observed.get("pseudopotential_sha256") == pseudo_hashes
+
+            if not any(matches_campaign_settings(observed) for observed in observed_options):
                 return {
                     "status": "incomplete",
-                    "reason": f"selected {parameter} pseudopotentials differ for {case_name}",
+                    "reason": (
+                        f"no accepted {parameter} plateau setting matches campaign {case_name}"
+                    ),
                     "report_sha256": _sha256(path),
                 }
     return {"status": "qualified", "report_sha256": _sha256(path)}

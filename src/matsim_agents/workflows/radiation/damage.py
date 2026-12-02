@@ -45,7 +45,7 @@ from matsim_agents.science.neb.endpoints import (
     vacancy_neighbors,
 )
 from matsim_agents.science.phonons.modes import ModeAnalysis, StationaryKind
-from matsim_agents.science.phonons.transition import computed_tst_rate
+from matsim_agents.science.phonons.transition import computed_tst_rate, transition_modes
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
 from matsim_agents.workflows.neb.workflow import (
     RESULT_FILE,
@@ -144,12 +144,41 @@ class RadiationDamageConfig(BaseModel):
                 raise ValueError(
                     f"{label} mode analysis has problems: {'; '.join(analysis.problems)}"
                 )
+        if all(analysis is not None for analysis in analyses):
+            assert self.initial_mode_analysis is not None
+            assert self.final_mode_analysis is not None
+            assert self.saddle_mode_analysis is not None
+            try:
+                transition_modes(self.initial_mode_analysis, self.saddle_mode_analysis)
+                transition_modes(self.final_mode_analysis, self.saddle_mode_analysis)
+            except ValueError as exc:
+                raise ValueError(f"mode analyses are incompatible: {exc}") from exc
         return self
 
     def config_hash(self) -> str:
         import hashlib
 
         text = json.dumps(self.model_dump(mode="json"), sort_keys=True, allow_nan=False)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def neb_input_hash(self) -> str:
+        import hashlib
+
+        data = self.model_dump(mode="json")
+        for key in (
+            "temperature_K",
+            "n_trajectories",
+            "horizon_s",
+            "max_events",
+            "attempt_frequency_hz",
+            "prefactor_note",
+            "initial_mode_analysis",
+            "final_mode_analysis",
+            "saddle_mode_analysis",
+            "mode_method_id",
+        ):
+            data.pop(key)
+        text = json.dumps(data, sort_keys=True, allow_nan=False)
         return hashlib.sha256(text.encode()).hexdigest()
 
     def alloy_spec(self) -> AlloySpec:
@@ -174,6 +203,7 @@ class RunState(BaseModel):
 
     schema_id: str = Field(default=STATE_SCHEMA, alias="schema")
     config_hash: str
+    neb_input_hash: str | None = None
     transition_id: str | None = None
     dry_run: bool = True
     stages: tuple[StageRecord, ...]
@@ -262,17 +292,29 @@ def run_radiation_damage(
     """
     root = Path(directory).resolve()
     chash = config.config_hash()
+    neb_hash = config.neb_input_hash()
     if (root / STATE_FILE).exists():
         if not resume:
             raise RadiationDamageError(f"{root} already holds a run; pass resume=True")
         state = read_state(root)
         if state.config_hash != chash:
-            raise RadiationDamageError("the configuration differs from the saved run")
+            result_path = root / NEB_DIR / RESULT_FILE
+            if (
+                state.neb_input_hash != neb_hash
+                or state.stage("neb_run").status != "done"
+                or not result_path.is_file()
+            ):
+                raise RadiationDamageError("the configuration differs from the saved run")
+            state = state.model_copy(update={"config_hash": chash})
     else:
         if resume:
             raise RadiationDamageError(f"{root} holds no run to resume")
         root.mkdir(parents=True, exist_ok=True)
-        state = RunState(config_hash=chash, stages=tuple(StageRecord(name=n) for n in STAGES))
+        state = RunState(
+            config_hash=chash,
+            neb_input_hash=neb_hash,
+            stages=tuple(StageRecord(name=n) for n in STAGES),
+        )
     state = state.model_copy(update={"dry_run": not dispatch})
 
     def save(new: RunState) -> RunState:

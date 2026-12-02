@@ -48,7 +48,7 @@ from matsim_agents.backends.dft.qe_convergence import (
 )
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.core.fileio import atomic_write_text
-from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.hashing import sha256_file, sha256_json
 from matsim_agents.core.restart import KeyedResultLog
 from matsim_agents.core.yamlio import load_yaml_mapping
 from matsim_agents.science.magnetism.generators import bcc_afm
@@ -66,6 +66,7 @@ class CaseConfig(BaseModel):
     structure: str  # path read by ASE
     kind: str = "bulk"  # bulk | vacancy | substitution | interstitial | gas | neb_image | ...
     magnetic: bool = False
+    magnetic_state_id: str | None = None
     starting_magnetization: dict[str, float] = Field(default_factory=dict)
     # Set with ``magnetic``: two-sublattice (corner / body-centre) antiferromagnet of a cubic BCC
     # supercell of this lattice parameter. The sign of ``starting_magnetization`` alternates.
@@ -641,13 +642,27 @@ def report(
     base = config.base
     manifest_sha = sha256_file(base.pseudo_manifest) if base.pseudo_manifest else None
     selected_settings: dict[str, dict[str, dict[str, Any]]] = {}
+    accepted_settings: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for outcome in outcomes:
         if outcome.selected_value is None:
             continue
+        accepted_values = [
+            comparison.value for comparison in outcome.comparisons if comparison.accepted
+        ]
         selected_settings[outcome.parameter] = {
             run.case: _effective_settings_for_run(base, run)
             for run in runs
             if run.scan == outcome.parameter and run.value == outcome.selected_value
+        }
+        accepted_settings[outcome.parameter] = {
+            case.name: [
+                _effective_settings_for_run(base, run)
+                for run in runs
+                if run.scan == outcome.parameter
+                and run.case == case.name
+                and run.value in accepted_values
+            ]
+            for case in config.cases
         }
     data = {
         "protocol": config.protocol,
@@ -659,7 +674,28 @@ def report(
         "case_structure_sha256": {
             case.name: sha256_file(Path(case.structure)) for case in config.cases
         },
+        "case_magnetic_treatment": {
+            case.name: {
+                "spin_polarized": case.magnetic,
+                "magnetic_state_id": case.magnetic_state_id,
+                "magnetic_state_fingerprint": (
+                    case.magnetic_state_id
+                    if case.magnetic_state_id is not None
+                    else sha256_json(
+                        {
+                            "spin_polarized": case.magnetic,
+                            "starting_magnetization": dict(case.starting_magnetization),
+                            "afm_lattice_A": case.afm_lattice_A,
+                        }
+                    )
+                ),
+                "starting_magnetization": dict(case.starting_magnetization),
+                "afm_lattice_A": case.afm_lattice_A,
+            }
+            for case in config.cases
+        },
         "selected_settings": selected_settings,
+        "accepted_settings": accepted_settings,
         "qe_versions": collected.get("versions", []),
         "python": platform.python_version(),
         "criteria": AcceptanceCriteria.from_mapping(config.criteria).__dict__,
