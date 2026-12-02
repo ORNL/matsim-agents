@@ -9,6 +9,10 @@ from typing import Any
 
 from matsim_agents.core.fileio import append_line
 from matsim_agents.execution.placement import Placement
+from matsim_agents.science.magnetism.consistency import (
+    NebMagneticAssessment,
+    spin_blind_assessment,
+)
 from matsim_agents.science.neb.contracts import NebResult, NebTransition
 from matsim_agents.workflows.active_learning.config import (
     ALConfig,
@@ -216,6 +220,7 @@ def _escalate_neb_pathways(
                     outcome.transition,
                     kinetics_result,
                     pathway.directory / str(pathway_record["transition_id"]),
+                    magnetic=_neb_magnetic_assessment(cfg, pathway_record, outcome.transition),
                 )
                 pathway_record["kinetics_artifact"] = str(kinetics_artifact)
         if dft_neb_dispatched:
@@ -226,11 +231,33 @@ def _escalate_neb_pathways(
     return completed_dft_neb
 
 
+def _neb_magnetic_assessment(
+    cfg: ALConfig, pathway_record: Mapping[str, Any], transition: NebTransition | None
+) -> NebMagneticAssessment | None:
+    """The magnetic verdict of the path whose barrier is attached to the kinetics output.
+
+    A QE NEB carries the per-image verdict written next to its result. An accepted MLIP path
+    has none: a model without magnetic inputs is flagged spin-blind when the path holds
+    magnetic species.
+    """
+    if pathway_record["decision"] == "dft_neb_complete":
+        result_file = Path(str(pathway_record["dft_run_directory"])) / "neb-result.json"
+        payload = json.loads(result_file.read_text()).get("magnetic")
+        return None if payload is None else NebMagneticAssessment.from_dict(payload)
+    if transition is None or cfg.mlip.takes_magnetic_inputs():
+        return None
+    return spin_blind_assessment(
+        str(pathway_record["mlip_result"]["provenance"].get("model_id")),
+        transition.initial.species,
+    )
+
+
 def _write_neb_kinetics(
     parameters: NebSamplingConfig,
     transition: NebTransition | None,
     result,
     directory: Path,
+    magnetic: NebMagneticAssessment | None = None,
 ) -> Path:
     """Attach an accepted barrier to the existing exploratory-kinetics contracts."""
     from matsim_agents.science.kinetics.contracts import NetworkProvenance
@@ -279,6 +306,7 @@ def _write_neb_kinetics(
         result,
         attempt_frequency_hz=kinetics.attempt_frequency_hz,
         prefactor_note=kinetics.prefactor_note,
+        magnetic=magnetic,
     )
     rates = [
         event_rate(event, kinetics.temperature_K, require="exploratory").model_dump(mode="json")

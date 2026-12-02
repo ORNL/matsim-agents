@@ -6,6 +6,21 @@ prefix live under `external/quantum-espresso/` (gitignored). The recipe
 itself is committed under `deployments/frontier/setup/` and
 `deployments/frontier/launchers/`.
 
+## DFT+U inputs
+
+The programmatic QE single-point and NEB inputs support the QE 7.1+
+`HUBBARD` card. Supply `hubbard_u_eV` and `hubbard_manifold` mappings by
+element, and optionally `hubbard_projector` (default `ortho-atomic`). For
+example, `hubbard_u_eV: {Fe: 4.0}` and `hubbard_manifold: {Fe: 3d}`
+apply the same U to each magnetic Fe type. The U, manifold and projector are
+part of the active-learning DFT method identity. A programmatic U cannot be
+combined with `pw_template`.
+
+The user must select and validate these parameters for the functional,
+pseudopotentials and material; input generation does not establish physical
+accuracy. Real QE execution and DFT+U forces have not yet been validated by
+this integration.
+
 ## What gets built
 
 - QE `develop` branch (full clone — shallow clones break `git describe` and
@@ -231,7 +246,11 @@ pseudopotentials to work around that crash.
 - **Campaign values.** `examples/fusion_bcc_1024/campaign.yaml` uses the provisional
   recommendation from the 54-site scans: 100/1200 Ry, 3x3x3 (k-spacing 0.10), MV 0.010 Ry,
   `conv_thr` 1e-7. That clears the PSlibrary maxima (wfc 53.8 Ry for Os, rho 645 Ry for V) but
-  is provisional, not a qualified protocol; see `deployments/common/qe-protocols.yaml`.
+  is provisional, not a qualified protocol; see `deployments/common/qe-protocols.yaml`. The
+  full-supercell campaign accepts optional `qe.hubbard_u_eV`, `qe.hubbard_manifold`, and
+  `qe.hubbard_projector` settings. They are validated against the campaign composition and
+  included in the method identity. Values must come from a separately justified protocol; this
+  wiring does not recommend U parameters or establish their scientific validity.
 - **Convergence runs.** They run on OLCF Frontier. `examples/qe_convergence/frontier_point_defects.yaml`
   drives `workflows/numerical_convergence.py` through `deployments/frontier/launchers/run-pw-gpu-frontier.sh`,
   one node and eight allocated GCDs per run. The initial launcher starts one MPI rank;

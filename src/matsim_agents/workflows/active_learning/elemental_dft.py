@@ -429,6 +429,7 @@ def _run_reference_relaxation(
         assert cfg.qe is not None
         qe = cfg.qe
         do_cell = _relaxes_cell(phase)
+        structure_species = set(atoms.get_chemical_symbols())
         settings = recommend_settings(
             atoms,
             str(qe.pseudo_dir),
@@ -452,6 +453,17 @@ def _run_reference_relaxation(
             extra_control=dict(qe.extra_control),
             extra_system=dict(qe.extra_system),
             extra_electrons=dict(qe.extra_electrons),
+            hubbard_u_eV={
+                symbol: value
+                for symbol, value in qe.hubbard_u_eV.items()
+                if symbol in structure_species
+            },
+            hubbard_manifold={
+                symbol: value
+                for symbol, value in qe.hubbard_manifold.items()
+                if symbol in structure_species
+            },
+            hubbard_projector=qe.hubbard_projector,
             extra_cell={} if not do_cell else {"cell_dofree": "all"},
         )
         input_path = work_dir / "pw.in"

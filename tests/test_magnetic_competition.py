@@ -61,6 +61,21 @@ def test_plan_removes_duplicates_and_spin_reversed_twins():
     assert "spin reversal" in reasons["flipped"]
 
 
+def test_plan_does_not_merge_reversals_with_different_species_assignments():
+    _, (_, _, afm) = _configs()
+    different_species = afm.model_copy(
+        update={
+            "config_id": "different-species",
+            "species": ("Cr", "Fe"),
+            "group_labels": ("Cr", "Fe"),
+            "initial_moments_muB": tuple(-m for m in afm.initial_moments_muB),
+        }
+    )
+    plan = plan_competition([afm, different_species], METHOD)
+    assert len(plan.requests) == 2
+    assert not plan.skipped
+
+
 def test_plan_skips_work_already_done_for_same_method_only():
     _, configs = _configs()
     first = plan_competition(configs, METHOD)

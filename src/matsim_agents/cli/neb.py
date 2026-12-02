@@ -66,6 +66,12 @@ def _load(config: Path):
 def neb_prepare(
     config: Path = CONFIG_ARGUMENT,
     out: Path = typer.Option(..., "--out", help="New workflow directory."),
+    magnetic_selection: Path | None = typer.Option(
+        None, "--magnetic-selection", help="magnetic_selection.json produced by the campaign."
+    ),
+    magnetic_handoff: str | None = typer.Option(
+        None, "--magnetic-handoff", help="NEB calc_id key in neb_magnetic_handoffs."
+    ),
     dispatch: bool = typer.Option(
         False, "--dispatch", help="Actually run neb.x. Default is a dry run."
     ),
@@ -80,6 +86,60 @@ def neb_prepare(
     from matsim_agents.workflows.neb.workflow import NebWorkflowError, run_neb_workflow
 
     data, pair, qe = _load(config)
+    if (magnetic_selection is None) != (magnetic_handoff is None):
+        raise _fail("--magnetic-selection and --magnetic-handoff must be supplied together")
+    if magnetic_selection is not None and magnetic_handoff is not None:
+        try:
+            selection = json.loads(magnetic_selection.read_text())
+            if not isinstance(selection, dict):
+                raise ValueError("magnetic selection JSON must be an object")
+            handoffs = selection.get("neb_magnetic_handoffs")
+            if not isinstance(handoffs, dict):
+                raise ValueError("magnetic selection has no neb_magnetic_handoffs object")
+            handoff = handoffs.get(magnetic_handoff)
+            if not isinstance(handoff, dict):
+                raise ValueError(f"magnetic handoff {magnetic_handoff!r} is missing or invalid")
+            if handoff.get("ready_for_review") is not True:
+                raise ValueError(f"magnetic handoff {magnetic_handoff!r} is not ready for review")
+            raw = handoff.get("magnetic_config")
+            if not isinstance(raw, dict):
+                raise ValueError(f"magnetic handoff {magnetic_handoff!r} has no magnetic config")
+            from matsim_agents.backends.dft.qe_neb import QENebMagnetism
+            from matsim_agents.science.magnetism.config import MagneticConfiguration
+
+            selected = MagneticConfiguration.model_validate(raw)
+            selected.validate_against(pair.initial)
+            selected.validate_against(pair.final)
+            hubbard = handoff.get("hubbard", {})
+            if not isinstance(hubbard, dict):
+                raise ValueError(
+                    f"magnetic handoff {magnetic_handoff!r} has invalid Hubbard settings"
+                )
+            expected_hubbard = {
+                "hubbard_u_eV": hubbard.get("u_eV", {}),
+                "hubbard_manifold": hubbard.get("manifold", {}),
+                "hubbard_projector": hubbard.get("projector", "ortho-atomic"),
+            }
+            if any(getattr(qe, setting) != value for setting, value in expected_hubbard.items()):
+                raise ValueError(
+                    "NEB QE Hubbard settings do not match the campaign magnetic handoff"
+                )
+            handoff_config = QENebMagnetism(
+                spin_polarized=selected.spin_polarized,
+                atom_ids=selected.atom_ids,
+                species=selected.species,
+                group_labels=selected.group_labels,
+                qe_starting_magnetization=selected.qe_starting_magnetization,
+            )
+            qe = qe.model_copy(
+                update={
+                    "magnetic_config": handoff_config,
+                    "nspin": (2 if selected.spin_polarized else 1),
+                    "starting_magnetization": {},
+                }
+            )
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            raise _fail(f"magnetic handoff: {exc}") from None
     images = data.get("images", {})
     try:
         outcome = run_neb_workflow(
@@ -127,19 +187,43 @@ def neb_validate(directory: Path = DIRECTORY_ARGUMENT):
 def neb_inspect(
     directory: Path = DIRECTORY_ARGUMENT,
     ledger: Path | None = typer.Option(None, "--ledger", help="Evidence ledger to append to."),
+    magnetic_results: Path | None = typer.Option(
+        None,
+        "--magnetic-results",
+        help="JSON array with one MagneticResult object per NEB image.",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ):
     """Parse the latest run stage and write neb-result.json."""
 
     from matsim_agents.execution.ledger import EvidenceLedger
+    from matsim_agents.science.magnetism.results import MagneticResult
     from matsim_agents.workflows.neb.workflow import NebWorkflowError, ingest_neb_results
 
     try:
-        outcome = ingest_neb_results(directory, ledger=EvidenceLedger(ledger) if ledger else None)
-    except NebWorkflowError as exc:
+        supplied = None
+        if magnetic_results is not None:
+            data = json.loads(magnetic_results.read_text())
+            if not isinstance(data, list):
+                raise ValueError("magnetic-results JSON must be an array")
+            supplied = [None if item is None else MagneticResult(**item) for item in data]
+        outcome = ingest_neb_results(
+            directory,
+            ledger=EvidenceLedger(ledger) if ledger else None,
+            magnetic_results=supplied,
+        )
+    except (NebWorkflowError, ValueError, TypeError, OSError) as exc:
         raise _fail(str(exc)) from None
     if as_json:
-        console.print_json(json.dumps(outcome.result.model_dump(mode="json")))
+        console.print_json(
+            json.dumps(
+                {
+                    "result": outcome.result.model_dump(mode="json"),
+                    "magnetic": json.loads((directory / "neb-result.json").read_text())["magnetic"],
+                    "qualification_blockers": outcome.qualification_blockers,
+                }
+            )
+        )
         return
     result = outcome.result
     console.print(f"state: {result.state}")

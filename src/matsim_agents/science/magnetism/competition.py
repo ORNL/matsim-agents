@@ -36,7 +36,12 @@ def method_fingerprint(method: dict[str, Any]) -> str:
 
 
 def _reversed_equal(a: MagneticConfiguration, b: MagneticConfiguration) -> bool:
-    if a.spin_polarized != b.spin_polarized or set(a.atom_ids) != set(b.atom_ids):
+    if (
+        a.spin_polarized != b.spin_polarized
+        or set(a.atom_ids) != set(b.atom_ids)
+        or dict(zip(a.atom_ids, a.species, strict=True))
+        != dict(zip(b.atom_ids, b.species, strict=True))
+    ):
         return False
     if not a.spin_polarized:
         return True

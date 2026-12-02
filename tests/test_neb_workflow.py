@@ -8,11 +8,13 @@ import pytest
 from matsim_agents.backends.dft.qe_neb import QENebConfig
 from matsim_agents.execution.ledger import EvidenceLedger
 from matsim_agents.science.defects.point_defects import generate_vacancy
+from matsim_agents.science.magnetism.results import MagneticResult
 from matsim_agents.science.neb.endpoints import generate_vacancy_hop, vacancy_neighbors
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
 from matsim_agents.workflows.neb.workflow import (
     NOT_ASSESSED,
     NebWorkflowError,
+    assess_path_magnetism,
     ingest_neb_results,
     prepare_neb_workflow,
     run_neb_workflow,
@@ -246,3 +248,29 @@ def test_mlip_relaxed_endpoints_do_not_name_the_qe_method(tmp_path):
     )
     plan = prepare_neb_workflow(pair, _cfg(tmp_path), tmp_path / "w")
     assert plan.method_id.startswith("qe-neb-")
+
+
+def test_neb_magnetic_evidence_rejects_nonfinite_imported_magnetization(tmp_path):
+    from matsim_agents.science.neb.images import generate_linear_images
+
+    pair = _pair()
+    images = generate_linear_images(pair.initial, pair.final, 6, min_distance=1.0).images
+    image = images[0]
+    result = MagneticResult(
+        converged=True,
+        total_magnetization_muB=float("nan"),
+        absolute_magnetization_muB=1.0,
+        local_moments_muB=tuple(1.0 for _ in image),
+        atom_ids=tuple(int(i) for i in image.get_array("atom_id")),
+        moment_method="external",
+    )
+
+    config = _cfg(
+        tmp_path,
+        nspin=2,
+        starting_magnetization={"Mo": 0.1, "Ta": 0.1, "W": 0.1},
+    )
+    assessment = assess_path_magnetism(config, images, [result] * 6)
+
+    assert assessment.verdict == "insufficient_evidence"
+    assert "non-finite" in assessment.reasons[0]

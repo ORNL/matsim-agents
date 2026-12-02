@@ -154,6 +154,8 @@ def test_full_size_inputs_and_manifest(cfg, tmp_path):
             "pseudo_dir": str(pseudo),
             "pseudo_manifest": str(manifest),
             "pseudopotentials": {el: f"{el}.pbe.UPF" for el in cfg.parent_supercell.composition},
+            "hubbard_u_eV": {"Cr": 3.0},
+            "hubbard_manifold": {"Cr": "3d"},
         }
     )
     ready = cfg.model_copy(update={"qe": qe})
@@ -174,6 +176,8 @@ def test_full_size_inputs_and_manifest(cfg, tmp_path):
             text = (Path(e["output_dir"]) / "pw.in").read_text()
             assert re.search(rf"\bnat\s*=\s*{e['qe_atoms']}\b", text)
             assert len(e["input_sha256"]) == 64
+            assert "HUBBARD {ortho-atomic}\n  U Cr-3d 3.0" in text
+            assert e["settings"]["hubbard_u_eV"] == {"Cr": 3.0}
     afm = (Path(by_id["vacancy_antiferromagnetic"]["output_dir"]) / "pw.in").read_text()
     pols = [
         float(m.replace("d", "e").replace("D", "e"))
@@ -192,6 +196,19 @@ def test_magnetism_elements_must_be_in_parent(cfg):
                 },
             }
         )
+
+
+def test_campaign_hubbard_elements_and_manifolds_are_validated(cfg):
+    data = cfg.model_dump()
+    data["qe"]["hubbard_u_eV"] = {"Fe": 3.0}
+    data["qe"]["hubbard_manifold"] = {"Fe": "3d"}
+    with pytest.raises(ValueError, match="absent from the structure"):
+        fsc.FullSupercellCampaign.model_validate(data)
+
+    data["qe"]["hubbard_u_eV"] = {"Cr": 3.0}
+    data["qe"]["hubbard_manifold"] = {"Cr": "invalid"}
+    with pytest.raises(ValueError, match="needs an orbital"):
+        fsc.FullSupercellCampaign.model_validate(data)
 
 
 def test_collects_magnetic_states_and_blocks_incomplete_results(cfg, tmp_path):
@@ -362,5 +379,10 @@ def test_neb_entries_name_their_source_defect_and_receive_its_magnetic_state(cfg
     vacancy = handoffs["neb_vacancy"]
     assert vacancy["magnetic_config"]["mode"] == "ferromagnetic"
     assert vacancy["selected_calc_id"] == "vacancy_ferromagnetic"
+    assert vacancy["hubbard"] == {
+        "u_eV": {},
+        "manifold": {},
+        "projector": "ortho-atomic",
+    }
     assert handoffs["neb_interstitial"]["magnetic_config"] is None
     assert not handoffs["neb_interstitial"]["ready_for_review"]

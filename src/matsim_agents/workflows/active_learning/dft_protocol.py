@@ -55,7 +55,7 @@ def scientific_dft_payload(cfg: DFTConfig, elements: set[str]) -> dict[str, Any]
     pseudopotentials = block.pseudopotentials or resolve_pseudopotentials(
         sorted(elements), str(block.pseudo_dir)
     )
-    return {
+    payload = {
         "backend": "qe",
         "executable": path_identity(block.pw_bin),
         "pseudopotential_files": {
@@ -79,6 +79,19 @@ def scientific_dft_payload(cfg: DFTConfig, elements: set[str]) -> dict[str, Any]
         "extra_system": block.extra_system,
         "extra_electrons": block.extra_electrons,
     }
+    if block.hubbard_u_eV:
+        payload["hubbard_projector"] = block.hubbard_projector
+        payload["hubbard_u_eV"] = {
+            element: value
+            for element, value in sorted(block.hubbard_u_eV.items())
+            if element in elements
+        }
+        payload["hubbard_manifold"] = {
+            element: value
+            for element, value in sorted(block.hubbard_manifold.items())
+            if element in elements
+        }
+    return payload
 
 
 def dft_method_signature(cfg: DFTConfig, elements: set[str]) -> str:

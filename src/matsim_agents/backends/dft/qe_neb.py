@@ -179,6 +179,9 @@ class QENebConfig(BaseModel):
     magnetic_treatment: str | None = None
     extra_system: Mapping[str, Scalar] = Field(default_factory=dict)
     extra_electrons: Mapping[str, Scalar] = Field(default_factory=dict)
+    hubbard_u_eV: Mapping[str, float] = Field(default_factory=dict)
+    hubbard_manifold: Mapping[str, str] = Field(default_factory=dict)
+    hubbard_projector: str = "ortho-atomic"
 
     # --- Execution --------------------------------------------------------------------------
     neb_executable: str = "neb.x"
@@ -196,6 +199,8 @@ class QENebConfig(BaseModel):
         "starting_magnetization",
         "extra_system",
         "extra_electrons",
+        "hubbard_u_eV",
+        "hubbard_manifold",
     )
     def _serialize_mapping(self, value: Mapping) -> dict:
         return dict(value)
@@ -206,6 +211,8 @@ class QENebConfig(BaseModel):
         "starting_magnetization",
         "extra_system",
         "extra_electrons",
+        "hubbard_u_eV",
+        "hubbard_manifold",
     )
     @classmethod
     def _freeze_mapping(cls, value: Mapping) -> Mapping:
@@ -222,6 +229,7 @@ class QENebConfig(BaseModel):
         self._check_climbing()
         self._check_pw()
         self._check_magnetism()
+        self._check_hubbard()
         self._check_execution()
         _check_extra("extra_path", self.extra_path, _MANAGED_PATH)
         _check_extra("extra_system", self.extra_system, _MANAGED_SYSTEM)
@@ -300,6 +308,14 @@ class QENebConfig(BaseModel):
                 "Cr is present: record how its magnetism is treated in magnetic_treatment "
                 "(there is no universal default)"
             )
+
+    def _check_hubbard(self) -> None:
+        from matsim_agents.backends.dft.qe_hubbard import reject_legacy_keys, validate_hubbard
+
+        reject_legacy_keys(self.extra_system, "extra_system")
+        validate_hubbard(
+            self.hubbard_u_eV, self.hubbard_manifold, self.hubbard_projector, self.species
+        )
 
     def _check_execution(self) -> None:
         if not self.neb_executable.strip():

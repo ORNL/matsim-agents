@@ -57,7 +57,18 @@ def prepare(campaign: Path, out: Path) -> dict:
     q = cfg.qe
     pseudo_manifest = load_manifest(q.pseudo_manifest) if q.pseudo_manifest else None
     meshes = _test_meshes(cfg)
-    manifest = {"natoms": len(atoms), "composition": counts, "cases": {}}
+    manifest = {
+        "natoms": len(atoms),
+        "composition": counts,
+        "hubbard_u_eV": {
+            symbol: value for symbol, value in q.hubbard_u_eV.items() if symbol in counts
+        },
+        "hubbard_manifold": {
+            symbol: value for symbol, value in q.hubbard_manifold.items() if symbol in counts
+        },
+        "hubbard_projector": q.hubbard_projector,
+        "cases": {},
+    }
     for full_mesh, mesh in meshes.items():
         d = out / f"k{mesh}"
         d.mkdir(parents=True, exist_ok=True)
@@ -72,6 +83,17 @@ def prepare(campaign: Path, out: Path) -> dict:
             kpts=(mesh, mesh, mesh),
             conv_thr_ry=q.conv_thr_ry,
             mixing_beta=q.mixing_beta,
+            hubbard_u_eV={
+                symbol: value
+                for symbol, value in q.hubbard_u_eV.items()
+                if symbol in counts
+            },
+            hubbard_manifold={
+                symbol: value
+                for symbol, value in q.hubbard_manifold.items()
+                if symbol in counts
+            },
+            hubbard_projector=q.hubbard_projector,
             pseudopotentials=dict(q.pseudopotentials),
             pseudo_manifest=pseudo_manifest,
         )

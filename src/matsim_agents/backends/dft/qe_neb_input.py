@@ -40,6 +40,7 @@ from matsim_agents.backends.dft.pseudo_validation import (
     load_manifest,
     require_valid_pseudopotentials,
 )
+from matsim_agents.backends.dft.qe_hubbard import hubbard_card
 from matsim_agents.backends.dft.qe_magnetic import build_magnetic_types
 from matsim_agents.backends.dft.qe_neb import QENebConfig
 from matsim_agents.backends.dft.qe_relax import _ATOMIC_MASS, _fortran, _namelist
@@ -212,6 +213,16 @@ def render_neb_input(
     nk, ko = config.kpts, config.koffset
     parts.append("K_POINTS automatic")
     parts.append(f"  {nk[0]} {nk[1]} {nk[2]}  {ko[0]} {ko[1]} {ko[2]}")
+    parts.extend(
+        hubbard_card(
+            config.hubbard_u_eV,
+            config.hubbard_manifold,
+            config.hubbard_projector,
+            [(t.label, t.element) for t in magnetic_types.types]
+            if magnetic_types is not None
+            else [(s, s) for s in species],
+        )
+    )
     parts.append("END_ENGINE_INPUT")
     parts.append("END")
     return "\n".join(parts) + "\n"

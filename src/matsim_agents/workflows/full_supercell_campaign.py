@@ -33,7 +33,11 @@ from matsim_agents.science.defects.bcc import (
     generate_frenkel_pair,
 )
 from matsim_agents.science.defects.point_defects import DefectConfiguration, generate_vacancy
-from matsim_agents.science.magnetism.competition import StateEvaluation, rank_states
+from matsim_agents.science.magnetism.competition import (
+    StateEvaluation,
+    plan_competition,
+    rank_states,
+)
 from matsim_agents.science.magnetism.config import MagneticConfiguration
 from matsim_agents.science.magnetism.consistency import MagneticEvidence, check_formation_energy
 from matsim_agents.science.magnetism.generators import bcc_nn_cutoff
@@ -61,7 +65,7 @@ from matsim_agents.science.structures.alloys import (
 
 DEFECT_ATOM_DELTA = {"vacancy": -1, "interstitial": 1, "frenkel_pair": 0, "divacancy": -2}
 MANIFEST_FILE = "campaign_manifest.json"
-Status = Literal["PREPARED", "INPUT_BLOCKED", "RESOURCE_BLOCKED"]
+Status = Literal["PREPARED", "INPUT_BLOCKED", "RESOURCE_BLOCKED", "COMPETITION_SKIPPED"]
 
 
 class ParentSupercell(BaseModel):
@@ -124,6 +128,9 @@ class QEControls(BaseModel):
     conv_thr_ry: float = 1.0e-6
     mixing_beta: float = 0.2
     neb_images: StrictInt = 5
+    hubbard_u_eV: dict[str, float] = Field(default_factory=dict)
+    hubbard_manifold: dict[str, str] = Field(default_factory=dict)
+    hubbard_projector: str = "ortho-atomic"
 
     @field_validator("pseudo_dir", "pseudo_manifest")
     @classmethod
@@ -188,6 +195,14 @@ class FullSupercellCampaign(BaseModel):
             absent = sorted(set(self.magnetism.elements) - set(self.parent_supercell.composition))
             if absent:
                 raise ValueError(f"magnetism elements {absent} are not in the parent composition")
+        from matsim_agents.backends.dft.qe_hubbard import validate_hubbard
+
+        validate_hubbard(
+            self.qe.hubbard_u_eV,
+            self.qe.hubbard_manifold,
+            self.qe.hubbard_projector,
+            self.parent_supercell.composition,
+        )
         return self
 
     @classmethod
@@ -401,6 +416,9 @@ def prepare_campaign(
         "kpts": list(cfg.qe.kpts),
         "conv_thr_ry": cfg.qe.conv_thr_ry,
         "mixing_beta": cfg.qe.mixing_beta,
+        "hubbard_u_eV": cfg.qe.hubbard_u_eV,
+        "hubbard_manifold": cfg.qe.hubbard_manifold,
+        "hubbard_projector": cfg.qe.hubbard_projector,
     }
     common = {
         "campaign_id": cfg.campaign_id,
@@ -424,6 +442,8 @@ def prepare_campaign(
         structure_id: str,
         mag: MagneticConfiguration | None,
         structure_key: str | None = None,
+        competition_skip: str | None = None,
+        requested_mode: str | None = None,
     ):
         if mag is not None:
             validate_magnetic(atoms, mag)
@@ -442,13 +462,17 @@ def prepare_campaign(
             else {
                 "config_id": mag.config_id,
                 "mode": mag.mode,
+                "requested_mode": requested_mode or mag.provenance.get("parent_mode", mag.mode),
                 "spin": mag.spin_polarized,
                 "configuration": mag.model_dump(mode="json"),
             },
             "output_dir": str(d),
             "input_sha256": None,
             "status": blocked or "PREPARED",
+            "competition_skipped": competition_skip,
         }
+        if competition_skip is not None and blocked is None:
+            entry["status"] = "COMPETITION_SKIPPED"
         if structure_key is not None:
             # Rank the states sharing a structure_key (magnetism.competition.rank_states); the
             # lowest converged energy is that structure's reference, all energies are kept.
@@ -461,8 +485,10 @@ def prepare_campaign(
         ):
             # Moment -> QE polarization needs the real pseudopotentials' valence counts.
             entry["status"] = "INPUT_BLOCKED: starting_magnetization needs verified UPF valence"
-        elif not missing:
+        elif not missing and competition_skip is None:
             from matsim_agents.backends.dft.pseudo_validation import load_manifest
+
+            structure_species = set(atoms.get_chemical_symbols())
 
             qs = QESettings(
                 pseudo_dir=cfg.qe.pseudo_dir,
@@ -475,6 +501,17 @@ def prepare_campaign(
                 kpts=cfg.qe.kpts,
                 conv_thr_ry=cfg.qe.conv_thr_ry,
                 mixing_beta=cfg.qe.mixing_beta,
+                hubbard_u_eV={
+                    symbol: value
+                    for symbol, value in cfg.qe.hubbard_u_eV.items()
+                    if symbol in structure_species
+                },
+                hubbard_manifold={
+                    symbol: value
+                    for symbol, value in cfg.qe.hubbard_manifold.items()
+                    if symbol in structure_species
+                },
+                hubbard_projector=cfg.qe.hubbard_projector,
                 pseudopotentials=pseudos,
                 pseudo_manifest=load_manifest(cfg.qe.pseudo_manifest)
                 if cfg.qe.pseudo_manifest
@@ -492,15 +529,57 @@ def prepare_campaign(
     pid = f"{cfg.campaign_id}-parent"
     survey = cfg.magnetism
     if survey is not None:
+        method = {
+            "settings": settings,
+            "pseudopotential_sha256": common["pseudopotential_sha256"],
+            "git_revision": git_revision,
+        }
+
+        def plan_structure(
+            key: str,
+            atoms: Atoms,
+            structure_id: str,
+            configurations: list[MagneticConfiguration],
+        ) -> None:
+            plan = plan_competition(configurations, method)
+            config_by_id: dict[str, list[MagneticConfiguration]] = {}
+            for config in configurations:
+                config_by_id.setdefault(config.config_id, []).append(config)
+
+            def calc_id(config: MagneticConfiguration) -> str:
+                if config.mode in SURVEY_MODES:
+                    return f"{key}_{config.mode}"
+                return f"{key}_alternative_{config.fingerprint()[:12]}"
+
+            for request in plan.requests:
+                config = request.config
+                config_by_id[config.config_id].remove(config)
+                scf(
+                    calc_id(config),
+                    atoms,
+                    structure_id,
+                    config,
+                    structure_key=key,
+                )
+            for config_id, reason in plan.skipped:
+                config = config_by_id[config_id].pop(0)
+                scf(
+                    calc_id(config),
+                    atoms,
+                    structure_id,
+                    config,
+                    structure_key=key,
+                    competition_skip=reason,
+                    requested_mode=config.provenance.get("parent_mode", config.mode),
+                )
+
         parent_mags = survey_configurations(
             parent, pid, survey, nn_cutoff_A=bcc_nn_cutoff(cfg.parent_supercell.lattice_parameter)
         )
-        for mag in parent_mags:
-            scf(f"pristine_{mag.mode}", parent, pid, mag, structure_key="pristine")
+        plan_structure("pristine", parent, pid, parent_mags)
         for kind, (atoms, config) in s["defects"].items():
             derived = derive_survey_for_defect(parent_mags, atoms, config.config_id, kind, survey)
-            for parent_mag, mag in zip(parent_mags, derived, strict=True):
-                scf(f"{kind}_{parent_mag.mode}", atoms, config.config_id, mag, structure_key=kind)
+            plan_structure(kind, atoms, config.config_id, derived)
     else:
         policy = select_policy(parent)
         mags = configurations_for_policy(parent, pid, policy) if policy else []
@@ -558,18 +637,31 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
         observations: list[dict[str, Any]] = []
         output_hashes: dict[str, str] = {}
         failures: list[dict[str, str]] = []
+        competition_skips: list[dict[str, str]] = []
         structure_identities: set[str] = set()
         methods: set[str] = set()
-        modes = [entry["calc_id"].removeprefix(f"{key}_") for entry in group]
-        if len(set(modes)) != len(modes) or set(modes) - set(SURVEY_MODES):
+        modes = [
+            (entry.get("magnetic_config") or {}).get("requested_mode")
+            or (entry.get("magnetic_config") or {}).get("mode")
+            for entry in group
+        ]
+        core_modes = [mode for mode in modes if mode in SURVEY_MODES]
+        if len(set(core_modes)) != len(core_modes) or set(modes) - set(
+            (*SURVEY_MODES, "custom_collinear")
+        ):
             raise ValueError(f"{key}: duplicate or unsupported magnetic survey states")
         for mode in SURVEY_MODES:
-            if mode not in modes:
+            if mode not in core_modes:
                 failures.append(
                     {"calc_id": f"{key}_{mode}", "reason": "survey state missing from manifest"}
                 )
         for entry in group:
             calc_id = entry["calc_id"]
+            if entry.get("competition_skipped"):
+                competition_skips.append(
+                    {"calc_id": calc_id, "reason": entry["competition_skipped"]}
+                )
+                continue
             directory = root / calc_id
             config_data = (entry.get("magnetic_config") or {}).get("configuration")
             if config_data is None:
@@ -687,7 +779,8 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
             }
             for state in ranked.ranking
         ]
-        complete = not failures and len(evaluations) == len(group)
+        planned = [entry for entry in group if not entry.get("competition_skipped")]
+        complete = not failures and len(evaluations) == len(planned)
         ties = sum(state.within_tie_tolerance for state in ranked.ranking) > 1
         missing_moments = [
             calc_by_config[e.config.config_id]
@@ -702,6 +795,7 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
             "ranking": ranking,
             "observations": observations,
             "incomplete": failures,
+            "competition_skipped": competition_skips,
             "excluded": list(ranked.excluded),
             "missing_evidence": list(ranked.missing_evidence)
             + [f"{calc_id}: site moments missing" for calc_id in missing_moments]
@@ -741,6 +835,19 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
             "magnetic_config": None
             if evidence is None
             else evidence.config.model_dump(mode="json"),
+            "hubbard": {
+                "u_eV": {
+                    symbol: value
+                    for symbol, value in entry["settings"].get("hubbard_u_eV", {}).items()
+                    if evidence is not None and symbol in evidence.config.species
+                },
+                "manifold": {
+                    symbol: value
+                    for symbol, value in entry["settings"].get("hubbard_manifold", {}).items()
+                    if evidence is not None and symbol in evidence.config.species
+                },
+                "projector": entry["settings"].get("hubbard_projector", "ortho-atomic"),
+            },
             "ready_for_review": ready,
         }
     report = {
