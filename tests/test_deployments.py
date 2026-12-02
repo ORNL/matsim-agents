@@ -856,3 +856,19 @@ def test_shell_embedded_matsim_imports_resolve() -> None:
                 if symbol not in defined and _module_source(root, f"{module}.{symbol}") is None:
                     problems.append(f"{name}: {module} has no {symbol}")
     assert problems == []
+
+
+def test_benchmark_batch_scripts_are_syntax_checked(tmp_path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "diagnostics" / "validate_deployments.py"
+    spec = importlib.util.spec_from_file_location("validate_deployments_benchmarks", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    (tmp_path / "benchmarks" / "x").mkdir(parents=True)
+    (tmp_path / "benchmarks" / "x" / "job.sbatch").write_text("#!/bin/bash\nif then\n")
+    module.ROOT = tmp_path
+    module.BENCHMARKS = tmp_path / "benchmarks"
+    module.DEPLOYMENTS = tmp_path / "deployments"
+    errors = module.validate()
+    assert any("job.sbatch: bash -n failed" in error for error in errors), errors

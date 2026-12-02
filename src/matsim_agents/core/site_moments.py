@@ -13,6 +13,8 @@ from __future__ import annotations
 import numpy as np
 from ase import Atoms
 
+from matsim_agents.core.hashing import sha256_json
+
 
 class MagneticMomentsError(ValueError):
     """A structure's moments are missing or unusable; a task must stop, not score it as failed."""
@@ -22,6 +24,14 @@ def without_default_moments(atoms: Atoms) -> Atoms:
     """Drop the moments ASE assigns to Fe, Co, Ni; only declared moments reach a model."""
     atoms.arrays.pop("initial_magmoms", None)
     return atoms
+
+
+def site_moments_digest(atoms: Atoms) -> str:
+    """``"none"`` without per-site ``initial_magmoms``; else a hash of the moments in site order."""
+    moments = atoms.arrays.get("initial_magmoms")
+    if moments is None:
+        return "none"
+    return sha256_json([round(float(v), 9) for v in np.ravel(moments)])
 
 
 def extend_with_moments(atoms: Atoms, new: Atoms, moment=None) -> None:
@@ -103,5 +113,6 @@ __all__ = [
     "MagneticMomentsError",
     "extend_with_moments",
     "set_species_with_moments",
+    "site_moments_digest",
     "without_default_moments",
 ]

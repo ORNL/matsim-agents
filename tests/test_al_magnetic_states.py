@@ -209,3 +209,57 @@ def test_new_states_of_a_persisted_geometry_join_its_partition():
             existing_training_geometries={structure_identity(held)},
             existing_validation_geometries={structure_identity(held)},
         )
+
+
+def test_expanded_states_pass_the_dft_moment_consistency_check():
+    atoms = _cell(["Cr", "Cr", "W", "W"])
+    for candidate in expand_magnetic_states([Candidate(candidate_id="c0", atoms=atoms)], _cfg()):
+        candidate.magnetic_config.check_site_moments(candidate.atoms)
+
+
+def test_site_moments_that_differ_from_the_dft_state_are_refused():
+    from matsim_agents.core.site_moments import MagneticMomentsError
+
+    atoms = _cell(["Cr", "Cr", "W", "W"])
+    states = {
+        c.metadata["magnetic_state"]: c
+        for c in expand_magnetic_states([Candidate(candidate_id="c0", atoms=atoms)], _cfg())
+    }
+    afm = states["antiferromagnetic"]
+    flipped = afm.atoms.copy()
+    flipped.set_initial_magnetic_moments(-flipped.get_initial_magnetic_moments())
+    with pytest.raises(MagneticMomentsError, match="differ"):
+        afm.magnetic_config.check_site_moments(flipped)
+    ferro = states["ferromagnetic"]
+    with pytest.raises(MagneticMomentsError, match="differ"):
+        ferro.magnetic_config.check_site_moments(afm.atoms)
+    with pytest.raises(MagneticMomentsError, match="nspin=1"):
+        states["nonmagnetic"].magnetic_config.check_site_moments(ferro.atoms)
+    bare = ferro.atoms.copy()
+    del bare.arrays["initial_magmoms"]
+    with pytest.raises(MagneticMomentsError, match="initial_magmoms"):
+        ferro.magnetic_config.check_site_moments(bare)
+
+
+def test_polarization_only_configuration_checks_signs():
+    from matsim_agents.core.site_moments import MagneticMomentsError
+    from matsim_agents.science.magnetism.config import MagneticConfiguration
+
+    atoms = _cell(["Cr", "Cr", "W", "W"])
+    atoms.arrays["atom_id"] = np.arange(4)
+    config = MagneticConfiguration(
+        structure_id="s",
+        config_id="s-afm",
+        mode="antiferromagnetic",
+        atom_ids=(0, 1, 2, 3),
+        species=("Cr", "Cr", "W", "W"),
+        group_labels=("a", "b", "c", "c"),
+        spin_polarized=True,
+        qe_starting_magnetization=(0.1, -0.1, 0.0, 0.0),
+        generation_method="test",
+    )
+    atoms.set_initial_magnetic_moments([2.0, -1.0, 0.0, 0.0])
+    config.check_site_moments(atoms)
+    atoms.set_initial_magnetic_moments([2.0, 1.0, 0.0, 0.0])
+    with pytest.raises(MagneticMomentsError, match="signs"):
+        config.check_site_moments(atoms)

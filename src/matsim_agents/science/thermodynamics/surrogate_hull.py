@@ -73,7 +73,11 @@ def evaluate_surrogate_hull(
     from pymatgen.core import Composition
     from pymatgen.entries.computed_entries import ComputedEntry
 
-    from matsim_agents.science.thermodynamics.unary_references import _safe_name, relax_structure
+    from matsim_agents.science.thermodynamics.unary_references import (
+        _safe_name,
+        relax_structure,
+        structure_site_moments,
+    )
 
     target_composition = Composition(target_formula)
     model_hull = _model_hull_entries(
@@ -129,6 +133,7 @@ def evaluate_surrogate_hull(
                 (target_dir / f"{name}.extxyz").resolve()
             )
             label["surrogate_relaxed_energy_eV"] = energy
+            label["surrogate_site_moments"] = structure_site_moments(structure_path)
             label["surrogate_relaxation_steps"] = steps
             label["surrogate_residual_max_force_eV_per_A"] = max_force
             if not converged:
@@ -312,7 +317,11 @@ def evaluate_surrogate_defects(
     from ase.io import write as ase_write
 
     from matsim_agents.science.defects.defects import defect_report
-    from matsim_agents.science.thermodynamics.unary_references import _safe_name, relax_structure
+    from matsim_agents.science.thermodynamics.unary_references import (
+        _safe_name,
+        relax_structure,
+        structure_site_moments,
+    )
 
     host_atoms = ase_read(str(host_path))
     host_formula = host_atoms.get_chemical_formula(mode="hill", empirical=True)
@@ -354,6 +363,7 @@ def evaluate_surrogate_defects(
         "residual_max_force_eV_per_A": max_force,
         "energy_eV": host_energy,
         "relaxed_structure_path": str(host_relaxed.resolve()),
+        "site_moments": structure_site_moments(host_path),
     }
     relaxed_host = ase_read(host_relaxed)
     defects = []
@@ -380,6 +390,7 @@ def evaluate_surrogate_defects(
             "residual_max_force_eV_per_A": max_force,
             "energy_eV": energy,
             "relaxed_structure_path": str(relaxed.resolve()),
+            "site_moments": structure_site_moments(start),
         }
         if converged:
             defects.append(

@@ -215,6 +215,13 @@ are taken as vectors along `z`.
   given, and the references, hull and defect energies reported
   (`MAGNETISM_LIMITATION`) refer to that state. They are not minimized over
   magnetic orderings.
+- **Physics limits.** There is no spin relaxation and no search over
+  orderings. The antiferromagnetic start is generated automatically only for
+  the two-site bcc cell; bcc Cr is really an incommensurate spin-density wave,
+  which no such cell represents. Reference, hull and defect results record the
+  hash of the per-site moments they started from (`site_moments`,
+  `surrogate_site_moments`), and a cached result written for another model
+  identifier, which includes `magnetic_moments`, is refused.
 
 #### Magnetic labels in the active-learning loop
 
@@ -226,6 +233,11 @@ are taken as vectors along `z`.
   ...` is read; the older `atom: N charge: ... magn:` layout is refused. The
   moments are written to the dataset as `magmoms`. A cached DFT label without
   `magmoms_muB` is not reused; it is recomputed.
+- **Consistency.** Before the DFT specs are built, each candidate's per-site
+  moments are checked against its magnetic configuration
+  (`MagneticConfiguration.check_site_moments`): moments and QE starting
+  magnetizations must agree, and a nonmagnetic state carries none. A mismatch
+  raises `MagneticMomentsError`.
 - **States.** `ALConfig.magnetism` (`survey`, `states`, `nn_cutoff_A`; needs
   `dft.backend: qe`) labels every selected geometry once per requested state:
   `nonmagnetic`, `ferromagnetic` and `antiferromagnetic` (opposite moments on

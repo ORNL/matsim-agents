@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,6 +11,7 @@ import pytest
 from ase import Atoms
 from ase.build import bulk
 
+import matsim_agents
 from matsim_agents.backends.mlip.hydragnn_magnetic import requested_moments
 from matsim_agents.core.site_moments import MagneticMomentsError, extend_with_moments
 from matsim_agents.science.defects.bcc import (
@@ -250,3 +253,145 @@ def test_substitution_paths_refuse_a_magnetic_host():
     event = SimpleNamespace(site_index=0, recoil_species=SimpleNamespace(element="Cr"))
     with pytest.raises(MagneticMomentsError):
         _substitute_daughter(host, event)
+
+
+# Files that call ASE species setters directly, and why each keeps per-site moments right.
+RAW_SPECIES_SWAPS = {
+    "core/site_moments.py": "the checked helpers themselves",
+    "science/alloy_thermo/monte_carlo.py": "calculator-free copy used only to measure SRO",
+    "science/structures/alloy_ensemble.py": "occupies a fresh placeholder lattice",
+    "science/structures/alloys.py": "generate_alloy occupies a fresh placeholder lattice",
+    "workflows/exploration/demo.py": "cell built without default moments",
+    "workflows/radiation/cascade_study.py": "cell built without default moments",
+}
+RAW_SWAP = re.compile(
+    r"set_chemical_symbols\(|set_atomic_numbers\(|\.(symbols|numbers)\[[^\]]*\]\s*=[^=]"
+    r"|\.(symbol|number)\s*=[^=]"
+)
+
+
+def test_raw_species_swaps_are_allowlisted():
+    root = Path(matsim_agents.__file__).parent
+    found = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*.py")
+        if RAW_SWAP.search(path.read_text(encoding="utf-8"))
+    }
+    assert found - RAW_SPECIES_SWAPS.keys() == set(), "use set_species_with_moments"
+    assert RAW_SPECIES_SWAPS.keys() - found == set(), "stale allowlist entry"
+
+
+def _magnetic_alloy() -> Atoms:
+    from matsim_agents.core.site_moments import set_species_with_moments
+
+    atoms = _host(True)
+    atoms.arrays["atom_id"] = np.arange(len(atoms))
+    symbols = atoms.get_chemical_symbols()
+    for i in range(0, len(atoms), 4):
+        symbols[i] = "Cr"
+    set_species_with_moments(atoms, symbols, {"Cr": -0.5})
+    return atoms
+
+
+def _transmute(atoms):
+    from matsim_agents.science.irradiation.transmutation import (
+        TransmutationScenario,
+        apply_transmutation,
+    )
+
+    scenario = TransmutationScenario(
+        scenario_id="s",
+        parent_alloy_id="p",
+        exposure_scenario="synthetic-illustration",
+        host="Fe",
+        products={"Mn": 1},
+        seed=1,
+    )
+    return apply_transmutation(atoms, "p", scenario, lattice_parameter=A)[0]
+
+
+def _targeted_sro(atoms):
+    from matsim_agents.science.structures.alloys import SROTarget, generate_targeted_sro
+
+    target = [SROTarget(shell=1, pair=("Cr", "Fe"), alpha=-0.2)]
+    return generate_targeted_sro(atoms, A, target, seed=1, max_attempts=50).atoms
+
+
+def _qualification_alloy(atoms):
+    from matsim_agents.workflows.qualification_cells import AlloySpec, _alloy
+
+    return _alloy(atoms, AlloySpec(name="x", fractions={"Mn": 0.25}), 0, 0)
+
+
+def _hamiltonian(atoms):
+    from matsim_agents.science.alloy_thermo.hamiltonians import CalculatorHamiltonian
+
+    seen = []
+    ham = CalculatorHamiltonian(atoms, ("Fe", "Cr"), lambda a: (seen.append(a) or 0.0, True))
+    index = (np.arange(len(atoms)) % 2).astype(int)
+    ham._evaluate(index)
+    return seen[0]
+
+
+def _monte_carlo(atoms):
+    from matsim_agents.science.alloy_thermo.monte_carlo import MCResult
+
+    symbols = ["Cr" if i % 2 else "Fe" for i in range(len(atoms))]
+    return MCResult.model_construct(final_symbols=symbols).final_atoms(atoms)
+
+
+def _random_occupation(atoms):
+    from matsim_agents.workflows.materials_properties.alloy_stage import random_occupation
+
+    return random_occupation(atoms, ["Fe", "Cr"], [0.5, 0.5], np.random.default_rng(0))
+
+
+def _daughter(atoms):
+    from matsim_agents.science.cascade.protocol import _substitute_daughter
+
+    out = atoms.copy()
+    _substitute_daughter(
+        out, SimpleNamespace(site_index=1, recoil_species=SimpleNamespace(element="Mn"))
+    )
+    return out
+
+
+SPECIES_EDITS = [
+    _transmute,
+    _targeted_sro,
+    _qualification_alloy,
+    _hamiltonian,
+    _monte_carlo,
+    _random_occupation,
+    _daughter,
+]
+
+
+@pytest.mark.parametrize("edit", SPECIES_EDITS, ids=lambda f: f.__name__.strip("_"))
+def test_species_edits_on_a_magnetic_host_never_keep_a_replaced_moment(edit):
+    parent = _magnetic_alloy()
+    before = dict(zip(parent.get_array("atom_id"), parent.get_chemical_symbols(), strict=True))
+    reference = parent.copy()
+    try:
+        out = edit(parent)
+    except MagneticMomentsError:
+        assert parent.get_chemical_symbols() == reference.get_chemical_symbols()
+        assert (_moments(parent) == _moments(reference)).all()
+        return
+    moments = _moments(out)
+    assert moments.shape[0] == len(out) and np.isfinite(moments).all()
+    changed = [
+        i
+        for i, (aid, s) in enumerate(
+            zip(out.get_array("atom_id"), out.get_chemical_symbols(), strict=True)
+        )
+        if before.get(aid) not in (None, s)
+    ]
+    assert not changed, f"sites {changed} changed species but kept the old moment"
+
+
+@pytest.mark.parametrize("edit", SPECIES_EDITS, ids=lambda f: f.__name__.strip("_"))
+def test_species_edits_without_site_moments_add_none(edit):
+    parent = _magnetic_alloy()
+    del parent.arrays["initial_magmoms"]
+    assert "initial_magmoms" not in edit(parent).arrays

@@ -149,6 +149,9 @@ def _label_with_dft(
     _validate_candidate_ids(selected)
     backend = make_backend(cfg.dft)
     state.dft_backend = backend.name
+    for cand in selected:
+        if cand.magnetic_config is not None:
+            cand.magnetic_config.check_site_moments(cand.atoms)
     specs = [
         DFTJobSpec(
             job_id=cand.candidate_id,

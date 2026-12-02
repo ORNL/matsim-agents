@@ -19,6 +19,8 @@ import numpy as np
 from ase import Atoms
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from matsim_agents.core.site_moments import MagneticMomentsError
+
 MagneticMode = Literal[
     "nonmagnetic", "ferromagnetic", "antiferromagnetic", "ferrimagnetic", "custom_collinear"
 ]
@@ -166,6 +168,35 @@ class MagneticConfiguration(BaseModel):
 
     def validate_against(self, atoms: Atoms) -> None:
         self._aligned(atoms, tuple(0.0 for _ in self.atom_ids), "check")
+
+    def check_site_moments(self, atoms: Atoms) -> None:
+        """Refuse ``atoms`` whose ``initial_magmoms`` (the MLIP input) is not this DFT state.
+
+        Not spin-polarized: every moment is 0. Otherwise the moments equal
+        ``initial_moments_muB`` when recorded, and always share the sign (and zero set) of the
+        QE ``starting_magnetization``.
+        """
+        moments = atoms.arrays.get("initial_magmoms")
+        if moments is None or moments.ndim != 1:
+            raise MagneticMomentsError(
+                f"{self.config_id}: the structure needs collinear per-site initial_magmoms"
+            )
+        if not self.spin_polarized:
+            if np.any(np.abs(moments) > ZERO_TOLERANCE):
+                raise MagneticMomentsError(f"{self.config_id}: nonzero moments, nspin=1 DFT")
+            return
+        if self.initial_moments_muB is not None and not np.allclose(
+            moments, self.moments_for_atoms(atoms), rtol=0.0, atol=ZERO_TOLERANCE
+        ):
+            raise MagneticMomentsError(f"{self.config_id}: moments differ from the DFT state")
+        if self.qe_starting_magnetization is not None:
+            polar = self.polarizations_for_atoms(atoms)
+            sign = np.where(np.abs(moments) > ZERO_TOLERANCE, np.sign(moments), 0.0)
+            polar_sign = np.where(np.abs(polar) > ZERO_TOLERANCE, np.sign(polar), 0.0)
+            if not np.array_equal(sign, polar_sign):
+                raise MagneticMomentsError(
+                    f"{self.config_id}: moment signs differ from the QE starting_magnetization"
+                )
 
     def _aligned(self, atoms: Atoms, values: tuple[float, ...] | None, name: str) -> np.ndarray:
         if values is None:

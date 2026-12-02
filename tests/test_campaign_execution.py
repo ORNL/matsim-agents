@@ -251,6 +251,48 @@ def test_unary_cache_key_includes_structure_contents(tmp_path):
     assert unary_cache_directory(manifest, "test:model", settings) != original
 
 
+def test_unary_reference_records_moments_and_refuses_another_model_cache(tmp_path):
+    from ase.calculators.emt import EMT
+
+    def phase(name, moments):
+        atoms = Atoms("Cu", positions=[[0.0, 0.0, 0.0]], cell=[2.5] * 3, pbc=True)
+        if moments is not None:
+            atoms.set_initial_magnetic_moments(moments)
+        path = tmp_path / f"{name}.extxyz"
+        write(path, atoms)
+        return {"phase_id": name, "formula": "Cu", "path": str(path), "source": "test"}
+
+    phases = [phase("plain", None), phase("moment", [2.0])]
+    kwargs = dict(output_dir=tmp_path / "out", relax_cell=False, max_steps=1)
+    result = relax_unary_references(phases, {"Cu"}, EMT(), model_identifier="model-a", **kwargs)
+    records = {item.phase_id: item for item in result.phases}
+    assert records["plain"].site_moments == "none"
+    assert records["moment"].site_moments not in ("none", "")
+    assert records["moment"].magnetic_state is None
+    with pytest.raises(ValueError, match="model-a"):
+        relax_unary_references(phases, {"Cu"}, EMT(), model_identifier="model-b", **kwargs)
+
+
+def test_unary_cache_directory_differs_with_site_moments_of_the_model(tmp_path):
+    from matsim_agents.backends.mlip.config import HydraGNNConfig
+
+    logdir = tmp_path / "log"
+    logdir.mkdir()
+    manifest = tmp_path / "references.json"
+    manifest.write_text("{}", encoding="utf-8")
+
+    def identifier(moments):
+        cfg = HydraGNNConfig(logdir=logdir, inference_head="OMat24", magnetic_moments=moments)
+        return cfg.model_identifier()
+
+    plain = identifier(None)
+    magnetic = identifier({"Fe": 2.2})
+    assert plain != magnetic
+    assert unary_cache_directory(manifest, plain, {}) != unary_cache_directory(
+        manifest, magnetic, {}
+    )
+
+
 def test_unary_phase_ids_with_colliding_safe_names_preserve_distinct_artifacts(tmp_path):
     from ase.build import bulk
     from ase.calculators.calculator import Calculator, all_changes

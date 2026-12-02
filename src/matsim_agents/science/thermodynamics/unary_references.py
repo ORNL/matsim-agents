@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, Field
 
-from matsim_agents.core.site_moments import MagneticMomentsError
+from matsim_agents.core.site_moments import MagneticMomentsError, site_moments_digest
 
 
 class UnaryReferencePhase(BaseModel):
@@ -33,7 +33,8 @@ class UnaryReferencePhase(BaseModel):
     energy_above_endpoint_eV_per_atom: float | None = None
     energy_correction_eV_per_atom: float = 0.0
     pressure_GPa: float = 0.0
-    magnetic_state: str = "model_default_or_implicit"
+    magnetic_state: str | None = None
+    site_moments: str  # "none" or the hash of the structure's initial_magmoms
     failure: str | None = None
     duplicate_of: str | None = None
     selected_endpoint: bool = False
@@ -66,7 +67,8 @@ class CompoundReferencePhase(BaseModel):
     max_force_eV_per_A: float | None = None
     total_energy_eV: float | None = None
     energy_correction_eV_per_atom: float = 0.0
-    magnetic_state: str = "model_default_or_implicit"
+    magnetic_state: str | None = None
+    site_moments: str  # "none" or the hash of the structure's initial_magmoms
     failure: str | None = None
 
 
@@ -75,6 +77,23 @@ class CompoundReferenceSearchResult(BaseModel):
 
     model_identifier: str
     phases: list[CompoundReferencePhase] = Field(default_factory=list)
+
+
+def structure_site_moments(structure_path: str | Path) -> str:
+    """Digest of the per-site moments a model is given when it starts from this structure."""
+    from ase.io import read
+
+    return site_moments_digest(read(str(structure_path)))
+
+
+def _cached_result(result_path: Path, model: type[BaseModel], model_identifier: str):
+    cached = model.model_validate_json(result_path.read_text(encoding="utf-8"))
+    if cached.model_identifier != model_identifier:
+        raise ValueError(
+            f"{result_path} was written for {cached.model_identifier!r}, not "
+            f"{model_identifier!r}; remove it or use another output directory"
+        )
+    return cached
 
 
 def relax_structure(
@@ -127,9 +146,7 @@ def relax_compound_references(
     output_dir.mkdir(parents=True, exist_ok=True)
     result_path = output_dir / "compound_reference_search.json"
     if result_path.is_file():
-        return CompoundReferenceSearchResult.model_validate_json(
-            result_path.read_text(encoding="utf-8")
-        )
+        return _cached_result(result_path, CompoundReferenceSearchResult, model_identifier)
     records: list[CompoundReferencePhase] = []
     for spec in phases:
         if len(Composition(str(spec["formula"])).elements) < 2:
@@ -147,7 +164,8 @@ def relax_compound_references(
             },
             initial_structure_path=str(spec["path"]),
             energy_correction_eV_per_atom=float(spec.get("energy_correction_eV_per_atom", 0.0)),
-            magnetic_state=str(spec.get("magnetic_state", "model_default_or_implicit")),
+            magnetic_state=spec.get("magnetic_state"),
+            site_moments=structure_site_moments(spec["path"]),
         )
         optimized_path = output_dir / f"{artifact_name}.extxyz"
         try:
@@ -238,9 +256,7 @@ def relax_unary_references(
     output_dir.mkdir(parents=True, exist_ok=True)
     result_path = output_dir / "unary_reference_search.json"
     if result_path.is_file():
-        return UnaryReferenceSearchResult.model_validate_json(
-            result_path.read_text(encoding="utf-8")
-        )
+        return _cached_result(result_path, UnaryReferenceSearchResult, model_identifier)
     records: list[UnaryReferencePhase] = []
     generated_counts = {element: 0 for element in sorted(target_elements)}
 
@@ -269,7 +285,8 @@ def relax_unary_references(
             initial_structure_path=str(spec["path"]),
             energy_correction_eV_per_atom=correction,
             pressure_GPa=float(spec.get("pressure_GPa", 0.0)),
-            magnetic_state=str(spec.get("magnetic_state", "model_default_or_implicit")),
+            magnetic_state=spec.get("magnetic_state"),
+            site_moments=structure_site_moments(spec["path"]),
         )
         try:
             optimized_path = output_dir / f"{artifact_name}.extxyz"
