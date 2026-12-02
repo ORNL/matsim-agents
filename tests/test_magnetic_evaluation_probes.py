@@ -13,9 +13,11 @@ from ase.calculators.singlepoint import SinglePointCalculator
 from ase.io import write
 
 from matsim_agents.backends.mlip.config import UMAConfig
-from matsim_agents.backends.mlip.hydragnn_magnetic import requested_moments
+from matsim_agents.backends.mlip.hydragnn_magnetic import magnetic_spec, requested_moments
 from matsim_agents.core.magnetic_labels import dft_moments, evaluation_probe
 from matsim_agents.workflows.active_learning.evaluate import evaluate_frames
+
+SPEC = magnetic_spec(2, 4.0, 8, 1.0, ["Nb", "O"])
 
 
 class MomentCalculator(Calculator):
@@ -29,7 +31,7 @@ class MomentCalculator(Calculator):
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
-        moments = requested_moments(atoms)[:, 2]
+        moments = requested_moments(atoms, SPEC)[:, 2]
         self.seen.append((atoms.get_chemical_formula(), moments.tolist()))
         self.results = {"energy": -float(len(atoms)), "forces": np.zeros((len(atoms), 3))}
 

@@ -8,7 +8,9 @@ from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 
 from matsim_agents.backends.mlip.hydragnn_magnetic import (
+    check_element_moments,
     check_magnetic_spec,
+    check_training_moments,
     install_magnetic_conditioning,
     invariant_features,
     labelled_moments,
@@ -20,7 +22,9 @@ from matsim_agents.backends.mlip.hydragnn_magnetic import (
 torch = pytest.importorskip("torch")
 neighborlist = pytest.importorskip("ase.neighborlist")
 
-SPEC = magnetic_spec(num_radial=4, cutoff=4.0, hidden_dim=16, moment_scale=2.0)
+SPEC = magnetic_spec(
+    num_radial=4, cutoff=4.0, hidden_dim=16, moment_scale=2.0, magnetizable_elements=["Fe"]
+)
 RADIUS = 5.0
 
 
@@ -240,18 +244,77 @@ def test_spec_records_are_validated():
     assert check_magnetic_spec(dict(SPEC)) == SPEC
     with pytest.raises(ValueError, match="exactly"):
         check_magnetic_spec({k: v for k, v in SPEC.items() if k != "moment_scale"})
+    base = {"cutoff": 4.0, "hidden_dim": 8, "magnetizable_elements": ["Fe"]}
     with pytest.raises(ValueError, match="positive"):
-        magnetic_spec(num_radial=0, cutoff=4.0, hidden_dim=8, moment_scale=1.0)
+        magnetic_spec(num_radial=0, moment_scale=1.0, **base)
     with pytest.raises(ValueError, match="positive"):
-        magnetic_spec(num_radial=2, cutoff=4.0, hidden_dim=8, moment_scale=0.0)
+        magnetic_spec(num_radial=2, moment_scale=0.0, **base)
+    with pytest.raises(ValueError, match="unknown element"):
+        magnetic_spec(2, 4.0, 8, 1.0, ["Xx"])
+    with pytest.raises(ValueError, match="list of element symbols"):
+        magnetic_spec(2, 4.0, 8, 1.0, "Fe")
+    assert magnetic_spec(2, 4.0, 8, 1.0, ["Fe", "Cr", "Fe"])["magnetizable_elements"] == [
+        "Cr",
+        "Fe",
+    ]
+
+
+def test_moments_follow_site_then_element_map_then_zero_or_refusal():
+    spec = magnetic_spec(2, 4.0, 8, 1.0, ["Cr"])
+    cr_w = Atoms("CrW", positions=[[0, 0, 0], [2, 0, 0]])
+    only_w = Atoms("W2", positions=[[0, 0, 0], [2, 0, 0]])
+    # No magnetizable element: zeros, with no moments requested.
+    np.testing.assert_array_equal(requested_moments(only_w, spec), np.zeros((2, 3)))
+    # A magnetizable element with neither source is refused.
+    with pytest.raises(ValueError, match="mlip.magnetic_moments"):
+        requested_moments(cr_w, spec)
+    # The per-element map fills every site; others get 0.
+    got = requested_moments(cr_w, spec, {"Cr": 2.5})
+    np.testing.assert_allclose(got[:, 2], [2.5, 0.0])
+    with pytest.raises(ValueError, match="no moment for magnetizable"):
+        requested_moments(cr_w, spec, {})
+    # Per-site moments win over the map.
+    cr_w.set_initial_magnetic_moments([-1.0, 0.0])
+    np.testing.assert_allclose(requested_moments(cr_w, spec, {"Cr": 2.5})[:, 2], [-1.0, 0.0])
+
+
+def test_element_moment_map_is_checked_against_the_model():
+    spec = magnetic_spec(2, 4.0, 8, 1.0, ["Cr", "Fe"])
+    assert check_element_moments(None, spec) is None
+    assert check_element_moments(None, None) is None
+    assert check_element_moments({"Fe": 2}, spec) == {"Fe": 2.0}
+    with pytest.raises(ValueError, match="no magnetic inputs"):
+        check_element_moments({"Fe": 2.0}, None)
+    with pytest.raises(ValueError, match="not treat as magnetizable"):
+        check_element_moments({"W": 1.0}, spec)
+    with pytest.raises(ValueError, match="finite"):
+        check_element_moments({"Fe": float("nan")}, spec)
+    with pytest.raises(ValueError, match="unknown element"):
+        check_element_moments({"Zz": 1.0}, spec)
+
+
+def test_training_frames_refuse_large_moments_on_undeclared_elements():
+    spec = magnetic_spec(2, 4.0, 8, 1.0, ["Cr"])
+
+    def frame(moments):
+        atoms = Atoms("CrW", positions=[[0, 0, 0], [2, 0, 0]])
+        atoms.calc = SinglePointCalculator(atoms, energy=0.0, magmoms=moments)
+        return atoms
+
+    check_training_moments([frame([2.0, 0.1]), frame([0.0, 0.0])], spec, 0.5)
+    with pytest.raises(ValueError, match=r"outside magnetizable_elements=\['Cr'\]"):
+        check_training_moments([frame([2.0, 0.9])], spec, 0.5)
+    check_training_moments([frame([2.0, 0.9])], spec, 1.0)
+    with pytest.raises(ValueError, match="induced tolerance"):
+        check_training_moments([frame([2.0, 0.1])], spec, -1.0)
 
 
 def test_moments_must_be_given_explicitly():
     atoms, m = _crystal()
     with pytest.raises(ValueError, match="set_initial_magnetic_moments"):
-        requested_moments(atoms)
+        requested_moments(atoms, SPEC)
     atoms.set_initial_magnetic_moments(m[:, 2])
-    np.testing.assert_allclose(requested_moments(atoms)[:, 2], m[:, 2])
+    np.testing.assert_allclose(requested_moments(atoms, SPEC)[:, 2], m[:, 2])
     with pytest.raises(ValueError, match="DFT moments"):
         labelled_moments(atoms)  # initial moments are not labels
     atoms.calc = SinglePointCalculator(atoms, energy=0.0, magmoms=m[:, 2])
@@ -369,7 +432,23 @@ def test_magnetic_calculator_evaluates_the_requested_moments(monkeypatch):
         device="cpu",
         charge=0,
         spin=0,
-        magnetic=True,
+        magnetic=SPEC,
+        element_moments={"Fe": 1.0},
+    )
+    atoms = Atoms("Fe2", positions=np.zeros((2, 3)), calculator=calc)
+    assert atoms.get_potential_energy() == pytest.approx(2.0)  # the task's map supplies 1, 1
+    atoms = Atoms("Fe2", positions=np.zeros((2, 3)), calculator=calc)
+    atoms.set_initial_magnetic_moments([0.0, 0.0])  # site moments win over the map
+    assert atoms.get_potential_energy() == pytest.approx(0.0)
+    calc = calculator._build_single_head_calculator(
+        model,
+        radius=5.0,
+        max_neighbours=20,
+        param_dtype=torch.float64,
+        device="cpu",
+        charge=0,
+        spin=0,
+        magnetic=SPEC,
     )
     atoms = Atoms("Fe2", positions=np.zeros((2, 3)), calculator=calc)
     with pytest.raises(ValueError, match="set_initial_magnetic_moments"):
@@ -381,3 +460,33 @@ def test_magnetic_calculator_evaluates_the_requested_moments(monkeypatch):
     noncollinear = Atoms("Fe2", positions=np.zeros((2, 3)), calculator=calc)
     noncollinear.set_initial_magnetic_moments([[0.0, 3.0, 0.0], [0.0, 0.0, 0.0]])
     assert noncollinear.get_potential_energy() == pytest.approx(9.0)
+
+
+def test_branch7_calculator_refuses_a_moment_map_before_loading(tmp_path, monkeypatch):
+    import matsim_agents.backends.mlip.calculator as calculator
+    from matsim_agents.backends.mlip.config import HydraGNNConfig
+
+    (tmp_path / "config.json").write_text("{}")
+    cfg = HydraGNNConfig(logdir=tmp_path, magnetic_moments={"Fe": 2.0})
+    monkeypatch.setattr(calculator, "_apply_energy_convention", lambda c, d: (c, None))
+    monkeypatch.setattr(calculator, "_add_hydragnn_example_dirs", lambda d: None)
+    import matsim_agents.backends.mlip.hydragnn_source as source
+
+    monkeypatch.setattr(source, "verify_hydragnn_source", lambda d: None)
+    with pytest.raises(ValueError, match="no magnetic inputs"):
+        calculator.build_hydragnn_calculator(cfg)
+
+
+def test_finetune_cli_needs_magnetic_cutoff_and_elements_together(tmp_path, capsys):
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import main
+
+    base = [
+        "--dataset", str(tmp_path / "d"),
+        "--output-dir", str(tmp_path / "o"),
+        "--gfm-logdir", str(tmp_path),
+        "--seed", "0",
+    ]  # fmt: skip
+    for extra in (["--magnetic-cutoff", "4.0"], ["--magnetic-elements", "Fe"]):
+        with pytest.raises(SystemExit):
+            main([*base, *extra])
+        assert "go together" in capsys.readouterr().err

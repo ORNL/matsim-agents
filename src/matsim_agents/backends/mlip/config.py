@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from matsim_agents.backends.mlip.hydragnn_magnetic import (
     DEFAULT_HIDDEN_DIM,
+    DEFAULT_INDUCED_TOLERANCE,
     DEFAULT_MOMENT_SCALE,
     DEFAULT_NUM_RADIAL,
 )
@@ -296,16 +297,30 @@ class HydraGNNMagneticFineTune(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     cutoff: float = Field(..., gt=0, description="Pair cutoff (A); at most the graph radius.")
+    magnetizable_elements: list[str] = Field(
+        ...,
+        description=(
+            "Elements whose moments are studied: inference needs their moments, and a "
+            "structure without them runs at zero moments. Empty: none."
+        ),
+    )
     num_radial: int = Field(DEFAULT_NUM_RADIAL, ge=1)
     hidden_dim: int = Field(DEFAULT_HIDDEN_DIM, ge=1)
     moment_scale: float = Field(DEFAULT_MOMENT_SCALE, gt=0, description="Moment unit (muB).")
+    induced_moment_tolerance: float = Field(
+        DEFAULT_INDUCED_TOLERANCE,
+        ge=0,
+        description="Largest DFT moment (muB) allowed on an element not declared magnetizable.",
+    )
 
     def fine_tune_args(self) -> list[str]:
         return [
             "--magnetic-cutoff", str(self.cutoff),
+            "--magnetic-elements", *self.magnetizable_elements,
             "--magnetic-num-radial", str(self.num_radial),
             "--magnetic-hidden-dim", str(self.hidden_dim),
             "--magnetic-moment-scale", str(self.moment_scale),
+            "--magnetic-induced-tolerance", str(self.induced_moment_tolerance),
         ]  # fmt: skip
 
 
@@ -347,6 +362,14 @@ class HydraGNNConfig(MLIPBackendConfig):
     magnetic: HydraGNNMagneticFineTune | None = Field(
         None,
         description="Fine-tune with per-atom DFT moments as node inputs (None: without).",
+    )
+    magnetic_moments: dict[str, Annotated[float, Field(allow_inf_nan=False)]] | None = Field(
+        None,
+        description=(
+            "Optional per-element collinear moments (muB) for a magnetic model, used for "
+            "structures without per-site initial_magmoms. Needed only when a structure holds "
+            "one of the model's magnetizable_elements."
+        ),
     )
 
     required_modules: ClassVar[tuple[str, ...]] = ("hydragnn", "torch_geometric")

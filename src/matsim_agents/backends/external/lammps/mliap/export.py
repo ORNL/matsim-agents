@@ -71,6 +71,10 @@ def export_checkpoint_for_lammps(
     element = species[0]
     atoms = bulk(element, "fcc", a=_lattice_guess(element), cubic=True).repeat((3, 3, 3))
     atoms.rattle(0.05, seed=stream_seed(seed, "lammps-export", "rattle"))
+    element_moments = getattr(mlip_cfg, "magnetic_moments", None)
+    if element_moments:
+        # Per-site moments, so the checks cover the bridge's moments-by-atom-id path.
+        atoms.set_initial_magnetic_moments([element_moments.get(element, 0.0)] * len(atoms))
     parity = parity_check(atoms, calc, species)
     md = None
     if md_steps > 0:

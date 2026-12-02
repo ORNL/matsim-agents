@@ -131,3 +131,22 @@ def test_identical_endpoints_produce_identical_images():
     pair = _hop()
     images = generate_linear_images(pair.initial, pair.initial.copy(), 4)
     assert len(set(images.fingerprints)) == 1 and images.max_step == 0.0
+
+
+def test_endpoint_moments_must_match_by_atom_identity():
+    initial = Atoms("W2", positions=[[0.2, 5, 5], [5, 5, 5]], cell=np.eye(3) * 10.0, pbc=True)
+    initial.set_array("atom_id", np.array([0, 1]))
+    final = initial.copy()
+    final.positions[0] = [0.6, 5, 5]
+    generate_linear_images(initial, final, 5)  # no moments: nothing to check
+    initial.set_initial_magnetic_moments([2.0, -2.0])
+    with pytest.raises(ValueError, match="only one NEB endpoint"):
+        generate_linear_images(initial, final, 5)
+    final.set_initial_magnetic_moments([2.0, -2.0])
+    images = generate_linear_images(initial, final, 5)
+    assert np.allclose(images.images[2].get_initial_magnetic_moments(), [2.0, -2.0])
+    reordered = final[[1, 0]]
+    assert generate_linear_images(initial, reordered, 5).images[0] is not None
+    final.set_initial_magnetic_moments([2.0, 2.0])
+    with pytest.raises(ValueError, match="different initial_magmoms"):
+        generate_linear_images(initial, final, 5)

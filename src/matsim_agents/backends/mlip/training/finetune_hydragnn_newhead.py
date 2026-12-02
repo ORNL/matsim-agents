@@ -72,10 +72,12 @@ from matsim_agents.backends.mlip.devices import ACCELERATOR_TYPES, default_torch
 from matsim_agents.backends.mlip.hydragnn_checkpoint import load_hydragnn_state_dict
 from matsim_agents.backends.mlip.hydragnn_magnetic import (
     DEFAULT_HIDDEN_DIM,
+    DEFAULT_INDUCED_TOLERANCE,
     DEFAULT_MOMENT_SCALE,
     DEFAULT_NUM_RADIAL,
     MAGNETIC_FEATURES_KEY,
     check_magnetic_spec,
+    check_training_moments,
     install_magnetic_conditioning,
     magnetic_spec,
 )
@@ -578,6 +580,7 @@ def finetune_hydragnn_newhead(
     head_activation: str | None = None,
     backbone_activation: str | None = None,
     magnetic_features: dict | None = None,
+    magnetic_induced_tolerance: float = DEFAULT_INDUCED_TOLERANCE,
 ) -> Path:
     """Keep pretrained branch-7 (OMat24) as the single head and fine-tune it.
 
@@ -588,7 +591,9 @@ def finetune_hydragnn_newhead(
     ``max_neighbours`` overrides the GFM config's neighbour cap for the training graphs
     and is recorded for inference. ``head_activation``/``backbone_activation`` (node-sum
     only) are ``"pretrained"`` (default) or ``"silu"``. ``magnetic_features`` (a
-    ``magnetic_spec`` record) adds the frames' DFT moments as node inputs.
+    ``magnetic_spec`` record) adds the frames' DFT moments as node inputs; a frame with a
+    moment above ``magnetic_induced_tolerance`` (muB) on an element outside its
+    ``magnetizable_elements`` is refused.
     Returns the output logdir (``config.json`` + ``newhead.json`` +
     ``checkpoint_name``). With ``run=False`` only one forward/loss step runs.
     """
@@ -770,6 +775,10 @@ def finetune_hydragnn_newhead(
     # --- build graphs ---
     add_edges_pbc = get_radius_graph_pbc(radius=radius, max_neighbours=max_neighbours)
     magnetic = magnetic_features is not None
+    if magnetic:
+        check_training_moments(
+            [*frames, *(validation_frames or [])], magnetic_features, magnetic_induced_tolerance
+        )
     graphs = [
         _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
         for a in frames
@@ -974,6 +983,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Add the frames' DFT moments as node inputs, pairing atoms within this cutoff (A).",
     )
+    parser.add_argument(
+        "--magnetic-elements",
+        nargs="*",
+        default=None,
+        help="Magnetizable elements (required with --magnetic-cutoff; may be empty).",
+    )
+    parser.add_argument(
+        "--magnetic-induced-tolerance",
+        type=float,
+        default=DEFAULT_INDUCED_TOLERANCE,
+        help="Largest DFT moment (muB) allowed on an element not in --magnetic-elements.",
+    )
     parser.add_argument("--magnetic-num-radial", type=int, default=DEFAULT_NUM_RADIAL)
     parser.add_argument("--magnetic-hidden-dim", type=int, default=DEFAULT_HIDDEN_DIM)
     parser.add_argument(
@@ -1020,6 +1041,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--checkpoint-name", default="ft_model.pk")
     parser.add_argument("--dry-run", action="store_true", help="Single forward/loss only.")
     args = parser.parse_args(argv)
+    if (args.magnetic_cutoff is None) != (args.magnetic_elements is None):
+        parser.error("--magnetic-cutoff and --magnetic-elements go together")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     finetune_hydragnn_newhead(
@@ -1060,10 +1083,12 @@ def main(argv: list[str] | None = None) -> int:
                 cutoff=args.magnetic_cutoff,
                 hidden_dim=args.magnetic_hidden_dim,
                 moment_scale=args.magnetic_moment_scale,
+                magnetizable_elements=args.magnetic_elements,
             )
             if args.magnetic_cutoff is not None
             else None
         ),
+        magnetic_induced_tolerance=args.magnetic_induced_tolerance,
     )
     return 0
 

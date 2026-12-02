@@ -86,7 +86,9 @@ def generate_linear_images(
     Raises ``ValueError`` for too few images, broken correspondence, invalid cells, ambiguous
     displacements (unless ``allow_ambiguous``), non-finite coordinates, an overlap closer than
     ``min_distance`` in checked images, or a per-atom step between neighbouring images above
-    ``max_step`` (a likely wrong pairing or too few images). Inputs are not modified.
+    ``max_step`` (a likely wrong pairing or too few images), or endpoints whose per-site
+    ``initial_magmoms`` differ (the images take the initial endpoint's, so one magnetic
+    state must hold along the path). Inputs are not modified.
     """
     if isinstance(n_images, bool) or not isinstance(n_images, int | np.integer):
         raise ValueError(f"n_images must be an integer, got {n_images!r}")
@@ -97,6 +99,7 @@ def generate_linear_images(
     max_step = _positive("max_step", max_step)
 
     displacements = periodic_displacements(initial, final, allow_ambiguous=allow_ambiguous)
+    _check_same_moments(initial, final)
     step = displacements.max_length / (n_images - 1)
     if step > max_step:
         raise ValueError(
@@ -134,6 +137,19 @@ def generate_linear_images(
             "max_displacement": displacements.max_length,
         },
     )
+
+
+def _check_same_moments(initial: Atoms, final: Atoms) -> None:
+    has = ["initial_magmoms" in a.arrays for a in (initial, final)]
+    if not any(has):
+        return
+    if not all(has):
+        raise ValueError("only one NEB endpoint carries initial_magmoms; set them on both")
+    paired = final.arrays["initial_magmoms"][_final_order(initial, final)]
+    if not np.allclose(initial.arrays["initial_magmoms"], paired, rtol=0.0, atol=1e-9):
+        raise ValueError(
+            "NEB endpoints carry different initial_magmoms; images share one magnetic state"
+        )
 
 
 def _final_order(initial: Atoms, final: Atoms) -> np.ndarray:

@@ -92,12 +92,14 @@ def test_magnetism_config_validation():
 
 
 def test_magnetic_fine_tune_flags(tmp_path):
-    magnetic = HydraGNNMagneticFineTune(cutoff=5.0)
+    magnetic = HydraGNNMagneticFineTune(cutoff=5.0, magnetizable_elements=["Cr", "Fe"])
     assert magnetic.fine_tune_args() == [
         "--magnetic-cutoff", "5.0",
+        "--magnetic-elements", "Cr", "Fe",
         "--magnetic-num-radial", "8",
         "--magnetic-hidden-dim", "64",
         "--magnetic-moment-scale", "1.0",
+        "--magnetic-induced-tolerance", "0.5",
     ]  # fmt: skip
     logdir = tmp_path / "logdir"
     logdir.mkdir()
@@ -110,10 +112,23 @@ def test_magnetic_fine_tune_flags(tmp_path):
         seed=0,
     )
     args = HydraGNNConfig(logdir=logdir, magnetic=magnetic).fine_tune_args(**run)
-    assert args[-8:] == magnetic.fine_tune_args()
+    assert args[-len(magnetic.fine_tune_args()) :] == magnetic.fine_tune_args()
     assert "--magnetic-cutoff" not in HydraGNNConfig(logdir=logdir).fine_tune_args(**run)
     with pytest.raises(ValidationError):
-        HydraGNNMagneticFineTune(cutoff=0.0)
+        HydraGNNMagneticFineTune(cutoff=0.0, magnetizable_elements=["Cr"])
+    with pytest.raises(ValidationError):
+        HydraGNNMagneticFineTune(cutoff=5.0)  # magnetizable_elements is required
+
+
+def test_magnetic_moments_are_optional_and_validated(tmp_path):
+    logdir = tmp_path / "logdir"
+    logdir.mkdir()
+    assert HydraGNNConfig(logdir=logdir).magnetic_moments is None
+    assert HydraGNNConfig(logdir=logdir, magnetic_moments={"Cr": 2.0}).magnetic_moments == {
+        "Cr": 2.0
+    }
+    with pytest.raises(ValidationError):
+        HydraGNNConfig(logdir=logdir, magnetic_moments={"Cr": float("nan")})
 
 
 @pytest.mark.parametrize("method", ["e3_geometry_optimization", "cascade", "neb"])
