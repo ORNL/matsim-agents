@@ -36,6 +36,7 @@ import math
 import numpy as np
 
 from matsim_agents.core.magnetic_labels import dft_moments
+from matsim_agents.core.site_moments import MagneticMomentsError
 
 MAGNETIC_FEATURES_KEY = "magnetic_features"
 MAGMOM_ATTR = "magmom"
@@ -165,10 +166,12 @@ def requested_moments(atoms, spec: dict, element_moments=None) -> np.ndarray:
     if element_moments is not None:
         missing = [e for e in magnetizable if e not in element_moments]
         if missing:
-            raise ValueError(f"magnetic_moments give no moment for magnetizable {missing}")
+            raise MagneticMomentsError(
+                f"magnetic_moments give no moment for magnetizable {missing}"
+            )
         return moment_vectors([element_moments.get(s, 0.0) for s in symbols])
     if magnetizable:
-        raise ValueError(
+        raise MagneticMomentsError(
             f"this structure holds magnetizable {magnetizable}: give its moments as per-site "
             "initial_magmoms (atoms.set_initial_magnetic_moments) or as the task's per-element "
             "mlip.magnetic_moments (0 for a non-magnetic state)"

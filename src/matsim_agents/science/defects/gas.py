@@ -23,6 +23,7 @@ from ase import Atoms
 from ase.geometry import find_mic, get_distances, wrap_positions
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
+from matsim_agents.core.site_moments import extend_with_moments
 from matsim_agents.science.defects.bcc import generate_bcc_interstitial
 from matsim_agents.science.defects.point_defects import DefectSite, geometry_fingerprint
 from matsim_agents.science.structures.alloy_ensemble import occupation_fingerprint
@@ -63,6 +64,8 @@ class GasPlacement(BaseModel):
     placement: Placement
     anchor_site: StrictInt | None = Field(default=None, ge=0)
     variant: StrictInt = Field(default=0, ge=0)
+    # muB; required when the parent carries per-site initial_magmoms
+    moment: float | None = Field(default=None, allow_inf_nan=False)
 
     @field_validator("species")
     @classmethod
@@ -185,6 +188,13 @@ def generate_gas_complex(
         raise GasDefectError(f"a vacancy site is outside the {n_parent}-atom parent")
     ids = _atom_ids(parent)
     vacated = set(spec.vacancy_sites)
+    magnetic_parent = "initial_magmoms" in parent.arrays
+    if magnetic_parent and any(g.moment is None for g in spec.gas):
+        raise GasDefectError(
+            "the parent carries per-site initial_magmoms: give every gas atom a moment (muB)"
+        )
+    if not magnetic_parent and any(g.moment is not None for g in spec.gas):
+        raise GasDefectError("a gas moment was given but the parent has no initial_magmoms")
     for g in spec.gas:
         if g.placement in ("tetrahedral", "octahedral"):
             if g.anchor_site >= n_parent:
@@ -218,6 +228,7 @@ def generate_gas_complex(
                     a,
                     variant=g.variant,
                     min_distance=1e-3,
+                    inserted_moment=0.0 if "initial_magmoms" in parent.arrays else None,
                 )
             except ValueError as exc:
                 raise GasDefectError(str(exc)) from exc
@@ -269,8 +280,10 @@ def generate_gas_complex(
     result = parent[keep.tolist()]
     result.set_array("atom_id", ids[keep])
     if gas_atoms:
-        result.extend(
-            Atoms([g.species for g in spec.gas], positions=np.array(positions), cell=parent.cell)
+        extend_with_moments(
+            result,
+            Atoms([g.species for g in spec.gas], positions=np.array(positions), cell=parent.cell),
+            [g.moment for g in spec.gas] if magnetic_parent else None,
         )
         result.arrays["atom_id"][len(keep) :] = [g.atom_id for g in gas_atoms]
     result.set_cell(parent.cell)

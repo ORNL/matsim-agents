@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.seeding import numpy_rng
+from matsim_agents.core.site_moments import without_default_moments
 
 NOT_PRODUCTION = "qualification cell; not the production supercell"
 
@@ -57,7 +58,7 @@ class MatrixSpec(BaseModel):
 
 def _bulk(spec: MatrixSpec) -> Atoms:
     cell = bulk(spec.matrix_element, spec.structure, a=spec.lattice_A, cubic=True)
-    return cell.repeat(spec.supercell)
+    return without_default_moments(cell.repeat(spec.supercell))
 
 
 def _midpoint_interstitial(atoms: Atoms, species: str, edge_A: float) -> Atoms:

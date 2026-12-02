@@ -305,7 +305,7 @@ def test_training_frames_refuse_large_moments_on_undeclared_elements():
     with pytest.raises(ValueError, match=r"outside magnetizable_elements=\['Cr'\]"):
         check_training_moments([frame([2.0, 0.9])], spec, 0.5)
     check_training_moments([frame([2.0, 0.9])], spec, 1.0)
-    with pytest.raises(ValueError, match="induced tolerance"):
+    with pytest.raises(ValueError, match="induced moment tolerance"):
         check_training_moments([frame([2.0, 0.1])], spec, -1.0)
 
 

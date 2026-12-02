@@ -11,6 +11,8 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, Field
 
+from matsim_agents.core.site_moments import MagneticMomentsError
+
 
 class UnaryReferencePhase(BaseModel):
     """Outcome for one unary polymorph evaluated by one MLIP."""
@@ -164,6 +166,8 @@ def relax_compound_references(
             record.num_steps = steps
             record.max_force_eV_per_A = max_force
             record.total_energy_eV = energy
+        except MagneticMomentsError:
+            raise
         except Exception as exc:  # noqa: BLE001
             record.failure = repr(exc)
         records.append(record)
@@ -287,6 +291,8 @@ def relax_unary_references(
             record.total_energy_eV = energy
             record.energy_per_atom_eV = energy / n_atoms
             record.corrected_energy_per_atom_eV = energy / n_atoms + correction
+        except MagneticMomentsError:
+            raise
         except Exception as exc:  # noqa: BLE001
             record.failure = repr(exc)
         records.append(record)

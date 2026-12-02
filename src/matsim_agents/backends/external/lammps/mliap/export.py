@@ -20,6 +20,7 @@ from matsim_agents.backends.external.lammps.mliap.parity import (
     write_export_record,
 )
 from matsim_agents.core.seeding import numpy_rng, stream_seed
+from matsim_agents.core.site_moments import without_default_moments
 
 
 def checkpoint_file(mlip_cfg: Any) -> Path:
@@ -70,6 +71,7 @@ def export_checkpoint_for_lammps(
     calc = calculator if calculator is not None else candidate.build_calculator()
     element = species[0]
     atoms = bulk(element, "fcc", a=_lattice_guess(element), cubic=True).repeat((3, 3, 3))
+    without_default_moments(atoms)
     atoms.rattle(0.05, seed=stream_seed(seed, "lammps-export", "rattle"))
     element_moments = getattr(mlip_cfg, "magnetic_moments", None)
     if element_moments:

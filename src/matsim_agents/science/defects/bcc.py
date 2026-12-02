@@ -15,6 +15,7 @@ import numpy as np
 from ase import Atoms
 from ase.geometry import get_distances, wrap_positions
 
+from matsim_agents.core.site_moments import extend_with_moments
 from matsim_agents.science.defects.point_defects import (
     DefectConfiguration,
     DefectSite,
@@ -51,6 +52,11 @@ def _cubic_axes(parent: Atoms, lattice_parameter: float) -> np.ndarray:
     return axes
 
 
+def _probe_moment(parent: Atoms) -> float | None:
+    """0 for a position-only probe insertion into a parent with per-site moments."""
+    return 0.0 if "initial_magmoms" in parent.arrays else None
+
+
 def generate_dumbbell_interstitial(
     parent: Atoms,
     parent_id: str,
@@ -61,6 +67,7 @@ def generate_dumbbell_interstitial(
     *,
     separation: float | None = None,
     min_distance: float | None = None,
+    inserted_moment: float | None = None,
     parent_ordering_id: str | None = None,
 ) -> tuple[Atoms, DefectConfiguration]:
     """Split the lattice atom at ``site`` into a dumbbell with an incoming ``species`` atom.
@@ -70,7 +77,8 @@ def generate_dumbbell_interstitial(
     ``"100"``), taken relative to the cell vectors so a rotated cell rotates the dumbbell. The
     original atom moves to ``-separation / 2`` along the axis and keeps its parent index and
     ``atom_id``; the incoming atom is appended with ``atom_id = len(parent)`` at
-    ``+separation / 2``. Nothing is relaxed, and the result is only an initial candidate: its
+    ``+separation / 2`` with ``inserted_moment`` (muB; required when ``parent`` carries per-site
+    ``initial_magmoms``). Nothing is relaxed, and the result is only an initial candidate: its
     stability is not implied. Any pair closer than ``min_distance`` (minimum image, default
     ``0.35 * lattice_parameter``) is rejected as a severe overlap.
     """
@@ -120,7 +128,7 @@ def generate_dumbbell_interstitial(
     defective = parent.copy()
     defective.set_array("atom_id", np.arange(len(parent), dtype=np.int64))
     defective.positions[site] = moved
-    defective.extend(Atoms(species, positions=[added]))
+    extend_with_moments(defective, Atoms(species, positions=[added]), inserted_moment)
     defective.arrays["atom_id"][-1] = len(parent)
 
     for k in (site, len(parent)):
@@ -203,6 +211,7 @@ def generate_bcc_interstitial(
     *,
     variant: int = 0,
     min_distance: float | None = None,
+    inserted_moment: float | None = None,
     parent_ordering_id: str | None = None,
 ) -> tuple[Atoms, DefectConfiguration]:
     """Insert one ``species`` atom at a BCC tetrahedral or octahedral site next to ``site``.
@@ -210,7 +219,8 @@ def generate_bcc_interstitial(
     The ideal position is the lattice atom ``site`` plus ``BCC_INTERSTITIAL_OFFSETS[site_type]
     [variant]`` (crystallographic offsets scaled by ``lattice_parameter`` along the cell vectors,
     wrapped periodically). Existing atoms are untouched and the new atom gets
-    ``atom_id = len(parent)``. The position must have the ideal nearest-neighbour shell of the
+    ``atom_id = len(parent)`` and ``inserted_moment`` (muB; required when ``parent`` carries
+    per-site ``initial_magmoms``). The position must have the ideal nearest-neighbour shell of the
     site type in the parent, otherwise the parent is not BCC there and an error is raised. Pairs
     closer than ``min_distance`` (minimum image, default ``0.35 * lattice_parameter``) are
     rejected. Nothing is relaxed and stability is not implied.
@@ -271,7 +281,7 @@ def generate_bcc_interstitial(
 
     defective = parent.copy()
     defective.set_array("atom_id", np.arange(len(parent), dtype=np.int64))
-    defective.extend(Atoms(species, positions=[position]))
+    extend_with_moments(defective, Atoms(species, positions=[position]), inserted_moment)
     defective.arrays["atom_id"][-1] = len(parent)
 
     config = DefectConfiguration(
@@ -313,6 +323,7 @@ def generate_crowdion(
     n_participating: int = 4,
     amplitude: float | None = None,
     min_distance: float | None = None,
+    inserted_moment: float | None = None,
     parent_ordering_id: str | None = None,
 ) -> tuple[Atoms, DefectConfiguration]:
     """Insert a ``species`` atom into a <111> row and push the row atoms away from it.
@@ -323,7 +334,8 @@ def generate_crowdion(
     side, are displaced along the row away from it by ``amplitude * (h - j + 1) / h`` for the
     j-th atom from the insertion point (``h = n_participating / 2``), a linear taper to zero
     beyond the participants. ``amplitude`` defaults to ``0.25 * |s|`` and must be below
-    ``0.5 * |s|``. Atoms keep their species and ids; the new atom gets ``atom_id = len(parent)``.
+    ``0.5 * |s|``. Atoms keep their species and ids; the new atom gets ``atom_id = len(parent)``
+    and ``inserted_moment`` (muB; required when ``parent`` carries per-site ``initial_magmoms``).
     Pairs closer than ``min_distance`` (minimum image, default ``0.35 * lattice_parameter``)
     among the moved and inserted atoms are rejected. Nothing is relaxed, and the geometry is
     only an initial candidate: stability is not implied.
@@ -386,7 +398,7 @@ def generate_crowdion(
     defective = parent.copy()
     defective.set_array("atom_id", np.arange(len(parent), dtype=np.int64))
     defective.positions[row] = moved
-    defective.extend(Atoms(species, positions=[added]))
+    extend_with_moments(defective, Atoms(species, positions=[added]), inserted_moment)
     defective.arrays["atom_id"][-1] = len(parent)
 
     changed = np.append(row, len(parent))
@@ -494,6 +506,7 @@ def generate_frenkel_pair(
         lattice_parameter,
         variant=variant,
         min_distance=min_distance,
+        inserted_moment=_probe_moment(parent),
     )
     new_position = inserted.positions[-1]
     _, separation = get_distances(new_position, parent.positions[site], cell=parent.cell, pbc=True)

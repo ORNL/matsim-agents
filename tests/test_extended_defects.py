@@ -180,6 +180,7 @@ def test_faulted_cell_requires_plane_aligned_cell():
 
 def test_bcc_half_111_loop_construction_counts():
     host = bulk("Fe", "bcc", a=2.87, cubic=True).repeat(8)
+    host.arrays.pop("initial_magmoms")  # ASE default moments are not declared moments
     b = 2.87 / 2 * np.array([1.0, 1.0, 1.0])
     vac = build_prismatic_loop(host, b, 4.5, "vacancy")
     sia = build_prismatic_loop(host, b, 4.5, "interstitial")

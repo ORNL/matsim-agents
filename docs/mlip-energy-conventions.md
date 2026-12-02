@@ -199,8 +199,22 @@ are taken as vectors along `z`.
   through this rule, so a non-magnetic material needs no moments. The LAMMPS
   bridge takes per-site moments by atom id (`initial_magmoms`); NEB endpoints
   must carry the same moments, since the images keep one magnetic state.
-  Limitation: `Atoms.extend` (defect insertion) gives added atoms a moment of
-  0 when the host has per-site moments; use the per-element map for those.
+- **Structure edits.** ASE gives atoms added to a host with per-site moments
+  a moment of 0, which a magnetic model reads as a non-magnetic site. The
+  interstitial, dumbbell, crowdion, gas-complex and prismatic-loop builders
+  therefore refuse such a host unless the inserted moment is given
+  (`inserted_moment`, `GasPlacement.moment`; 0 for a non-magnetic atom), and
+  refuse a moment for a host without per-site moments
+  (`core/site_moments.py`). Workflow builders strip ASE's default moments for
+  Fe, Co and Ni (`without_default_moments`), so a material's moments come
+  from `mlip.magnetic_moments` or from the structure the user supplied. A
+  refusal raises `MagneticMomentsError`; materials properties and the
+  reference relaxations stop on it instead of recording a failed call.
+- **Fixed-moment limitation.** The moments are inputs and are not relaxed or
+  predicted. A relaxation, MD run or NEB keeps the magnetic state it was
+  given, and the references, hull and defect energies reported
+  (`MAGNETISM_LIMITATION`) refer to that state. They are not minimized over
+  magnetic orderings.
 
 #### Magnetic labels in the active-learning loop
 

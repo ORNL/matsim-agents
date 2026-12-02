@@ -16,12 +16,14 @@ from ase import Atoms, units
 from ase.build import bulk
 from ase.eos import EquationOfState
 
+from matsim_agents.core.site_moments import without_default_moments
 from matsim_agents.workflows.materials_properties.calculators import ModelCalls
 from matsim_agents.workflows.materials_properties.config import EquilibriumStage, MaterialSpec
 
 
 def cubic_cell(material: MaterialSpec, a_A: float, repeat: tuple[int, int, int] = (1, 1, 1)):
-    return bulk(material.symbol, material.lattice, a=a_A, cubic=True).repeat(repeat)
+    atoms = bulk(material.symbol, material.lattice, a=a_A, cubic=True).repeat(repeat)
+    return without_default_moments(atoms)
 
 
 def run_equilibrium(
