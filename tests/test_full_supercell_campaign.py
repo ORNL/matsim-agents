@@ -280,3 +280,45 @@ def test_collects_magnetic_states_and_blocks_incomplete_results(cfg, tmp_path):
     structure_path.write_text(structure_path.read_text() + "\n")
     with pytest.raises(ValueError, match="structure is missing or changed"):
         fsc.collect_magnetic_survey(root)
+
+
+def test_defect_and_pristine_magnetic_classes_must_match(cfg, tmp_path):
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir()
+    for element in cfg.parent_supercell.composition:
+        write_synthetic_upf(pseudo, f"{element}.pbe.UPF", element)
+    qe = cfg.qe.model_copy(
+        update={
+            "pseudo_dir": str(pseudo),
+            "pseudopotentials": {
+                element: f"{element}.pbe.UPF" for element in cfg.parent_supercell.composition
+            },
+        }
+    )
+    root = tmp_path / "campaign"
+    entries = fsc.prepare_campaign(cfg.model_copy(update={"qe": qe}), root, git_revision="test")
+    keys = sorted({e["structure_key"] for e in entries if e.get("structure_key")} - {"pristine"})
+    kind = keys[0]
+
+    def write(entry, moment, energy):
+        sites = "".join(
+            f"     atom{i + 1:4d} (R=0.168)  charge= 15.4309  magn={moment:8.4f}\n"
+            for i in range(entry["qe_atoms"])
+        )
+        header = "     Magnetic moment per site  (integrated on atomic sphere of radius R)\n"
+        (root / entry["calc_id"] / "pw.out").write_text(
+            f"!    total energy = {energy:.6f} Ry\n"
+            + (header + sites if entry["magnetic_config"]["spin"] else "")
+            + "convergence has been achieved in 9 iterations\nJOB DONE.\n"
+        )
+
+    for entry in entries:
+        if entry.get("structure_key") not in ("pristine", kind):
+            continue
+        lowest = entry["calc_id"] in ("pristine_ferromagnetic", f"{kind}_nonmagnetic")
+        write(entry, 1.0, -102.0 if lowest else -100.0)
+    report = fsc.collect_magnetic_survey(root)["structures"][kind]
+    check = report["defect_vs_pristine_magnetic"]
+    assert check["verdict"] == "inconsistent"
+    assert not report["ready_for_review"]
+    assert any("not comparable" in note for note in report["missing_evidence"])

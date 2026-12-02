@@ -36,6 +36,7 @@ from matsim_agents.science.kinetics.evidence import attach_neb_result
 from matsim_agents.science.kinetics.graph import TransitionNetwork
 from matsim_agents.science.kinetics.transitions import add_candidate_transition, state_from_endpoint
 from matsim_agents.science.kinetics.validation import NetworkReport, validate_network
+from matsim_agents.science.magnetism.consistency import NebMagneticAssessment
 from matsim_agents.science.neb.contracts import NebResult
 from matsim_agents.science.neb.endpoints import (
     MigrationPair,
@@ -278,6 +279,9 @@ def run_radiation_damage(
         network,
         pair.transition,
         neb_result,
+        magnetic=(
+            NebMagneticAssessment.from_dict(saved["magnetic"]) if "magnetic" in saved else None
+        ),
         attempt_frequency_hz=config.attempt_frequency_hz,
         prefactor_note=config.prefactor_note or "user-supplied attempt frequency",
     )

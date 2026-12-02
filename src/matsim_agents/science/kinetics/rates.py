@@ -74,6 +74,9 @@ def event_rate(
         assumptions.append(f"evidence is {event.qualification}; exploratory only")
     if event.evidence is not None and event.evidence.synthetic:
         assumptions.append("synthetic evidence")
+    verdict = None if event.evidence is None else event.evidence.magnetic_verdict
+    if verdict is not None and verdict != "consistent":
+        assumptions.append(f"magnetic state {verdict.replace('_', ' ')}; rate is exploratory only")
     return TransitionRate(
         transition_id=event.transition_id,
         temperature_K=temperature_K,

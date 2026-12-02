@@ -175,3 +175,74 @@ def gate_transition_for_kmc(
             f"{sensitivity.temperature_K:.0f} K)"
         )
     return KMCGate(not reasons, tuple(reasons), tuple(flags))
+
+
+@dataclass(frozen=True)
+class NebMagneticAssessment:
+    """Magnetic verdict for one NEB path; ``applicable`` is false without magnetic species."""
+
+    verdict: Verdict
+    reasons: tuple[str, ...]
+    applicable: bool = True
+    classifications: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> NebMagneticAssessment:
+        return cls(
+            verdict=data["verdict"],  # type: ignore[arg-type]
+            reasons=tuple(data.get("reasons", ())),  # type: ignore[arg-type]
+            applicable=bool(data.get("applicable", True)),
+            classifications=tuple(data.get("classifications", ())),  # type: ignore[arg-type]
+        )
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "verdict": self.verdict,
+            "applicable": self.applicable,
+            "reasons": list(self.reasons),
+            "classifications": list(self.classifications),
+        }
+
+
+def assess_neb_magnetism(
+    results: Sequence[MagneticResult | None] | None,
+    *,
+    species: Sequence[str],
+    spin_polarized: bool,
+) -> NebMagneticAssessment:
+    """Judge whether a NEB path keeps one magnetic state from the first to the last image.
+
+    Without magnetic species there is nothing to check. With them, an unpolarized run, a
+    missing or unconverged image result, a collapse, a classification change, a sign switch or
+    a moment jump all prevent the barrier from being used as qualified evidence.
+    """
+    from matsim_agents.science.defects.defects import magnetic_elements
+    from matsim_agents.science.magnetism.defects import flag_magnetic_path
+
+    present = magnetic_elements(species)
+    if not present:
+        return NebMagneticAssessment("consistent", (), applicable=False)
+    if not spin_polarized:
+        return NebMagneticAssessment(
+            "inconsistent",
+            (f"magnetic species {present} present but the NEB was not spin-polarized",),
+        )
+    if not results:
+        return NebMagneticAssessment(
+            "insufficient_evidence", ("no per-image magnetic results were available",)
+        )
+    missing = [i for i, r in enumerate(results) if r is None]
+    if missing:
+        return NebMagneticAssessment(
+            "insufficient_evidence", (f"no magnetic result for images {missing}",)
+        )
+    present_results = [r for r in results if r is not None]
+    report = flag_magnetic_path(present_results)
+    if report.qualified_for_barrier:
+        return NebMagneticAssessment("consistent", (), classifications=report.classifications)
+    insufficient = all(f.endswith(("not_converged", "insufficient_evidence")) for f in report.flags)
+    return NebMagneticAssessment(
+        "insufficient_evidence" if insufficient else "inconsistent",
+        report.flags,
+        classifications=report.classifications,
+    )

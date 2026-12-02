@@ -61,6 +61,8 @@ class BarrierEvidence(BaseModel):
     source_hash: str | None = None
     artifacts: dict[str, str] = Field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    # consistent | inconsistent | insufficient_evidence | not_assessed
+    magnetic_verdict: str | None = None
 
 
 class TransitionEvent(BaseModel):

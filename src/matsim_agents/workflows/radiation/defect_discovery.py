@@ -663,10 +663,18 @@ def _run_discovery(
             if len(states) != spin_count:
                 raise ValueError(f"{candidate.candidate_id}: unexpected magnetic survey size")
             for state in states:
+                state_atoms = candidate.atoms.copy()
+                state_atoms.arrays.pop("initial_magmoms", None)
+                state_atoms.set_initial_magnetic_moments(
+                    state.moments_for_atoms(state_atoms)
+                    if state.spin_polarized
+                    else np.zeros(len(state_atoms))
+                )
                 variants.append(
                     replace(
                         candidate,
                         candidate_id=f"{candidate.candidate_id}-{state.mode}-{state.fingerprint()[:8]}",
+                        atoms=state_atoms,
                         magnetic_config=state,
                         provenance={
                             **candidate.provenance,
