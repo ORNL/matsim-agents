@@ -28,6 +28,7 @@ import numpy as np
 from ase import Atoms
 from pydantic import BaseModel, Field
 
+from matsim_agents.core.site_moments import set_species_with_moments
 from matsim_agents.science.structures.alloys import ShellTopology, shell_topology
 
 EnergyFn = Callable[[Atoms], tuple[float, bool]]
@@ -304,7 +305,7 @@ class CalculatorHamiltonian:
 
     def _evaluate(self, index: np.ndarray) -> float | None:
         atoms = self.template.copy()
-        atoms.set_chemical_symbols([self.species[k] for k in index])
+        set_species_with_moments(atoms, [self.species[k] for k in index])
         self.evaluations += 1
         energy, ok = self.energy_fn(atoms)
         return float(energy) if ok and np.isfinite(energy) else None

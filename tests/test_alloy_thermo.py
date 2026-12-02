@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from ase.build import bulk
 
+from matsim_agents.core.site_moments import without_default_moments
 from matsim_agents.science.alloy_thermo.hamiltonians import (
     CalculatorHamiltonian,
     PairHamiltonian,
@@ -30,7 +31,7 @@ ELEMENTS = {"A": "Fe", "B": "Cr"}  # ASE needs real symbols; the model only sees
 
 
 def lattice(repeat: int):
-    return bulk("Fe", "bcc", a=A, cubic=True).repeat(repeat)
+    return without_default_moments(bulk("Fe", "bcc", a=A, cubic=True)).repeat(repeat)
 
 
 def binary_model(w1: float, w2: float = 0.0, mu_b: float = 0.0) -> PairModel:

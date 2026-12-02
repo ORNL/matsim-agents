@@ -35,6 +35,7 @@ from matsim_agents.science.defects.bcc import (
 from matsim_agents.science.defects.point_defects import DefectConfiguration, generate_vacancy
 from matsim_agents.science.magnetism.competition import StateEvaluation, rank_states
 from matsim_agents.science.magnetism.config import MagneticConfiguration
+from matsim_agents.science.magnetism.consistency import MagneticEvidence, check_formation_energy
 from matsim_agents.science.magnetism.generators import bcc_nn_cutoff
 from matsim_agents.science.magnetism.policies import configurations_for_policy, select_policy
 from matsim_agents.science.magnetism.results import classify_moments, parse_qe_magnetic_output
@@ -369,6 +370,13 @@ def _pseudo_map(cfg: FullSupercellCampaign) -> dict[str, str]:
     return out
 
 
+NEB_SOURCE_DEFECT = {
+    "neb_vacancy": "vacancy",
+    "neb_interstitial": "interstitial",
+    "neb_recombination": "frenkel_pair",
+}
+
+
 def prepare_campaign(
     cfg: FullSupercellCampaign, root: str | os.PathLike, *, git_revision: str
 ) -> list[dict[str, Any]]:
@@ -517,6 +525,7 @@ def prepare_campaign(
                 "qe_atoms": len(pair.initial),
                 "n_images": cfg.qe.neb_images,
                 "magnetic_config": None,
+                "source_defect": NEB_SOURCE_DEFECT[key],
                 "output_dir": str(d),
                 "input_sha256": None,
                 "status": blocked or "PREPARED",
@@ -543,6 +552,7 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
     if not groups:
         raise ValueError("manifest has no magnetic survey entries")
     results: dict[str, Any] = {}
+    selected: dict[str, MagneticEvidence] = {}
     for key, group in groups.items():
         evaluations: list[StateEvaluation] = []
         observations: list[dict[str, Any]] = []
@@ -659,6 +669,15 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
         if len(methods) > 1:
             raise ValueError(f"{key}: magnetic states use different numerical methods")
         ranked = rank_states(evaluations)
+        if ranked.ranking and methods:
+            by_config = {e.config.config_id: e for e in evaluations}
+            top = by_config[ranked.ranking[0].config_id]
+            selected[key] = MagneticEvidence(
+                label=key,
+                method_hash=next(iter(methods)),
+                config=top.config,
+                result=top.result,
+            )
         calc_by_config = {e["magnetic_config"]["config_id"]: e["calc_id"] for e in group}
         ranking = [
             {
@@ -689,7 +708,46 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
             + ["QE output-to-input execution provenance is not verified"],
             "statement": ranked.statement,
         }
-    report = {"campaign_id": entries[0]["campaign_id"], "structures": results}
+    reference = selected.get("pristine")
+    for key, evidence in selected.items():
+        if key == "pristine":
+            continue
+        if reference is None:
+            results[key]["defect_vs_pristine_magnetic"] = {
+                "verdict": "insufficient_evidence",
+                "reasons": ["no selected pristine magnetic state"],
+            }
+            continue
+        check = check_formation_energy(evidence, reference)
+        results[key]["defect_vs_pristine_magnetic"] = {
+            "verdict": check.verdict,
+            "reasons": list(check.reasons),
+        }
+        if not check.usable:
+            results[key]["ready_for_review"] = False
+            results[key]["missing_evidence"].append(
+                f"defect and pristine selected magnetic states are not comparable ({check.verdict})"
+            )
+    handoffs: dict[str, Any] = {}
+    for entry in entries:
+        if entry.get("kind") != "neb":
+            continue
+        source = entry.get("source_defect")
+        evidence = selected.get(source)
+        ready = bool(results.get(source, {}).get("ready_for_review"))
+        handoffs[entry["calc_id"]] = {
+            "source_defect": source,
+            "selected_calc_id": results.get(source, {}).get("selected_calc_id"),
+            "magnetic_config": None
+            if evidence is None
+            else evidence.config.model_dump(mode="json"),
+            "ready_for_review": ready,
+        }
+    report = {
+        "campaign_id": entries[0]["campaign_id"],
+        "structures": results,
+        "neb_magnetic_handoffs": handoffs,
+    }
     atomic_write_text(
         root / "magnetic_selection.json", json.dumps(report, indent=2, sort_keys=True)
     )

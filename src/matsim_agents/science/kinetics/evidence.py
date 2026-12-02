@@ -5,9 +5,11 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 
+from matsim_agents.science.defects.defects import magnetic_elements
 from matsim_agents.science.kinetics.contracts import BarrierEvidence, TransitionEvent
 from matsim_agents.science.kinetics.graph import NetworkError, TransitionNetwork
 from matsim_agents.science.kinetics.transitions import state_from_endpoint
+from matsim_agents.science.magnetism.consistency import NebMagneticAssessment
 from matsim_agents.science.neb.contracts import NebResult, NebTransition
 
 ENERGY_TOLERANCE_EV = 1e-3
@@ -39,6 +41,7 @@ def attach_neb_result(
     synthetic: bool = False,
     artifacts: Mapping[str, str] | None = None,
     energy_tolerance_eV: float = ENERGY_TOLERANCE_EV,
+    magnetic: NebMagneticAssessment | None = None,
 ) -> tuple[TransitionEvent, ...]:
     """Record NEB barriers on the forward event and, if present, its reverse event.
 
@@ -98,6 +101,18 @@ def attach_neb_result(
         warnings.append("no climbing image: the image maximum is not a refined saddle")
     if result.state == "qualified" and attempt_frequency_hz is None:
         warnings.append("no attempt frequency supplied")
+    magnetic_verdict = None
+    if magnetic is not None and magnetic.applicable:
+        magnetic_verdict = magnetic.verdict
+    elif magnetic is None and magnetic_elements(transition.initial.species):
+        magnetic_verdict = "not_assessed"
+    if magnetic_verdict is not None and magnetic_verdict != "consistent":
+        can_qualify = False
+        detail = "; ".join(magnetic.reasons) if magnetic is not None else ""
+        warnings.append(
+            f"magnetic state {magnetic_verdict.replace('_', ' ')}"
+            + (f": {detail}" if detail else "")
+        )
     level = "qualified" if can_qualify else "unqualified"
 
     def evidence(fwd: float, rev: float) -> BarrierEvidence:
@@ -113,6 +128,7 @@ def attach_neb_result(
             source_hash=result.provenance.get("pathway_id"),
             artifacts=dict(artifacts or {}),
             warnings=tuple(warnings),
+            magnetic_verdict=magnetic_verdict,
         )
 
     updated: list[TransitionEvent] = []

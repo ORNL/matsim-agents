@@ -129,6 +129,16 @@ def test_comparison_collapse_reversal_and_change():
     assert compare_with_request(cfg, bad).relation == "indeterminate"
 
 
+def test_comparison_uses_qe_polarizations_without_initial_moments():
+    cfg = gen.bcc_afm(_atoms(1), "s", A, {"Fe": 2.0}).model_copy(
+        update={"initial_moments_muB": None, "qe_starting_magnetization": (0.4, -0.4)}
+    )
+    same = result_from_moments([2.2, -2.2], cfg.atom_ids)
+    assert compare_with_request(cfg, same).relation == "same_arrangement"
+    fm = result_from_moments([2.2, 2.2], cfg.atom_ids)
+    assert compare_with_request(cfg, fm).relation == "different_arrangement"
+
+
 def test_spin_reversal_equivalence():
     a = result_from_moments([2.0, -2.0], [0, 1])
     assert spin_reversed_equivalent(a, result_from_moments([-2.0, 2.0], [0, 1]))

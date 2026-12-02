@@ -92,12 +92,14 @@ def test_magnetism_config_validation():
 
 
 def test_magnetic_fine_tune_flags(tmp_path):
-    magnetic = HydraGNNMagneticFineTune(cutoff=5.0)
+    magnetic = HydraGNNMagneticFineTune(cutoff=5.0, magnetizable_elements=["Cr", "Fe"])
     assert magnetic.fine_tune_args() == [
         "--magnetic-cutoff", "5.0",
+        "--magnetic-elements", "Cr", "Fe",
         "--magnetic-num-radial", "8",
         "--magnetic-hidden-dim", "64",
         "--magnetic-moment-scale", "1.0",
+        "--magnetic-induced-tolerance", "0.5",
     ]  # fmt: skip
     logdir = tmp_path / "logdir"
     logdir.mkdir()
@@ -110,10 +112,23 @@ def test_magnetic_fine_tune_flags(tmp_path):
         seed=0,
     )
     args = HydraGNNConfig(logdir=logdir, magnetic=magnetic).fine_tune_args(**run)
-    assert args[-8:] == magnetic.fine_tune_args()
+    assert args[-len(magnetic.fine_tune_args()) :] == magnetic.fine_tune_args()
     assert "--magnetic-cutoff" not in HydraGNNConfig(logdir=logdir).fine_tune_args(**run)
     with pytest.raises(ValidationError):
-        HydraGNNMagneticFineTune(cutoff=0.0)
+        HydraGNNMagneticFineTune(cutoff=0.0, magnetizable_elements=["Cr"])
+    with pytest.raises(ValidationError):
+        HydraGNNMagneticFineTune(cutoff=5.0)  # magnetizable_elements is required
+
+
+def test_magnetic_moments_are_optional_and_validated(tmp_path):
+    logdir = tmp_path / "logdir"
+    logdir.mkdir()
+    assert HydraGNNConfig(logdir=logdir).magnetic_moments is None
+    assert HydraGNNConfig(logdir=logdir, magnetic_moments={"Cr": 2.0}).magnetic_moments == {
+        "Cr": 2.0
+    }
+    with pytest.raises(ValidationError):
+        HydraGNNConfig(logdir=logdir, magnetic_moments={"Cr": float("nan")})
 
 
 @pytest.mark.parametrize("method", ["e3_geometry_optimization", "cascade", "neb"])
@@ -150,6 +165,92 @@ def test_states_of_one_geometry_share_its_trajectory_and_split_partition(tmp_pat
     assert validation
     held_out = {f.atoms.info["magnetic_parent_candidate_id"] for f in validation}
     assert held_out.isdisjoint(f.atoms.info["magnetic_parent_candidate_id"] for f in training)
+
+
+@pytest.mark.parametrize(
+    "dft_moments, expected",
+    [
+        (
+            {"ferromagnetic": [1.1, 1.0, 0.0, 0.0], "antiferromagnetic": [-1.1, 1.0, 0.0, 0.0]},
+            {
+                "nonmagnetic": ("same_arrangement", "nonmagnetic"),
+                "ferromagnetic": ("same_arrangement", "fm_like"),
+                "antiferromagnetic": ("same_up_to_global_reversal", "afm_like"),
+            },
+        ),
+        (
+            {"ferromagnetic": [0.02, 0.01, 0.0, 0.0], "antiferromagnetic": [1.0, 1.0, 0.0, 0.0]},
+            {
+                "nonmagnetic": ("same_arrangement", "nonmagnetic"),
+                "ferromagnetic": ("collapsed_to_nonmagnetic", "nonmagnetic"),
+                "antiferromagnetic": ("different_arrangement", "fm_like"),
+            },
+        ),
+    ],
+)
+def test_labels_record_whether_dft_kept_the_requested_state(
+    tmp_path, caplog, dft_moments, expected
+):
+    from types import SimpleNamespace
+
+    from matsim_agents.workflows.active_learning.labelling import _record_provenance
+
+    selected = expand_magnetic_states(
+        [
+            Candidate(
+                candidate_id="g", atoms=_cell(["Cr", "Cr", "W", "W"]), sampling_method="cascade"
+            )
+        ],
+        _cfg(),
+    )
+    frames = [
+        SimpleNamespace(
+            atoms=c.atoms.copy(),
+            source_work_dir=str(tmp_path / c.candidate_id),
+            magmoms_muB=dft_moments.get(c.metadata["magnetic_state"], [0.0] * 4),
+        )
+        for c in selected
+    ]
+    cfg = SimpleNamespace(loop=SimpleNamespace(out_dir=tmp_path), md=None)
+    with caplog.at_level("WARNING"):
+        _record_provenance(cfg, frames, selected, 0)
+    got = {
+        f.atoms.info["magnetic_state_requested"]: (
+            f.atoms.info["magnetic_state_relation"],
+            f.atoms.info["magnetic_state_converged"],
+        )
+        for f in frames
+    }
+    assert got == expected
+    left = {
+        mode
+        for mode, (relation, _) in expected.items()
+        if relation.startswith(("collapsed", "different"))
+    }
+    assert {mode for mode in expected if f"g-{mode}: requested" in caplog.text} == left
+
+
+def test_label_without_dft_moments_is_indeterminate(tmp_path):
+    from types import SimpleNamespace
+
+    from matsim_agents.workflows.active_learning.labelling import _record_provenance
+
+    selected = expand_magnetic_states(
+        [
+            Candidate(
+                candidate_id="g", atoms=_cell(["Cr", "Cr", "W", "W"]), sampling_method="cascade"
+            )
+        ],
+        _cfg(["ferromagnetic"]),
+    )
+    frame = SimpleNamespace(
+        atoms=selected[0].atoms.copy(),
+        source_work_dir=str(tmp_path / selected[0].candidate_id),
+        magmoms_muB=None,
+    )
+    cfg = SimpleNamespace(loop=SimpleNamespace(out_dir=tmp_path), md=None)
+    _record_provenance(cfg, [frame], selected, 0)
+    assert frame.atoms.info["magnetic_state_relation"] == "indeterminate"
 
 
 def test_new_states_of_a_persisted_geometry_join_its_partition():
@@ -194,3 +295,64 @@ def test_new_states_of_a_persisted_geometry_join_its_partition():
             existing_training_geometries={structure_identity(held)},
             existing_validation_geometries={structure_identity(held)},
         )
+
+
+def test_expanded_states_pass_the_dft_moment_consistency_check():
+    atoms = _cell(["Cr", "Cr", "W", "W"])
+    for candidate in expand_magnetic_states([Candidate(candidate_id="c0", atoms=atoms)], _cfg()):
+        candidate.magnetic_config.check_site_moments(candidate.atoms)
+
+
+def test_site_moments_that_differ_from_the_dft_state_are_refused():
+    from matsim_agents.core.site_moments import MagneticMomentsError
+
+    atoms = _cell(["Cr", "Cr", "W", "W"])
+    states = {
+        c.metadata["magnetic_state"]: c
+        for c in expand_magnetic_states([Candidate(candidate_id="c0", atoms=atoms)], _cfg())
+    }
+    afm = states["antiferromagnetic"]
+    flipped = afm.atoms.copy()
+    flipped.set_initial_magnetic_moments(-flipped.get_initial_magnetic_moments())
+    with pytest.raises(MagneticMomentsError, match="differ"):
+        afm.magnetic_config.check_site_moments(flipped)
+    ferro = states["ferromagnetic"]
+    with pytest.raises(MagneticMomentsError, match="differ"):
+        ferro.magnetic_config.check_site_moments(afm.atoms)
+    with pytest.raises(MagneticMomentsError, match="nspin=1"):
+        states["nonmagnetic"].magnetic_config.check_site_moments(ferro.atoms)
+    nonfinite = states["nonmagnetic"].atoms.copy()
+    nonfinite.set_initial_magnetic_moments([np.nan, 0.0, 0.0, 0.0])
+    with pytest.raises(MagneticMomentsError, match="finite"):
+        states["nonmagnetic"].magnetic_config.check_site_moments(nonfinite)
+    bare = ferro.atoms.copy()
+    del bare.arrays["initial_magmoms"]
+    with pytest.raises(MagneticMomentsError, match="initial_magmoms"):
+        ferro.magnetic_config.check_site_moments(bare)
+
+
+def test_polarization_only_configuration_checks_signs():
+    from matsim_agents.core.site_moments import MagneticMomentsError
+    from matsim_agents.science.magnetism.config import MagneticConfiguration
+
+    atoms = _cell(["Cr", "Cr", "W", "W"])
+    atoms.arrays["atom_id"] = np.arange(4)
+    config = MagneticConfiguration(
+        structure_id="s",
+        config_id="s-afm",
+        mode="antiferromagnetic",
+        atom_ids=(0, 1, 2, 3),
+        species=("Cr", "Cr", "W", "W"),
+        group_labels=("a", "b", "c", "c"),
+        spin_polarized=True,
+        qe_starting_magnetization=(0.1, -0.1, 0.0, 0.0),
+        generation_method="test",
+    )
+    atoms.set_initial_magnetic_moments([2.0, -1.0, 0.0, 0.0])
+    config.check_site_moments(atoms)
+    atoms.set_initial_magnetic_moments([2.0, 1.0, 0.0, 0.0])
+    with pytest.raises(MagneticMomentsError, match="signs"):
+        config.check_site_moments(atoms)
+    atoms.set_initial_magnetic_moments([2.0, -1.0, np.nan, 0.0])
+    with pytest.raises(MagneticMomentsError, match="finite"):
+        config.check_site_moments(atoms)

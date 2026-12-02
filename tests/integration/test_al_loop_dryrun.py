@@ -18,6 +18,7 @@ After one iteration we assert that:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -1712,7 +1713,14 @@ def _run_magnetic_loop(tmp_path: Path, monkeypatch, max_dft_calculations=None):
     from matsim_agents.backends.dft.config import QEBackendConfig
     from matsim_agents.science.magnetism.survey import ElementStart, MagneticSurvey
     from matsim_agents.workflows.active_learning.config import ALMagnetismConfig
-    from tests.synthetic_upf import write_synthetic_upf
+
+    # The integration CI job does not put the repo root on sys.path.
+    spec = importlib.util.spec_from_file_location(
+        "synthetic_upf", Path(__file__).resolve().parents[1] / "synthetic_upf.py"
+    )
+    synthetic_upf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(synthetic_upf)
+    write_synthetic_upf = synthetic_upf.write_synthetic_upf
 
     pseudo = tmp_path / "pseudo"
     pseudo.mkdir()

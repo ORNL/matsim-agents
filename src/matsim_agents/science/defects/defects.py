@@ -18,10 +18,12 @@ from collections.abc import Iterable
 from typing import Any
 
 MAGNETISM_LIMITATION = (
-    "Magnetism is not handled: energies are not resolved over magnetic orderings or spin "
-    "states (MLIPs carry no explicit spin; DFT uses only the initialized spin "
-    "configuration), so magnetic contributions to formation, hull and defect energies, "
-    "including spin-polarized references such as triplet O2, are unaccounted for."
+    "Magnetism is only partly handled: orderings and spin states are not searched, so each "
+    "energy uses one magnetic state. A model without moment input carries no explicit spin; "
+    "a magnetic model uses the supplied moments as fixed inputs (not predicted or relaxed), "
+    "and DFT uses only the initialized spin configuration. Magnetic contributions to "
+    "formation, hull and defect energies, including spin-polarized references such as "
+    "triplet O2, are therefore only as good as the chosen state."
 )
 CHARGE_LIMITATION = (
     "Only neutral defects are treated: charged defects need Fermi-level referencing and "

@@ -253,6 +253,30 @@ def test_export_records_checkpoint_hash_and_requires_both_checks(
     assert saved["md"] is not None
 
 
+@pytest.mark.parametrize(("moments", "expected"), [({"Cu": 1.5}, 1.5), ({"Ni": 0.6}, None)])
+def test_export_sets_site_moments_only_for_a_mapped_species(
+    tmp_path, monkeypatch, moments, expected
+):
+    from matsim_agents.backends.mlip.config import MACEConfig
+
+    export = _stub_checks(monkeypatch)
+    seen = []
+    parity = export.parity_check
+    monkeypatch.setattr(
+        export, "parity_check", lambda atoms, *a, **k: seen.append(atoms.copy()) or parity()
+    )
+    ckpt = tmp_path / "m.model"
+    ckpt.write_bytes(b"w")
+    cfg = SimpleNamespace(magnetic_moments=moments, with_checkpoint=MACEConfig().with_checkpoint)
+    export.export_checkpoint_for_lammps(
+        cfg, ckpt, tmp_path / "out", species=["Cu"], seed=5, md_steps=0, calculator=EMT()
+    )
+    if expected is None:
+        assert "initial_magmoms" not in seen[0].arrays
+    else:
+        np.testing.assert_allclose(seen[0].get_initial_magnetic_moments(), expected)
+
+
 def test_export_requires_an_existing_checkpoint_file(tmp_path, monkeypatch):
     from matsim_agents.backends.mlip.config import MACEConfig
 
@@ -295,3 +319,47 @@ def test_loop_export_is_opt_in_and_never_blocks_promotion(tmp_path, monkeypatch)
     monkeypatch.setattr(export, "export_checkpoint_for_lammps", boom)
     al_promotion._export_for_lammps(cfg, state)
     assert state.lammps_export == {"approved": False, "error": "no lammps"}
+
+
+class _MomentProbe(EMT):
+    """Records the per-site moments of each structure it is asked to evaluate."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def calculate(self, atoms=None, properties=None, system_changes=None):
+        super().calculate(atoms, properties, system_changes)
+        self.seen.append(atoms.get_initial_magnetic_moments().copy())
+
+
+def test_bridge_gives_each_atom_its_moment_by_lammps_id():
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+    moments = np.array([1.0, 2.0, 3.0, 4.0])
+    ids = np.array([3, 1, 4, 2])  # LAMMPS reordered the atoms
+    lmp = FakeLammps(atoms)
+    lmp.numpy = SimpleNamespace(extract_atom=lambda name: ids if name == "id" else atoms.positions)
+    probe = _MomentProbe()
+    obj = CalculatorMLIAP(probe, ["Cu"], lmp=lmp, initial_magmoms=moments)
+    obj.compute_forces(_data(atoms))
+    np.testing.assert_allclose(probe.seen[0], moments[ids - 1])
+
+
+def test_bridge_without_moments_leaves_the_structure_untouched():
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+    probe = _MomentProbe()
+    CalculatorMLIAP(probe, ["Cu"], lmp=FakeLammps(atoms)).compute_forces(_data(atoms))
+    assert not np.any(probe.seen[0])
+
+
+def test_bridge_rejects_bad_moments_and_ids():
+    with pytest.raises(ValueError, match="finite"):
+        CalculatorMLIAP(EMT(), ["Cu"], initial_magmoms=[np.nan])
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+    lmp = FakeLammps(atoms)
+    lmp.numpy = SimpleNamespace(
+        extract_atom=lambda name: np.array([1, 2, 3, 9]) if name == "id" else atoms.positions
+    )
+    obj = CalculatorMLIAP(EMT(), ["Cu"], lmp=lmp, initial_magmoms=np.ones(4))
+    with pytest.raises(ValueError, match="outside the 4 moments"):
+        obj.compute_forces(_data(atoms))

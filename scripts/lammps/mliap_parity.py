@@ -16,6 +16,14 @@ from matsim_agents.core.seeding import numpy_rng, stream_seed
 MACE_SMALL = "20231210mace128L0_energy_epoch249model"
 
 
+def _pinned_hydragnn() -> tuple[Path, Path, str]:
+    names = ("HYDRAGNN_ROOT", "HYDRAGNN_BEST6_LOGDIR", "HYDRAGNN_BEST6_CHECKPOINT")
+    missing = [n for n in names if not os.environ.get(n)]
+    if missing:
+        raise SystemExit(f"{missing} unset: source deployments/common/hydragnn-env.sh first")
+    return Path(os.environ[names[0]]), Path(os.environ[names[1]]), os.environ[names[2]]
+
+
 def build_calculator(kind: str, model: str, zbl: bool):
     if kind == "emt":
         from ase.calculators.emt import EMT
@@ -34,12 +42,9 @@ def build_calculator(kind: str, model: str, zbl: bool):
         from matsim_agents.backends.mlip.calculator import build_hydragnn_calculator
         from matsim_agents.backends.mlip.config import HydraGNNConfig
 
-        PS = Path(__file__).resolve().parents[3]
-        root = Path(os.environ.get("HYDRAGNN_DIR", str(PS / "HydraGNN-e4b-frozen-81d5b883")))
-        ex = Path(os.environ.get("HYDRAGNN_WEIGHTS", str(PS / "HydraGNN")))
-        ex = ex / "examples/multidataset_hpo_sc26"
-        logdir = Path(model) if model != "small" else ex / "multidataset_hpo-BEST6-fp64"
-        ckpt = logdir / "multidataset_hpo-BEST6-fp64_epoch_97.pk"
+        root, best6, ckpt_name = _pinned_hydragnn()
+        logdir = Path(model) if model != "small" else best6
+        ckpt = logdir / ckpt_name
         cfg = HydraGNNConfig(
             logdir=logdir,
             checkpoint=str(ckpt),

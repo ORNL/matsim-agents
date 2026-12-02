@@ -19,7 +19,6 @@ from ase.io import write
 
 from matsim_agents.core.seeding import numpy_rng
 
-PROJ = Path(__file__).resolve().parents[3]
 MACE_SMALL = "20231210mace128L0_energy_epoch249model"
 
 
@@ -77,11 +76,11 @@ def finetune_hydragnn_case(dataset: Path, manifest: Path, out: Path, args):
         finetune_hydragnn_newhead,
     )
 
-    src = Path(os.environ.get("HYDRAGNN_DIR", str(PROJ / "HydraGNN-e4b-frozen-81d5b883")))
-    example = Path(os.environ.get("HYDRAGNN_WEIGHTS", str(PROJ / "HydraGNN")))
-    example = example / "examples/multidataset_hpo_sc26"
-    gfm = example / "multidataset_hpo-BEST6-fp64"
-    ckpt = "multidataset_hpo-BEST6-fp64_epoch_97.pk"
+    names = ("HYDRAGNN_ROOT", "HYDRAGNN_BEST6_LOGDIR", "HYDRAGNN_BEST6_CHECKPOINT")
+    missing = [n for n in names if not os.environ.get(n)]
+    if missing:
+        raise SystemExit(f"{missing} unset: source deployments/common/hydragnn-env.sh first")
+    src, gfm, ckpt = Path(os.environ[names[0]]), Path(os.environ[names[1]]), os.environ[names[2]]
     logdir = finetune_hydragnn_newhead(
         dataset,
         out,

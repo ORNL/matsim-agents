@@ -44,6 +44,11 @@ from matsim_agents.execution.ledger import (
     hashes_of,
     software_versions,
 )
+from matsim_agents.science.magnetism.consistency import (
+    NebMagneticAssessment,
+    assess_neb_magnetism,
+)
+from matsim_agents.science.magnetism.results import MagneticResult, parse_qe_magnetic_file
 from matsim_agents.science.neb.contracts import (
     MLIP_ENDPOINT_PREFIX,
     NebCalculationSpec,
@@ -65,12 +70,14 @@ RESULT_SCHEMA = "matsim-neb-result/1"
 PATHWAY_DIR = "pathway"
 QE_DIR = "qe"
 
+MAGNETIC_SENSITIVITY_NOT_TESTED = "magnetic-state sensitivity not tested"
+
 # Always true here: the workflow does not perform these checks, so a barrier is never qualified.
 NOT_ASSESSED = (
     "image-count sensitivity not tested",
     "supercell-size sensitivity not tested",
     "saddle point not refined beyond the NEB image set",
-    "magnetic-state sensitivity not tested",
+    MAGNETIC_SENSITIVITY_NOT_TESTED,
     "no comparison against a reference calculation",
 )
 
@@ -336,10 +343,53 @@ def _evidence(
     )
 
 
+def _image_output(config: QENebConfig, image: int) -> Path:
+    """``<outdir>/<prefix>_<image>/PW.out``, 1-based image number, as written by neb.x."""
+    outdir = Path(config.outdir)
+    base = outdir if outdir.is_absolute() else Path(config.workdir) / outdir
+    return base / f"{config.prefix}_{image}" / "PW.out"
+
+
+def discover_image_magnetic_results(
+    config: QENebConfig, images: Sequence[Atoms]
+) -> list[MagneticResult | None]:
+    """Parse each image's ``PW.out``; ``None`` where the file is missing or unreadable."""
+    found: list[MagneticResult | None] = []
+    for number, atoms in enumerate(images, start=1):
+        path = _image_output(config, number)
+        try:
+            found.append(
+                parse_qe_magnetic_file(path, atoms, spin_polarized=config.nspin == 2)
+                if path.is_file()
+                else None
+            )
+        except (OSError, ValueError):
+            found.append(None)
+    return found
+
+
+def assess_path_magnetism(
+    config: QENebConfig,
+    images: Sequence[Atoms],
+    magnetic_results: Sequence[MagneticResult | None] | None = None,
+) -> NebMagneticAssessment:
+    results = (
+        list(magnetic_results)
+        if magnetic_results is not None
+        else discover_image_magnetic_results(config, images)
+    )
+    return assess_neb_magnetism(
+        results,
+        species=images[0].get_chemical_symbols(),
+        spin_polarized=config.nspin == 2,
+    )
+
+
 def ingest_neb_results(
     directory: str | os.PathLike,
     *,
     ledger: EvidenceLedger | None = None,
+    magnetic_results: Sequence[MagneticResult | None] | None = None,
 ) -> NebWorkflowOutcome:
     """Parse the latest run stage, write ``neb-result.json`` and optionally record evidence.
 
@@ -399,7 +449,19 @@ def ingest_neb_results(
         blockers.append(f"NEB not converged (state {result.state})")
     if not qualified_endpoints:
         blockers.append(f"endpoints not numerically qualified ({pathway.assessment.state})")
-    blockers.extend(NOT_ASSESSED)
+    magnetic = assess_path_magnetism(config, pathway.images, magnetic_results)
+    if magnetic.applicable:
+        if magnetic.verdict != "consistent":
+            blockers.append(
+                f"magnetic state {magnetic.verdict.replace('_', ' ')}"
+                + "".join(f"; {r}" for r in magnetic.reasons)
+            )
+        blockers.extend(n for n in NOT_ASSESSED if n != MAGNETIC_SENSITIVITY_NOT_TESTED)
+        blockers.append(
+            "magnetic-state sensitivity: one magnetic state evaluated, others not tested"
+        )
+    else:
+        blockers.extend(NOT_ASSESSED)
 
     evidence_id = None
     if ledger is not None:
@@ -415,6 +477,7 @@ def ingest_neb_results(
             "result": result.model_dump(mode="json"),
             "evidence_id": evidence_id,
             "qualification_blockers": blockers,
+            "magnetic": magnetic.as_dict(),
             "log_sha256": file_sha256(log),
         },
     )

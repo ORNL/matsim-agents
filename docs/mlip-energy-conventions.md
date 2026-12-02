@@ -178,14 +178,50 @@ are taken as vectors along `z`.
   (`magmoms`, as an ASE calculator result or a per-atom array); a frame
   without them is refused. The OMat24 subsets carry no moments, so
   `--energy-labels pretraining` with magnetic features is refused.
-- **Inference.** The calculator evaluates the model at the moments set with
-  `atoms.set_initial_magnetic_moments(...)`. A magnetic model refuses atoms
-  without them; a non-magnetic state must pass zeros. The moments are inputs,
-  not predicted: the energy of each magnetic configuration (for example NM,
-  FM, AFM) is evaluated separately. The inference radius may not be below `R`.
+- **Inference.** The moments are inputs, not predicted: the energy of each
+  magnetic configuration (for example NM, FM, AFM) is evaluated separately.
+  They are required only when the structure holds a magnetizable element. The
+  calculator takes, in order: the per-site `initial_magmoms`
+  (`atoms.set_initial_magnetic_moments(...)`); else the task's optional
+  per-element map `mlip.magnetic_moments` (muB, magnetizable elements only,
+  0 for the non-magnetic state); else zeros if the structure holds no
+  magnetizable element. A structure holding one with neither is refused.
+  A map for a model without magnetic inputs is refused. The inference radius
+  may not be below `R`.
 - **Recorded settings.** `magnetic_features` records `num_radial`, `cutoff`,
-  `hidden_dim` and `moment_scale` (moments are divided by it). A resume keeps
-  the recorded value and refuses a different one.
+  `hidden_dim`, `moment_scale` (moments are divided by it) and
+  `magnetizable_elements`. A resume keeps the recorded value and refuses a
+  different one. Training refuses a frame whose DFT moment exceeds
+  `induced_moment_tolerance` (default 0.5 muB) on an element that is not
+  declared magnetizable, since inference would give that element zero.
+- **Downstream tasks.** Relaxation, MD, NEB, characterization, radiation,
+  materials properties, exploration and the LAMMPS ML-IAP bridge all go
+  through this rule, so a non-magnetic material needs no moments. The LAMMPS
+  bridge takes per-site moments by atom id (`initial_magmoms`); NEB endpoints
+  must carry the same moments, since the images keep one magnetic state.
+- **Structure edits.** ASE gives atoms added to a host with per-site moments
+  a moment of 0, which a magnetic model reads as a non-magnetic site. The
+  interstitial, dumbbell, crowdion, gas-complex and prismatic-loop builders
+  therefore refuse such a host unless the inserted moment is given
+  (`inserted_moment`, `GasPlacement.moment`; 0 for a non-magnetic atom), and
+  refuse a moment for a host without per-site moments
+  (`core/site_moments.py`). Workflow builders strip ASE's default moments for
+  Fe, Co and Ni (`without_default_moments`), so a material's moments come
+  from `mlip.magnetic_moments` or from the structure the user supplied. A
+  refusal raises `MagneticMomentsError`; materials properties and the
+  reference relaxations stop on it instead of recording a failed call.
+- **Fixed-moment limitation.** The moments are inputs and are not relaxed or
+  predicted. A relaxation, MD run or NEB keeps the magnetic state it was
+  given, and the references, hull and defect energies reported
+  (`MAGNETISM_LIMITATION`) refer to that state. They are not minimized over
+  magnetic orderings.
+- **Physics limits.** There is no spin relaxation and no search over
+  orderings. The antiferromagnetic start is generated automatically only for
+  the two-site bcc cell; bcc Cr is really an incommensurate spin-density wave,
+  which no such cell represents. Reference, hull and defect results record the
+  hash of the per-site moments they started from (`site_moments`,
+  `surrogate_site_moments`), and a cached result written for another model
+  identifier, which includes `magnetic_moments`, is refused.
 
 #### Magnetic labels in the active-learning loop
 
@@ -197,6 +233,21 @@ are taken as vectors along `z`.
   ...` is read; the older `atom: N charge: ... magn:` layout is refused. The
   moments are written to the dataset as `magmoms`. A cached DFT label without
   `magmoms_muB` is not reused; it is recomputed.
+- **Consistency.** Before the DFT specs are built, each candidate's per-site
+  moments are checked against its magnetic configuration
+  (`MagneticConfiguration.check_site_moments`): moments and QE starting
+  magnetizations must agree, and a nonmagnetic state carries none. A mismatch
+  raises `MagneticMomentsError`.
+- **Converged state.** SCF can leave the requested state (for example, an
+  antiferromagnetic start that collapses to nonmagnetic). Each label records
+  `magnetic_state_requested`, `magnetic_state_converged` (from
+  `classify_moments`) and `magnetic_state_relation` (from
+  `compare_with_request`), and a warning is logged when the state is not kept.
+  The label is still kept, since its training moments are the converged ones,
+  but it is no longer evidence for the requested state. An elemental reference
+  phase with per-site magnetizations records the same check as
+  `magnetic_outcome` in the manifest audit, including when the collapsed phase
+  becomes the selected reference.
 - **States.** `ALConfig.magnetism` (`survey`, `states`, `nn_cutoff_A`; needs
   `dft.backend: qe`) labels every selected geometry once per requested state:
   `nonmagnetic`, `ferromagnetic` and `antiferromagnetic` (opposite moments on
@@ -221,11 +272,13 @@ are taken as vectors along `z`.
   `initial_magmoms`. Elemental reference structures written by the QE
   elemental workflow carry their DFT site moments as a `magmoms` column; a
   cached elemental calculation without recorded moments is refused.
-- **Fine-tuning.** `mlip.magnetic` (`cutoff`, `num_radial`, `hidden_dim`,
-  `moment_scale`) passes `--magnetic-*` to `finetune_hydragnn_newhead`.
-- **Exploration.** A magnetic surrogate refuses structures without
-  `initial_magmoms`, so MD seeds for it must carry them (an extxyz seed keeps
-  its moments through MD).
+- **Fine-tuning.** `mlip.magnetic` (`cutoff`, `magnetizable_elements`,
+  `num_radial`, `hidden_dim`, `moment_scale`, `induced_moment_tolerance`)
+  passes `--magnetic-*` to `finetune_hydragnn_newhead`; see
+  `examples/mlip/hydragnn-magnetic.yaml`.
+- **Exploration.** A structure holding a magnetizable element needs
+  `initial_magmoms` or `mlip.magnetic_moments` (an extxyz seed keeps its
+  moments through MD).
 
 ### UMA and MACE
 

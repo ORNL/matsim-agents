@@ -24,6 +24,7 @@ from ase.optimize import LBFGS
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.core.seeding import numpy_rng, stream_seed
+from matsim_agents.core.site_moments import without_default_moments
 from matsim_agents.science.cascade.boundaries import assess_cascade_boundaries
 from matsim_agents.science.cascade.dynamics import StepControl
 from matsim_agents.science.cascade.events import CascadeEvent, event_from_pka, structure_hash
@@ -50,6 +51,7 @@ def build_cell(element: str, a: float, n: int, counts: dict[str, int] | None, se
     """Cubic ``n^3`` cell of a bcc/fcc element; a random substitutional alloy if ``counts``."""
     structure = {"Fe": "bcc", "W": "bcc", "Cr": "bcc", "Cu": "fcc", "Ni": "fcc", "Al": "fcc"}
     atoms = bulk(element, structure[element], a=a, cubic=True).repeat((n, n, n))
+    without_default_moments(atoms)
     if counts:
         if sum(counts.values()) != len(atoms):
             raise ValueError(f"counts sum to {sum(counts.values())}, cell has {len(atoms)} sites")

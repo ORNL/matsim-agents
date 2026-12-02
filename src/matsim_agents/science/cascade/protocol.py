@@ -24,6 +24,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
 from matsim_agents.core.hashing import sha256_json
 from matsim_agents.core.seeding import numpy_rng
+from matsim_agents.core.site_moments import set_species_with_moments
 from matsim_agents.science.cascade.dynamics import (
     Boundary,
     CascadeRun,
@@ -134,7 +135,7 @@ def _substitute_daughter(atoms: Atoms, event: CascadeEvent) -> None:
         return
     masses = atoms.get_masses()
     symbols[i] = daughter
-    atoms.set_chemical_symbols(symbols)
+    set_species_with_moments(atoms, symbols)
     masses[i] = atomic_masses[atomic_numbers[daughter]]
     atoms.set_masses(masses)
 

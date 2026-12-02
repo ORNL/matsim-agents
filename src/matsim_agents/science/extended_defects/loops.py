@@ -27,6 +27,8 @@ from ase import Atoms
 from ase.neighborlist import neighbor_list
 from pydantic import BaseModel, Field
 
+from matsim_agents.core.site_moments import extend_with_moments
+
 LoopKind = Literal["vacancy", "interstitial"]
 
 
@@ -57,8 +59,13 @@ def build_prismatic_loop(
     center_A: Sequence[float] | None = None,
     column_tol_A: float = 0.2,
     min_separation_A: float = 1.0,
+    inserted_moment: float | None = None,
 ) -> LoopStructure:
-    """Insert or remove one atom per column inside the disc; ``perfect`` is not modified."""
+    """Insert or remove one atom per column inside the disc; ``perfect`` is not modified.
+
+    ``inserted_moment`` (muB) is required for an interstitial loop when ``perfect`` carries
+    per-site ``initial_magmoms``; it is the moment of every inserted atom.
+    """
     b = np.asarray(burgers_A, float)
     blen = float(np.linalg.norm(b))
     if blen < 1e-6 or radius_A <= 0:
@@ -120,7 +127,11 @@ def build_prismatic_loop(
         inserted: list[int] = []
     else:
         start = len(atoms)
-        atoms += Atoms(new_symbols, positions=new_positions, cell=atoms.cell, pbc=True)
+        extend_with_moments(
+            atoms,
+            Atoms(new_symbols, positions=new_positions, cell=atoms.cell, pbc=True),
+            inserted_moment,
+        )
         inserted = list(range(start, len(atoms)))
         atoms.wrap()
         close = neighbor_list("d", atoms, min_separation_A)

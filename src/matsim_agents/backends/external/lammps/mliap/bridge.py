@@ -77,6 +77,12 @@ class CalculatorMLIAP(_Base):
     the whole system and keeps the forces of its own atoms; rank 0 alone reports the energy so the
     LAMMPS sum over ranks counts it once. This is correct but not scalable: the calculator cost
     is paid on every rank.
+
+    ``initial_magmoms`` (``(N,)`` or ``(N, 3)``, row ``k`` for LAMMPS atom id ``k + 1``) are
+    the per-site moments of a magnetic model; they follow each atom by id, as the moments
+    are inputs that dynamics does not change. ``None`` leaves the structures without them,
+    so the calculator applies its own rule (a per-element map, or zeros when nothing is
+    magnetizable).
     """
 
     def __init__(
@@ -85,6 +91,7 @@ class CalculatorMLIAP(_Base):
         element_types: Sequence[str],
         lmp=None,
         gate: UncertaintyGate | None = None,
+        initial_magmoms=None,
     ):
         super().__init__(
             interface=None,
@@ -98,6 +105,9 @@ class CalculatorMLIAP(_Base):
         self.gate = gate
         self.ncalls = 0
         self._z = np.array([atomic_numbers[s] for s in self.element_types])
+        self.initial_magmoms = None if initial_magmoms is None else np.array(initial_magmoms, float)
+        if self.initial_magmoms is not None and not np.isfinite(self.initial_magmoms).all():
+            raise ValueError("initial_magmoms must be finite")
 
     def compute_gradients(self, data):
         pass
@@ -118,12 +128,22 @@ class CalculatorMLIAP(_Base):
             ]
         )
         x = np.array(lmp.numpy.extract_atom("x")[:nlocal], dtype=float)
-        return Atoms(
+        atoms = Atoms(
             numbers=self._z[np.asarray(elems)[:nlocal]],
             positions=x,
             cell=cell,
             pbc=[bool(p) for p in periodicity],
         )
+        if self.initial_magmoms is not None:
+            ids = np.array(lmp.numpy.extract_atom("id")[:nlocal], dtype=np.int64)
+            atoms.set_initial_magnetic_moments(self._moments_of(ids))
+        return atoms
+
+    def _moments_of(self, ids: np.ndarray) -> np.ndarray:
+        n = len(self.initial_magmoms)
+        if ids.size and (ids.min() < 1 or ids.max() > n):
+            raise ValueError(f"LAMMPS atom ids {ids.min()}..{ids.max()} outside the {n} moments")
+        return self.initial_magmoms[ids - 1]
 
     def _mpi_comm(self):
         """The MPI communicator when LAMMPS runs on several ranks, else ``None``."""
@@ -151,6 +171,8 @@ class CalculatorMLIAP(_Base):
             cell=local.cell,
             pbc=local.pbc,
         )
+        if self.initial_magmoms is not None:
+            atoms.set_initial_magnetic_moments(self._moments_of(all_ids[order]))
         return atoms, np.searchsorted(all_ids[order], ids)
 
     def compute_forces(self, data):

@@ -20,6 +20,13 @@ layer starts at zero. So at installation the model is the pretrained model, and 
 structure whose moments are all zero keeps the pretrained output whatever is learned.
 The PaiNN vector channel is left alone: putting ``m_i`` there would tie spin to lattice
 directions (spin-orbit-like) and break the time-reversal and spin-rotation invariance.
+
+Moments are inputs, never predictions. The record lists the ``magnetizable_elements`` the
+model was trained to treat as carrying moments. At inference (:func:`requested_moments`) a
+structure's moments come from its per-site ``initial_magmoms``, else from a per-element map
+supplied with the task, else they are zero when the structure holds no magnetizable element.
+A structure holding one with neither is refused, so moments are needed only where
+magnetism is studied.
 """
 
 from __future__ import annotations
@@ -29,23 +36,48 @@ import math
 import numpy as np
 
 from matsim_agents.core.magnetic_labels import dft_moments
+from matsim_agents.core.site_moments import MagneticMomentsError
 
 MAGNETIC_FEATURES_KEY = "magnetic_features"
 MAGMOM_ATTR = "magmom"
-_SPEC_KEYS = ("num_radial", "cutoff", "hidden_dim", "moment_scale")
+_SPEC_KEYS = ("num_radial", "cutoff", "hidden_dim", "moment_scale", "magnetizable_elements")
 # Defaults for a new record: radial channels, MLP width, and the moment unit (Bohr magnetons).
 DEFAULT_NUM_RADIAL = 8
 DEFAULT_HIDDEN_DIM = 64
 DEFAULT_MOMENT_SCALE = 1.0
+# Largest DFT moment (muB) a training frame may carry on an element not declared magnetizable.
+DEFAULT_INDUCED_TOLERANCE = 0.5
 
 
-def magnetic_spec(num_radial: int, cutoff: float, hidden_dim: int, moment_scale: float) -> dict:
-    """A validated ``magnetic_features`` record (as stored in ``newhead.json``)."""
+def _element_list(elements, what: str) -> list[str]:
+    from ase.data import chemical_symbols
+
+    if isinstance(elements, str) or not all(isinstance(e, str) for e in elements):
+        raise ValueError(f"{what} must be a list of element symbols; got {elements!r}")
+    unknown = sorted(set(elements) - set(chemical_symbols[1:]))
+    if unknown:
+        raise ValueError(f"{what} holds unknown element symbols {unknown}")
+    return sorted(set(elements))
+
+
+def magnetic_spec(
+    num_radial: int,
+    cutoff: float,
+    hidden_dim: int,
+    moment_scale: float,
+    magnetizable_elements,
+) -> dict:
+    """A validated ``magnetic_features`` record (as stored in ``newhead.json``).
+
+    ``magnetizable_elements`` are the elements whose moments must be given at inference;
+    a structure without any of them is evaluated at zero moments.
+    """
     spec = {
         "num_radial": int(num_radial),
         "cutoff": float(cutoff),
         "hidden_dim": int(hidden_dim),
         "moment_scale": float(moment_scale),
+        "magnetizable_elements": _element_list(magnetizable_elements, "magnetizable_elements"),
     }
     if spec["num_radial"] < 1 or spec["hidden_dim"] < 1:
         raise ValueError(f"magnetic num_radial and hidden_dim must be positive; got {spec}")
@@ -96,18 +128,82 @@ def labelled_moments(atoms) -> np.ndarray:
     )
 
 
-def requested_moments(atoms) -> np.ndarray:
-    """The moments to evaluate a magnetic model at (``initial_magmoms``), as ``(N, 3)``.
+def check_element_moments(element_moments, spec: dict | None) -> dict[str, float] | None:
+    """Validate a per-element collinear moment map (muB) against a model's ``spec``.
 
-    They must be set explicitly (zeros for a non-magnetic state): ASE reports zeros when
-    none are set, which would silently evaluate the non-magnetic surface.
+    ``None`` means no map. A map needs a magnetic model, finite values, and only the
+    model's magnetizable elements (it was never taught a moment on any other).
     """
-    if "initial_magmoms" not in atoms.arrays:
+    if element_moments is None:
+        return None
+    if spec is None:
+        raise ValueError("magnetic_moments were given but the model has no magnetic inputs")
+    moments = {str(k): float(v) for k, v in dict(element_moments).items()}
+    _element_list(list(moments), "magnetic_moments keys")
+    if not all(math.isfinite(v) for v in moments.values()):
+        raise ValueError(f"magnetic_moments must be finite; got {moments}")
+    foreign = sorted(set(moments) - set(spec["magnetizable_elements"]))
+    if foreign:
         raise ValueError(
-            "a magnetic HydraGNN model needs atoms.set_initial_magnetic_moments(...) "
-            "(zeros for a non-magnetic state)"
+            f"magnetic_moments name {foreign}, which the model does not treat as magnetizable "
+            f"(magnetizable_elements={spec['magnetizable_elements']})"
         )
-    return _checked(atoms, atoms.arrays["initial_magmoms"], "initial_magmoms")
+    return moments
+
+
+def requested_moments(atoms, spec: dict, element_moments=None) -> np.ndarray:
+    """The moments to evaluate a magnetic model at, as ``(N, 3)``.
+
+    In order: the structure's per-site ``initial_magmoms``; else ``element_moments`` (a
+    per-element map in muB, checked by :func:`check_element_moments`); else zeros when no
+    atom is of a magnetizable element. A structure holding a magnetizable element with
+    neither is refused: zero moments there would silently pick the non-magnetic state.
+    """
+    if "initial_magmoms" in atoms.arrays:
+        try:
+            return _checked(atoms, atoms.arrays["initial_magmoms"], "initial_magmoms")
+        except ValueError as exc:
+            raise MagneticMomentsError(str(exc)) from exc
+    symbols = atoms.get_chemical_symbols()
+    magnetizable = sorted(set(symbols) & set(spec["magnetizable_elements"]))
+    if element_moments is not None:
+        missing = [e for e in magnetizable if e not in element_moments]
+        if missing:
+            raise MagneticMomentsError(
+                f"magnetic_moments give no moment for magnetizable {missing}"
+            )
+        return moment_vectors([element_moments.get(s, 0.0) for s in symbols])
+    if magnetizable:
+        raise MagneticMomentsError(
+            f"this structure holds magnetizable {magnetizable}: give its moments as per-site "
+            "initial_magmoms (atoms.set_initial_magnetic_moments) or as the task's per-element "
+            "mlip.magnetic_moments (0 for a non-magnetic state)"
+        )
+    return np.zeros((len(atoms), 3))
+
+
+def check_training_moments(frames, spec: dict, induced_tolerance: float) -> None:
+    """Refuse frames whose DFT moments exceed ``induced_tolerance`` (muB) on an element
+    outside ``spec['magnetizable_elements']``: at inference that element would get zero.
+
+    Small induced moments (e.g. on a host next to a magnetic solute) pass.
+    """
+    if not (induced_tolerance >= 0 and math.isfinite(induced_tolerance)):
+        raise ValueError(
+            f"induced moment tolerance must be finite and >= 0; got {induced_tolerance}"
+        )
+    allowed = set(spec["magnetizable_elements"])
+    worst: dict[str, float] = {}
+    for atoms in frames:
+        size = np.linalg.norm(labelled_moments(atoms), axis=1)
+        for symbol, value in zip(atoms.get_chemical_symbols(), size, strict=True):
+            if symbol not in allowed and value > induced_tolerance:
+                worst[symbol] = max(worst.get(symbol, 0.0), float(value))
+    if worst:
+        raise ValueError(
+            f"DFT moments up to {worst} muB on elements outside magnetizable_elements="
+            f"{sorted(allowed)} (tolerance {induced_tolerance} muB); declare them magnetizable"
+        )
 
 
 def invariant_features(magmom, pos, edge_index, edge_shifts, spec: dict):

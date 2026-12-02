@@ -590,6 +590,38 @@ def test_site_magnetization_reaches_static_job_and_cache_key(setup_references):
     assert other.magnetic_config is None
 
 
+@pytest.mark.parametrize(
+    "moments, relation",
+    [
+        ((1.2, -1.2), "same_arrangement"),
+        ((-1.2, 1.2), "same_up_to_global_reversal"),
+        ((0.01, -0.02), "collapsed_to_nonmagnetic"),
+        ((1.2, 1.2), "different_arrangement"),
+        (None, "indeterminate"),
+    ],
+)
+def test_audit_records_whether_dft_kept_the_declared_moments(
+    setup_references, caplog, moments, relation
+):
+    setup = setup_references
+    phase = setup.plan.phases[0]  # si-a, two sites
+    phase.magnetic_state = "antiferromagnetic"
+    phase.qe_site_starting_magnetization = (0.5, -0.5)
+    setup.results.append(
+        lambda result: replace(result, magmoms_muB=moments) if result.n_atoms == 2 else result
+    )
+    with caplog.at_level("WARNING"):
+        manifest = _prepare(setup, dft_approved=True)
+    phases = {
+        item["phase"]["phase_id"]: item
+        for item in json.loads(manifest.read_text())["selection"]["phases"]
+    }
+    assert phases["si-a"]["magnetic_outcome"]["relation"] == relation
+    assert "magnetic_outcome" not in phases["si-b"]  # no declared site moments
+    warned = "si-a: declared antiferromagnetic" in caplog.text
+    assert warned == (relation not in ("same_arrangement", "same_up_to_global_reversal"))
+
+
 def test_qe_relaxation_keeps_reference_sampling_and_spin(setup_references, monkeypatch):
     import hashlib
 

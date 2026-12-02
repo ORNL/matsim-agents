@@ -26,6 +26,11 @@ from matsim_agents.core.energy_references import load_elemental_reference_manife
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.execution.locking import exclusive_lock
 from matsim_agents.execution.placement import ProcessLaunch, ResourcePlan
+from matsim_agents.science.magnetism.results import (
+    KEPT_STATE,
+    compare_with_request,
+    result_from_moments,
+)
 from matsim_agents.workflows.active_learning.dft_protocol import (
     dft_execution_signature,
     dft_method_signature,
@@ -1008,6 +1013,21 @@ def _site_moments(phase_id: str, moments: object | None, n_atoms: int) -> list[f
     return values.tolist()
 
 
+def _magnetic_outcome(
+    phase: ElementalPhaseSpec, record: CachedElementalCalculation
+) -> dict[str, str] | None:
+    """Whether DFT kept the phase's per-site magnetic pattern; None when it declares none."""
+    if phase.qe_site_starting_magnetization is None:
+        return None
+    n = len(phase.qe_site_starting_magnetization)
+    if record.magmoms_muB is None or len(record.magmoms_muB) != n:
+        return {"relation": "indeterminate", "classification": "insufficient_evidence"}
+    atoms = Atoms(f"{phase.element}{n}")
+    _, config = _site_magnetism(phase, atoms)
+    comparison = compare_with_request(config, result_from_moments(record.magmoms_muB, range(n)))
+    return {"relation": comparison.relation, "classification": comparison.classification}
+
+
 def _reference_structure_bytes(geometry_bytes: bytes, record: CachedElementalCalculation) -> bytes:
     """The calculated geometry, with its DFT ``magmoms`` column when the run recorded them."""
     if record.magmoms_muB is None:
@@ -1054,8 +1074,19 @@ def _write_reference_manifest(
             "energy_eV": record.energy_eV,
         }
         for candidate, _, result, phase_relaxation, phase_input_digest in candidates:
+            outcome = _magnetic_outcome(candidate, result)
+            if outcome is not None and outcome["relation"] not in KEPT_STATE:
+                log.warning(
+                    "%s: declared %s, DFT converged to %s (%s)%s",
+                    candidate.phase_id,
+                    candidate.magnetic_state,
+                    outcome["classification"],
+                    outcome["relation"],
+                    "; it is the selected reference" if candidate is phase else "",
+                )
             audit.append(
                 {
+                    **({} if outcome is None else {"magnetic_outcome": outcome}),
                     "phase": candidate.model_dump(mode="json"),
                     "calculation": result.model_dump(mode="json"),
                     "energy_eV_per_atom": result.energy_eV / result.n_atoms,

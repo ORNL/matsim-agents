@@ -14,6 +14,7 @@ import numpy as np
 from ase import Atoms
 from ase.optimize import BFGS, FIRE, LBFGS
 
+from matsim_agents.core.site_moments import MagneticMomentsError
 from matsim_agents.workflows.materials_properties.config import RelaxSettings
 
 _OPTIMIZERS = {"BFGS": BFGS, "FIRE": FIRE, "LBFGS": LBFGS}
@@ -44,6 +45,8 @@ class ModelCalls:
         self.energy_calls += 1
         try:
             e = float(self._attach(atoms).get_potential_energy())
+        except MagneticMomentsError:
+            raise
         except Exception:  # noqa: BLE001 - a failed model call is data, not a crash
             self.failures += 1
             return float("nan"), False
@@ -56,6 +59,8 @@ class ModelCalls:
         self.force_calls += 1
         try:
             f = np.asarray(self._attach(atoms).get_forces(), float)
+        except MagneticMomentsError:
+            raise
         except Exception:  # noqa: BLE001
             self.failures += 1
             return np.full((len(atoms), 3), np.nan), False
@@ -92,6 +97,8 @@ class ModelCalls:
                     converged = True
                     self.plateau_relaxations += 1
             energy = float(work.get_potential_energy())
+        except MagneticMomentsError:
+            raise
         except Exception:  # noqa: BLE001
             self.failures += 1
             return atoms.copy(), float("nan"), False

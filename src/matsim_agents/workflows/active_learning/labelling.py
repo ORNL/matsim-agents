@@ -22,6 +22,11 @@ from matsim_agents.data.governance import (
     structure_identity,
 )
 from matsim_agents.execution.placement import Placement
+from matsim_agents.science.magnetism.results import (
+    KEPT_STATE,
+    compare_with_request,
+    result_from_moments,
+)
 from matsim_agents.workflows.active_learning.candidates import Candidate
 from matsim_agents.workflows.active_learning.config import (
     ALConfig,
@@ -149,6 +154,9 @@ def _label_with_dft(
     _validate_candidate_ids(selected)
     backend = make_backend(cfg.dft)
     state.dft_backend = backend.name
+    for cand in selected:
+        if cand.magnetic_config is not None:
+            cand.magnetic_config.check_site_moments(cand.atoms)
     specs = [
         DFTJobSpec(
             job_id=cand.candidate_id,
@@ -417,6 +425,8 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
             info["magnetic_parent_candidate_id"] = geometry_id
         else:
             geometry_id = candidate.candidate_id
+        if candidate.magnetic_config is not None:
+            _record_magnetic_outcome(candidate, getattr(frame, "magmoms_muB", None), info)
         method = candidate.atoms.info.get("sampling_method", candidate.sampling_method)
         if method == "md":
             seed = Path(candidate.seed_path).stem
@@ -442,6 +452,34 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
             info["trajectory_id"] = f"iteration-{i:04d}/{seed}"
             info["time_index"] = int(candidate.md_step or 0)
             info["initial_structure_id"] = seed
+
+
+def _record_magnetic_outcome(candidate: Candidate, moments: Any, info: dict) -> None:
+    """Record whether DFT kept the requested magnetic state; a label that left it is kept.
+
+    The training moments are the converged ones, so a collapsed label is still valid data,
+    but it no longer represents the requested state in a comparison between states.
+    """
+    config = candidate.magnetic_config
+    info["magnetic_state_requested"] = config.mode
+    values = None if moments is None else np.asarray(moments, dtype=float)
+    if values is None or values.ndim != 1 or len(values) != len(candidate.atoms):
+        info["magnetic_state_relation"] = "indeterminate"
+        info["magnetic_state_converged"] = "insufficient_evidence"
+        return
+    # DFT keeps the input site order, so the candidate's atom_ids label the moments.
+    result = result_from_moments(values, candidate.atoms.get_array("atom_id"))
+    comparison = compare_with_request(config, result)
+    info["magnetic_state_relation"] = comparison.relation
+    info["magnetic_state_converged"] = comparison.classification
+    if comparison.relation not in KEPT_STATE:
+        log.warning(
+            "%s: requested %s, DFT converged to %s (%s)",
+            candidate.candidate_id,
+            config.mode,
+            comparison.classification,
+            comparison.relation,
+        )
 
 
 def _sampling_strategies(cfg: ALConfig) -> list[SamplingStrategy]:

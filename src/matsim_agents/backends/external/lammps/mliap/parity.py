@@ -77,7 +77,9 @@ def run_lammps_once(atoms: Atoms, calculator, species: list[str], gate=None):
 
     lmp = lammps.lammps(cmdargs=["-log", "none", "-screen", "none", "-nocite"])
     lammps.mliap.activate_mliappy(lmp)
-    obj = CalculatorMLIAP(calculator, species, lmp=lmp, gate=gate)
+    obj = CalculatorMLIAP(
+        calculator, species, lmp=lmp, gate=gate, initial_magmoms=_site_moments(atoms)
+    )
     lammps.mliap.load_unified(obj)
     with tempfile.TemporaryDirectory(prefix="matsim-parity-") as tmp:
         data_path = Path(tmp) / "parity.data"
@@ -93,6 +95,12 @@ def run_lammps_once(atoms: Atoms, calculator, species: list[str], gate=None):
         energy = float(lmp.get_thermo("pe"))
         out = _gather(lmp, "f", len(atoms))
     return energy, out
+
+
+def _site_moments(atoms: Atoms):
+    """Per-site moments by atom id (the data file ids are 1..N), or ``None`` when unset."""
+    moments = atoms.arrays.get("initial_magmoms")
+    return None if moments is None else np.array(moments, dtype=float)
 
 
 def _gather(lmp, name: str, natoms: int) -> np.ndarray:
@@ -170,7 +178,9 @@ def run_lammps_md(
 
     lmp = lammps.lammps(cmdargs=["-log", "none", "-screen", "none", "-nocite"])
     lammps.mliap.activate_mliappy(lmp)
-    obj = CalculatorMLIAP(calculator, species, lmp=lmp, gate=gate)
+    obj = CalculatorMLIAP(
+        calculator, species, lmp=lmp, gate=gate, initial_magmoms=_site_moments(atoms)
+    )
     lammps.mliap.load_unified(obj)
     with tempfile.TemporaryDirectory(prefix="matsim-md-") as tmp:
         data_path = Path(tmp) / "md.data"

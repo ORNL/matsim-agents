@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOYMENTS = ROOT / "deployments"
+BENCHMARKS = ROOT / "benchmarks"
 
 MOVED_PATH = re.compile(
     r"scripts/(?:advanced|setup|launchers|smoke-tests|download)/(?:frontier|aurora|perlmutter)"
@@ -27,6 +28,7 @@ REMOVED_MLIP_OPTION = re.compile(
 # Resolve directories with `CDPATH= cd -P -- DIR && pwd -P`.
 GNU_ONLY_PATH_RESOLUTION = re.compile(r"\brealpath\s+(?:-[a-zA-Z]*[em][a-zA-Z]*|--canonicalize)\b")
 SHELL_SUFFIXES = {".sh", ".pbs"}
+BENCHMARK_SHELL_SUFFIXES = SHELL_SUFFIXES | {".sbatch"}
 
 FACILITIES = ("frontier", "aurora", "perlmutter")
 SHARED_JOB_CONTRACTS = {
@@ -53,6 +55,9 @@ def _validate_shell(path: Path) -> list[str]:
 
 def validate() -> list[str]:
     errors: list[str] = []
+    for path in sorted(BENCHMARKS.rglob("*")):
+        if path.is_file() and path.suffix in BENCHMARK_SHELL_SUFFIXES:
+            errors.extend(_validate_shell(path))
     for path in sorted(DEPLOYMENTS.rglob("*")):
         if not path.is_file():
             continue

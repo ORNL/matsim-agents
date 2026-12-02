@@ -9,6 +9,7 @@ from typing import Any
 
 from matsim_agents.core.composition import parse_composition
 from matsim_agents.core.relaxation import RelaxationResult
+from matsim_agents.science.defects.defects import MAGNETIC_ELEMENTS
 from matsim_agents.science.thermodynamics.stability import (
     ElementalReferenceEntry,
     ReferenceEnergySet,
@@ -172,6 +173,37 @@ def _dft_relaxation_config(
     )
 
 
+SPIN_KEY = "spin_treatment"
+
+
+def _spin_treatment(settings: dict[str, Any]) -> str:
+    """``polarized`` or ``unpolarized`` from the QE or VASP spin settings of one calculation."""
+    extra = {**(settings.get("extra_system") or {}), **(settings.get("extra_incar") or {})}
+    lowered = {str(key).lower(): value for key, value in extra.items()}
+    polarized = (
+        lowered.get("nspin") == 2
+        or settings.get("ispin") == 2
+        or lowered.get("ispin") == 2
+        or "magmom" in lowered
+        or any(key.startswith("starting_magnetization") for key in lowered)
+    )
+    return "polarized" if polarized else "unpolarized"
+
+
+def _require_matching_spin(
+    references: ReferenceEnergySet, composition_elements: Any, treatment: str, phase_id: str
+) -> None:
+    """A compound with a magnetic element must use that element's reference spin treatment."""
+    for element in sorted(set(composition_elements) & MAGNETIC_ELEMENTS):
+        entry = references.elemental_entries.get(element)
+        recorded = None if entry is None else entry.provenance.get(SPIN_KEY)
+        if recorded is not None and recorded != treatment:
+            raise ValueError(
+                f"reference {phase_id!r} is {treatment} but the {element} elemental "
+                f"reference is {recorded}; the formation energy would mix magnetic treatments"
+            )
+
+
 def _converged_dft_relaxation(
     source: RelaxationResult,
     result: ScientificRelaxationResult,
@@ -287,23 +319,22 @@ def _generate_reference_energies(
     elapsed_seconds = 0.0
     for spec, composition in pending:
         started = time.monotonic()
-        result = relaxation_runner(
-            _dft_relaxation_config(
-                str(spec.structure_path),
-                output_root / "references" / spec.phase_id,
-                al_cfg,
-                refinement.model_copy(
-                    update={
-                        "relax_cell": (
-                            spec.relax_cell
-                            if spec.relax_cell is not None
-                            else refinement.relax_cell
-                        )
-                    }
-                ),
-                spec.settings,
-            )
+        relax_config = _dft_relaxation_config(
+            str(spec.structure_path),
+            output_root / "references" / spec.phase_id,
+            al_cfg,
+            refinement.model_copy(
+                update={
+                    "relax_cell": (
+                        spec.relax_cell if spec.relax_cell is not None else refinement.relax_cell
+                    )
+                }
+            ),
+            spec.settings,
         )
+        spin = _spin_treatment(relax_config.dft.settings)
+        entry_provenance = {**spec.provenance, SPIN_KEY: spin}
+        result = relaxation_runner(relax_config)
         elapsed_seconds += time.monotonic() - started
         calculations += 1
         source = RelaxationResult(
@@ -343,7 +374,7 @@ def _generate_reference_energies(
                 structure_hash=structure_content_hash(relaxed.optimized_structure_path),
                 total_energy_eV=relaxed.final_energy_eV,
                 source=spec.source,
-                provenance=spec.provenance,
+                provenance=entry_provenance,
                 corrections={"energy_correction_eV_per_atom": spec.energy_correction_eV_per_atom},
             )
             current_energy = references.elemental_energies_eV_per_atom.get(element)
@@ -354,6 +385,7 @@ def _generate_reference_energies(
             references.elemental_reference_candidates.append(entry)
             continue
         cell_amounts = cell_composition.get_el_amt_dict()
+        _require_matching_spin(references, cell_amounts, spin, spec.phase_id)
         missing = set(cell_amounts) - set(references.elemental_energies_eV_per_atom)
         if missing:
             raise ValueError(
@@ -378,7 +410,7 @@ def _generate_reference_energies(
                 total_energy_eV=relaxed.final_energy_eV,
                 energy_per_atom_eV=energy_per_atom,
                 source=spec.source,
-                provenance=spec.provenance,
+                provenance=entry_provenance,
                 corrections={"energy_correction_eV_per_atom": spec.energy_correction_eV_per_atom},
             )
         )

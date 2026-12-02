@@ -18,6 +18,7 @@ from ase import Atoms
 from ase.build import bulk
 
 from matsim_agents.core.seeding import numpy_rng
+from matsim_agents.core.site_moments import without_default_moments
 from matsim_agents.workflows.exploration.candidates import CandidateManifest, CandidateRecord
 from matsim_agents.workflows.exploration.magnetic_surrogate import (
     LabeledExample,
@@ -31,7 +32,7 @@ Evaluator = Callable[[CandidateRecord, Atoms], dict]
 
 def synthetic_structure(n_cr: int, seed: int) -> Atoms:
     """Fe-Cr bcc 2x2x2 supercell (16 atoms) with ``n_cr`` randomly placed Cr atoms."""
-    atoms = bulk("Fe", "bcc", a=2.87, cubic=True) * (2, 2, 2)
+    atoms = without_default_moments(bulk("Fe", "bcc", a=2.87, cubic=True) * (2, 2, 2))
     sites = numpy_rng(seed).choice(len(atoms), size=n_cr, replace=False)
     symbols = atoms.get_chemical_symbols()
     for i in sites:

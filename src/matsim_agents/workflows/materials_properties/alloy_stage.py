@@ -14,6 +14,7 @@ import numpy as np
 from ase import Atoms
 
 from matsim_agents.core.seeding import numpy_rng
+from matsim_agents.core.site_moments import set_species_with_moments
 from matsim_agents.science.alloy_thermo.hamiltonians import PairHamiltonian, fit_pair_model
 from matsim_agents.science.alloy_thermo.monte_carlo import MCSettings, run_monte_carlo
 from matsim_agents.science.structures.alloys import shell_topology
@@ -32,7 +33,7 @@ def random_occupation(
     symbols = np.repeat(species, counts)
     rng.shuffle(symbols)
     out = template.copy()
-    out.set_chemical_symbols(symbols.tolist())
+    set_species_with_moments(out, symbols.tolist())
     return out
 
 

@@ -43,6 +43,7 @@ from pydantic import (
 from pymatgen.core import Element
 
 from matsim_agents.core.seeding import numpy_rng
+from matsim_agents.core.site_moments import set_species_with_moments
 
 CrystalStructure = Literal["sc", "bcc", "fcc", "hcp", "diamond", "custom"]
 CellChoice = Literal["conventional", "primitive"]
@@ -675,7 +676,7 @@ def generate_targeted_sro(
             index[a], index[b] = index[b], index[a]
 
     result = atoms.copy()
-    result.set_chemical_symbols([species[k] for k in index])
+    set_species_with_moments(result, [species[k] for k in index])
     return TargetedSROResult(
         atoms=result,
         sro=warren_cowley_sro(result, lattice_parameter, species, topology=topology),
