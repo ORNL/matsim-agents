@@ -44,7 +44,7 @@ def test_mixed_method_signatures_are_rejected():
         _entry("A", -1.0),
         _entry("B", -0.9).model_copy(update={"method_signature": "mlip:other"}),
     )
-    with pytest.raises(ValueError, match="method_signature"):
+    with pytest.raises(ValueError, match="method mismatch"):
         rank_finite_temperature_phases(entries, (300.0,))
 
 

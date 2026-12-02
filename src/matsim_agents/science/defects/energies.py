@@ -231,15 +231,22 @@ def classified_defect_formation_energy(
             raise ValueError(
                 f"charge evidence has q={charged_evidence_typed.charge}, expected q={charge}"
             )
-        if charged_evidence_typed.method_id != host_method:
-            raise ValueError("charged evidence method_id must match host_method")
+        from matsim_agents.core.methods import require_matching_method_signature
+
+        require_matching_method_signature(
+            host_method,
+            charged_evidence_typed.method_id,
+            scope="charged-defect evidence",
+        )
     if not host_method or not defect_method:
         raise ValueError("host_method and defect_method must be nonempty strings")
-    if host_method != defect_method:
-        raise ValueError(
-            f"host and defect energies come from different methods "
-            f"({host_method!r} vs {defect_method!r})"
-        )
+    from matsim_agents.core.methods import require_matching_method_signature
+
+    require_matching_method_signature(
+        host_method,
+        defect_method,
+        scope="host and defect formation energies",
+    )
     host_energy = _finite("host_energy_eV", host_energy_eV)
     defect_energy = _finite("defect_energy_eV", defect_energy_eV)
     finite_size_correction = _finite("finite_size_correction_eV", finite_size_correction_eV)

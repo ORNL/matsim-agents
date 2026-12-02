@@ -147,7 +147,7 @@ def test_charged_defect_evidence_is_added_and_validated():
             charge=-1,
             charged_evidence=charged,
         )
-    with pytest.raises(ValueError, match="method_id"):
+    with pytest.raises(ValueError, match="method mismatch"):
         _energy(
             relaxed,
             config,
@@ -203,7 +203,7 @@ def test_evidence_from_another_configuration_structure_or_method_is_rejected():
         _energy(relaxed, other_config, outcome)
     with pytest.raises(ValueError, match="does not match the classified outcome"):
         _energy(other_relaxed, config, outcome)
-    with pytest.raises(ValueError, match="different methods"):
+    with pytest.raises(ValueError, match="method mismatch"):
         _energy(relaxed, config, outcome, defect_method="dft-y")
     with pytest.raises(ValueError, match="method"):
         _energy(relaxed, config, outcome, host_method="", defect_method="")

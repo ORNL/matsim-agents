@@ -100,10 +100,34 @@ def test_group_must_not_mix_assignments():
 
 
 def test_unsupported_magnetism_is_rejected_explicitly():
-    for kind in ("noncollinear", "spin_orbit", "spin_spiral", "dlm"):
+    for kind in ("spin_spiral", "dlm", "disordered_local_moment"):
         with pytest.raises(ValueError, match="not supported"):
             reject_unsupported(kind)
     reject_unsupported("collinear")
+    reject_unsupported("noncollinear")
+    reject_unsupported("spin_orbit")
+
+
+def test_vector_magnetism_models_require_explicit_vectors():
+    for model in ("noncollinear", "spin_orbit"):
+        base = _config("custom_collinear", [1.0]).model_dump()
+        base.update(
+            {
+                "magnetism_model": model,
+                "initial_moment_vectors_muB": ((1.0, 0.0, 0.0),),
+            }
+        )
+        assert MagneticConfiguration.model_validate(base).magnetism_model == model
+
+        missing = dict(base)
+        missing.pop("initial_moment_vectors_muB")
+        with pytest.raises(ValueError, match="initial_moment_vectors_muB"):
+            MagneticConfiguration.model_validate(missing)
+
+        wrong_spin = dict(base)
+        wrong_spin["spin_polarized"] = False
+        with pytest.raises(ValueError, match="spin_polarized=True"):
+            MagneticConfiguration.model_validate(wrong_spin)
 
 
 def test_json_round_trip_preserves_everything():

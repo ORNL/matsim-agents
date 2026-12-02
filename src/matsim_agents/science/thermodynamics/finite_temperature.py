@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from matsim_agents.core.methods import require_matching_method_signature
 from matsim_agents.science.phonons.thermo import harmonic_free_energy_eV
 
 
@@ -86,8 +87,12 @@ def rank_finite_temperature_phases(
     if not entries:
         raise ValueError("at least one finite-temperature phase entry is required")
     method = entries[0].method_signature
-    if any(entry.method_signature != method for entry in entries):
-        raise ValueError("finite-temperature phase entries must share method_signature")
+    for entry in entries[1:]:
+        require_matching_method_signature(
+            method,
+            entry.method_signature,
+            scope=f"finite-temperature phase {entry.phase_id}",
+        )
     temperatures = tuple(sorted(set(float(value) for value in temperatures_K)))
     if not temperatures:
         raise ValueError("at least one temperature is required")

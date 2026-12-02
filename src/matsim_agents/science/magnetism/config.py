@@ -33,8 +33,6 @@ MAGNETIC_MODES: tuple[str, ...] = (
 )
 QualificationStatus = Literal["unqualified", "software_tested", "numerically_validated"]
 UNSUPPORTED_MAGNETISM = (
-    "noncollinear",
-    "spin_orbit",
     "spin_spiral",
     "dlm",
     "disordered_local_moment",
@@ -53,7 +51,7 @@ class MagneticConfiguration(BaseModel):
     structure_id: str = Field(min_length=1)
     config_id: str = Field(min_length=1)
     mode: MagneticMode
-    magnetism_model: Literal["collinear"] = "collinear"
+    magnetism_model: Literal["collinear", "noncollinear", "spin_orbit"] = "collinear"
     atom_ids: tuple[StrictInt, ...] = Field(min_length=1)
     species: tuple[str, ...] = Field(min_length=1)
     group_labels: tuple[str, ...] = Field(min_length=1)
@@ -61,6 +59,7 @@ class MagneticConfiguration(BaseModel):
     initial_moments_muB: tuple[Finite, ...] | None = None
     qe_starting_magnetization: tuple[Finite, ...] | None = None
     converged_moments_muB: tuple[Finite, ...] | None = None
+    initial_moment_vectors_muB: tuple[tuple[Finite, Finite, Finite], ...] | None = None
     moment_unit: Literal["muB"] = "muB"
     initialization_convention: str = "initial_moment_muB"
     generation_method: str = Field(min_length=1)
@@ -90,6 +89,20 @@ class MagneticConfiguration(BaseModel):
         polar = self.qe_starting_magnetization
         if polar is not None and any(abs(v) > 1.0 for v in polar):
             raise ValueError("qe_starting_magnetization values must lie in [-1, 1]")
+        if (
+            self.initial_moment_vectors_muB is not None
+            and len(self.initial_moment_vectors_muB) != n
+        ):
+            raise ValueError("initial_moment_vectors_muB must have one vector per atom")
+        if self.magnetism_model != "collinear":
+            if self.initial_moment_vectors_muB is None:
+                raise ValueError(
+                    f"{self.magnetism_model} magnetism requires initial_moment_vectors_muB"
+                )
+            if not self.spin_polarized:
+                raise ValueError("noncollinear/spin-orbit modes require spin_polarized=True")
+            return self
+
         reference = self.initial_moments_muB
         if reference is None and polar is None and self.mode != "nonmagnetic":
             raise ValueError("a magnetic mode needs initial moments or QE polarizations")
@@ -152,6 +165,11 @@ class MagneticConfiguration(BaseModel):
             "atom_ids": [self.atom_ids[i] for i in order],
             "species": pick(self.species),
             "initial_moments_muB": pick(self.initial_moments_muB),
+            "initial_moment_vectors_muB": (
+                None
+                if self.initial_moment_vectors_muB is None
+                else [self.initial_moment_vectors_muB[i] for i in order]
+            ),
             "qe_starting_magnetization": pick(self.qe_starting_magnetization),
         }
 
