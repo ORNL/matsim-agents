@@ -11,7 +11,8 @@ import math
 import re
 from collections.abc import Iterable, Mapping
 
-HUBBARD_PROJECTORS: tuple[str, ...] = ("atomic", "ortho-atomic", "norm-atomic", "pseudo")
+# QE's force implementation supports these projectors for all force-producing callers.
+HUBBARD_PROJECTORS: tuple[str, ...] = ("atomic", "ortho-atomic")
 _LEGACY_KEYS = ("hubbard_u", "hubbard_j0", "hubbard_alpha", "hubbard_beta", "lda_plus_u")
 
 
