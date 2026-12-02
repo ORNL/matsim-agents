@@ -203,6 +203,13 @@ class MLIPBackendConfig(BaseModel, ABC):
         """Elements the model is known not to cover; empty when coverage is not known."""
         return []
 
+    def takes_magnetic_inputs(self) -> bool:
+        """Whether the model reads per-atom magnetic moments.
+
+        Models without those inputs may still support a global spin conditioning parameter.
+        """
+        return False
+
     def with_resolved_paths(self, base: Path) -> MLIPBackendConfig:
         """This configuration with relative local paths resolved against ``base``.
 
@@ -432,6 +439,21 @@ class HydraGNNConfig(MLIPBackendConfig):
                 raise ValueError(f"{newhead} does not record {name!r}; retrain the head")
             self.__dict__[name] = float(recorded[name])
         return self
+
+    def takes_magnetic_inputs(self) -> bool:
+        """True only for a fine-tuned head whose ``newhead.json`` records moment inputs.
+
+        The pretrained branch-7 head, and any head without ``magnetic_features``, is spin-blind.
+        """
+        from matsim_agents.backends.mlip.hydragnn_newhead import newhead_magnetic
+
+        newhead = Path(self.newhead_ft_config or self.logdir / "newhead.json")
+        if self.newhead_ft_config is None and not newhead.exists():
+            return False
+        recorded = json.loads(newhead.read_text())
+        if not isinstance(recorded, dict):
+            raise ValueError(f"{newhead} must hold a JSON object")
+        return newhead_magnetic(recorded) is not None
 
     def required_paths(self) -> list[Path]:
         return [self.logdir, *super().required_paths()]

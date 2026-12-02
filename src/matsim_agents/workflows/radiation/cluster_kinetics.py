@@ -22,6 +22,7 @@ from matsim_agents.science.kinetics.contracts import NetworkProvenance
 from matsim_agents.science.kinetics.evidence import attach_neb_result
 from matsim_agents.science.kinetics.graph import TransitionNetwork
 from matsim_agents.science.kinetics.transitions import add_candidate_transition, state_from_endpoint
+from matsim_agents.science.magnetism.consistency import NebMagneticAssessment
 from matsim_agents.science.neb.contracts import NebResult
 from matsim_agents.science.neb.serialization import read_pathway
 from matsim_agents.workflows.active_learning.dft_attempts import read_attempts
@@ -237,6 +238,11 @@ def _import_neb(
         result,
         attempt_frequency_hz=mapping.attempt_frequency_hz,
         prefactor_note=mapping.prefactor_note,
+        magnetic=(
+            NebMagneticAssessment.from_dict(payload["magnetic"])
+            if payload.get("magnetic") is not None
+            else None
+        ),
     )
     bridge = import_transition_network(
         network,

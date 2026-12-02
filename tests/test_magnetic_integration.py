@@ -240,3 +240,22 @@ def test_explicit_magnetic_results_override_discovery(tmp_path):
     supplied = [result_from_moments([2.0, 2.0], [0, 1])] * 3
     verdict = neb_workflow.assess_path_magnetism(config, _fe_images(3), supplied)
     assert verdict.verdict == "consistent"
+
+
+def test_explicit_magnetic_results_must_cover_every_image_and_atom(tmp_path):
+    config = SimpleNamespace(outdir="./tmp", workdir=str(tmp_path), prefix="pw", nspin=2)
+    images = _fe_images(3)
+    good = result_from_moments([2.0, 2.0], [0, 1])
+    assert neb_workflow.assess_path_magnetism(config, images, [good]).verdict == (
+        "insufficient_evidence"
+    )
+    wrong_atoms = result_from_moments([2.0, 2.0], [0, 3])
+    assert (
+        neb_workflow.assess_path_magnetism(config, images, [good, wrong_atoms, good]).verdict
+        == "insufficient_evidence"
+    )
+    nan_moment = result_from_moments([float("nan"), 2.0], [0, 1])
+    assert (
+        neb_workflow.assess_path_magnetism(config, images, [good, nan_moment, good]).verdict
+        == "insufficient_evidence"
+    )

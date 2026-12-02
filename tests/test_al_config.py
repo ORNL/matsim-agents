@@ -561,6 +561,43 @@ def test_dft_method_signature_includes_backend_executable_identity(
     assert _dft_method_signature(qe_cfg, {"Nb", "O"}) != qe_signature
 
 
+def test_qe_hubbard_settings_flow_to_inputs_and_method_identity(tmp_path: Path) -> None:
+    from ase import Atoms
+
+    from matsim_agents.backends.dft.qe import QEBackend
+    from matsim_agents.workflows.active_learning.dft_protocol import dft_method_signature
+
+    base = {
+        "pw_bin": tmp_path / "pw.x",
+        "pw_wrapper": tmp_path / "wrapper",
+        "pseudo_dir": tmp_path,
+        "pseudopotentials": {"Fe": "Fe.upf", "O": "O.upf"},
+        "ecutwfc_ry": 40,
+        "ecutrho_ry": 320,
+        "kpts": (1, 1, 1),
+        "occupations": "fixed",
+    }
+    qe = QEBackendConfig(**base, hubbard_u_eV={"Fe": 4.0}, hubbard_manifold={"Fe": "3d"})
+    settings = QEBackend(qe)._settings_for(Atoms("O"))
+    assert settings.hubbard_u_eV == {}
+    settings = QEBackend(qe)._settings_for(Atoms("FeO"))
+    assert settings.hubbard_u_eV == {"Fe": 4.0}
+    dft = DFTConfig(backend="qe", qe=qe)
+    different = DFTConfig(
+        backend="qe",
+        qe=QEBackendConfig(**base, hubbard_u_eV={"Fe": 5.0}, hubbard_manifold={"Fe": "3d"}),
+    )
+    assert dft_method_signature(dft, {"Fe"}) != dft_method_signature(different, {"Fe"})
+    assert dft_method_signature(dft, {"O"}) == dft_method_signature(different, {"O"})
+    with pytest.raises(ValueError, match="pw_template"):
+        QEBackendConfig(
+            **base,
+            pw_template=tmp_path / "pw.in",
+            hubbard_u_eV={"Fe": 4.0},
+            hubbard_manifold={"Fe": "3d"},
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Removed pre-multi-backend layout                                            #
 # --------------------------------------------------------------------------- #

@@ -71,6 +71,14 @@ def test_parses_two_atom_cell_exactly():
     assert res.atom_ids == (0, 1)
 
 
+def test_noncollinear_output_is_not_classified_as_collinear():
+    text = "Noncollinear calculation\n" + _out([2.2, -2.1])
+    res = parse_qe_magnetic_output(text, _atoms(1))
+    assert res.magnetism_model == "noncollinear"
+    assert res.local_moments_muB == ()
+    assert classify_moments(res) == "insufficient_evidence"
+
+
 def test_not_converged_and_missing_sites():
     atoms = _atoms(1)
     assert classify_moments(parse_qe_magnetic_output(_out([2, 2], converged=False), atoms)) == (

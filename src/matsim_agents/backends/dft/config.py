@@ -119,7 +119,22 @@ class QEBackendConfig(BaseModel):
     extra_control: dict[str, Any] = Field(default_factory=dict)
     extra_system: dict[str, Any] = Field(default_factory=dict)
     extra_electrons: dict[str, Any] = Field(default_factory=dict)
+    hubbard_u_eV: dict[str, float] = Field(default_factory=dict)
+    hubbard_manifold: dict[str, str] = Field(default_factory=dict)
+    hubbard_projector: str = "ortho-atomic"
     timeout_sec: int = 7200
+
+    @model_validator(mode="after")
+    def _check_hubbard(self) -> QEBackendConfig:
+        from matsim_agents.backends.dft.qe_hubbard import reject_legacy_keys, validate_hubbard
+
+        reject_legacy_keys(self.extra_system, "dft.qe.extra_system")
+        validate_hubbard(
+            self.hubbard_u_eV, self.hubbard_manifold, self.hubbard_projector, self.hubbard_u_eV
+        )
+        if self.pw_template is not None and self.hubbard_u_eV:
+            raise ValueError("dft.qe Hubbard settings cannot be used with pw_template")
+        return self
 
     @model_validator(mode="before")
     @classmethod

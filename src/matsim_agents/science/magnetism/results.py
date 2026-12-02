@@ -16,7 +16,7 @@ from typing import Literal
 import numpy as np
 from ase import Atoms
 
-from matsim_agents.core.qe_output import qe_collinear_site_moments
+from matsim_agents.core.qe_output import qe_collinear_site_moments, qe_spin_mode
 from matsim_agents.science.magnetism.config import MagneticConfiguration
 
 MagneticClassification = Literal[
@@ -56,6 +56,9 @@ class MagneticResult:
     moment_method: MomentMethod
     notes: tuple[str, ...] = ()
     spin_polarized: bool = field(default=True)
+    # Only collinear moments are parsed; a noncollinear or spin-orbit run is recorded as such
+    # with no moments, so every check that needs moments fails closed.
+    magnetism_model: Literal["collinear", "noncollinear"] = "collinear"
 
 
 def parse_qe_magnetic_output(
@@ -79,6 +82,22 @@ def parse_qe_magnetic_output(
     absolute = float(absolutes[-1]) if absolutes else None
 
     local: tuple[float, ...] = ()
+    if qe_spin_mode(text) == "noncollinear":
+        notes.append(
+            "noncollinear or spin-orbit magnetism: moments are not parsed and no collinear "
+            "conclusion is drawn"
+        )
+        return MagneticResult(
+            converged=converged,
+            total_magnetization_muB=None,
+            absolute_magnetization_muB=None,
+            local_moments_muB=(),
+            atom_ids=(),
+            moment_method="qe_integrated_site",
+            notes=tuple(notes),
+            spin_polarized=True,
+            magnetism_model="noncollinear",
+        )
     if spin_polarized:
         try:
             block = qe_collinear_site_moments(text, len(ids))

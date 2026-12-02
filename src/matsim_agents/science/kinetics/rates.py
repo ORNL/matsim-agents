@@ -48,6 +48,15 @@ def htst_rate(
     return rate
 
 
+MAGNETIC_FIXED_STATE_LIMIT = (
+    "barrier belongs to one fixed collinear magnetic state; magnetic disorder or spin "
+    "fluctuations at the rate temperature (disordered local moments) are not modeled"
+)
+MAGNETIC_PREFACTOR_LIMIT = (
+    "attempt frequency has no magnetic contribution (magnetic entropy, spin-lattice coupling)"
+)
+
+
 def event_rate(
     event: TransitionEvent,
     temperature_K: float,
@@ -77,6 +86,9 @@ def event_rate(
     verdict = None if event.evidence is None else event.evidence.magnetic_verdict
     if verdict is not None and verdict != "consistent":
         assumptions.append(f"magnetic state {verdict.replace('_', ' ')}; rate is exploratory only")
+    if verdict is not None:
+        assumptions.append(MAGNETIC_FIXED_STATE_LIMIT)
+        assumptions.append(MAGNETIC_PREFACTOR_LIMIT)
     return TransitionRate(
         transition_id=event.transition_id,
         temperature_K=temperature_K,

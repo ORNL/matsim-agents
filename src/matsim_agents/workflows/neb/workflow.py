@@ -13,6 +13,7 @@ supercell sensitivity, magnetic-state sensitivity and reference comparison are n
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -378,6 +379,29 @@ def assess_path_magnetism(
         if magnetic_results is not None
         else discover_image_magnetic_results(config, images)
     )
+    if len(results) != len(images):
+        return NebMagneticAssessment(
+            "insufficient_evidence",
+            (f"received {len(results)} magnetic results for {len(images)} NEB images",),
+        )
+    for index, (image, result) in enumerate(zip(images, results, strict=True)):
+        if (
+            result is not None
+            and result.local_moments_muB
+            and (
+                "atom_id" not in image.arrays
+                or len(result.atom_ids) != len(image)
+                or len(result.local_moments_muB) != len(image)
+                or len(set(result.atom_ids)) != len(image)
+                or set(result.atom_ids)
+                != set(int(atom_id) for atom_id in image.get_array("atom_id"))
+                or not all(math.isfinite(moment) for moment in result.local_moments_muB)
+            )
+        ):
+            return NebMagneticAssessment(
+                "insufficient_evidence",
+                (f"image {index + 1}: invalid magnetic moments or atom IDs",),
+            )
     return assess_neb_magnetism(
         results,
         species=images[0].get_chemical_symbols(),

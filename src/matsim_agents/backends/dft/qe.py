@@ -89,6 +89,12 @@ class QEBackend:
             s.pseudo_manifest = load_manifest(cfg.pseudo_manifest)
         s.functional = cfg.functional
         s.cutoff_override_reason = cfg.cutoff_override_reason
+        species = set(atoms.get_chemical_symbols())
+        s.hubbard_u_eV = {key: value for key, value in cfg.hubbard_u_eV.items() if key in species}
+        s.hubbard_manifold = {
+            key: value for key, value in cfg.hubbard_manifold.items() if key in species
+        }
+        s.hubbard_projector = cfg.hubbard_projector
         if cfg.extra_control:
             s.extra_control = {**s.extra_control, **cfg.extra_control}
         if cfg.extra_system:

@@ -70,6 +70,12 @@ def _compare(a: MagneticEvidence, b: MagneticEvidence, *, require_same_class: bo
 def _missing(items: Sequence[MagneticEvidence]) -> list[str]:
     out = []
     for e in items:
+        if e.result is not None and e.result.magnetism_model != "collinear":
+            out.append(
+                f"{e.label}: {e.result.magnetism_model} magnetism is not supported; "
+                "only collinear states are compared"
+            )
+            continue
         if e.config is None:
             out.append(f"{e.label}: no magnetic configuration recorded")
         if e.result is None or not e.result.converged:
@@ -231,6 +237,14 @@ def assess_neb_magnetism(
         return NebMagneticAssessment(
             "insufficient_evidence", ("no per-image magnetic results were available",)
         )
+    unsupported = sorted(
+        {r.magnetism_model for r in results if r is not None and r.magnetism_model != "collinear"}
+    )
+    if unsupported:
+        return NebMagneticAssessment(
+            "insufficient_evidence",
+            (f"{unsupported} magnetism is not supported; only collinear paths are assessed",),
+        )
     missing = [i for i, r in enumerate(results) if r is None]
     if missing:
         return NebMagneticAssessment(
@@ -245,4 +259,24 @@ def assess_neb_magnetism(
         "insufficient_evidence" if insufficient else "inconsistent",
         report.flags,
         classifications=report.classifications,
+    )
+
+
+def spin_blind_assessment(model: str, species: Sequence[str]) -> NebMagneticAssessment:
+    """Verdict for a path computed by a model that takes no per-site magnetic inputs.
+
+    Such a model cannot distinguish local arrangements at fixed global conditioning or show
+    that the magnetic state is kept along the path.
+    """
+    from matsim_agents.science.defects.defects import magnetic_elements
+
+    present = magnetic_elements(species)
+    if not present:
+        return NebMagneticAssessment("consistent", (), applicable=False)
+    return NebMagneticAssessment(
+        "insufficient_evidence",
+        (
+            f"model {model} is spin-blind to local moments (no per-site magnetic inputs) and "
+            f"the path holds magnetic species {present}; no per-image magnetic state exists",
+        ),
     )

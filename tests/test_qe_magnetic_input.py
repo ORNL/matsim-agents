@@ -109,6 +109,35 @@ def test_afm_deck_has_two_types_and_labelled_positions(tmp_path):
     assert len(labels) == len(atoms) and set(labels) == {"Fe1", "Fe2"}
 
 
+def test_hubbard_card_covers_each_magnetic_type(tmp_path):
+    atoms = _atoms()
+    cfg = _polar(gen.bcc_afm(atoms, "s", A, {"Fe": 2.0}))
+    text = _write(
+        tmp_path,
+        atoms,
+        cfg,
+        _settings(hubbard_u_eV={"Fe": 4.0}, hubbard_manifold={"Fe": "3d"}),
+    )
+    assert "HUBBARD {ortho-atomic}" in text
+    assert "U Fe1-3d 4.0" in text
+    assert "U Fe2-3d 4.0" in text
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"hubbard_manifold": {"Fe": "3d"}},
+        {"hubbard_u_eV": {"Fe": 4.0}},
+        {"hubbard_u_eV": {"Fe": 4.0}, "hubbard_manifold": {"Fe": "3d\nU Fe-4s 1"}},
+        {"hubbard_u_eV": {"Fe": float("nan")}, "hubbard_manifold": {"Fe": "3d"}},
+        {"extra_system": {"Hubbard_U(1)": 4.0}},
+    ],
+)
+def test_invalid_hubbard_settings_are_rejected(tmp_path, kwargs):
+    with pytest.raises(ValueError):
+        _write(tmp_path, _atoms(), None, _settings(**kwargs))
+
+
 def test_contradictory_extra_system_is_rejected(tmp_path):
     atoms = _atoms()
     cfg = _polar(gen.ferromagnetic(atoms, "s", {"Fe": 2.2}))

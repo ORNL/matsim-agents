@@ -275,6 +275,10 @@ class QESettings:
     functional: str = "PBE"
     # Diagnostic-only: allows cutoffs below the pseudopotential recommendation; never qualifies.
     cutoff_override_reason: str | None = None
+    # DFT+U: {element: U in eV}; the manifold per element is required with it.
+    hubbard_u_eV: dict[str, float] = field(default_factory=dict)
+    hubbard_manifold: dict[str, str] = field(default_factory=dict)
+    hubbard_projector: str = "ortho-atomic"
 
 
 def recommend_settings(atoms, pseudo_dir: str, **overrides) -> QESettings:
@@ -397,6 +401,20 @@ def write_pw_input(
     if any(key.lower() == "pseudo_dir" for key in settings.extra_control):
         raise ValueError("extra_control cannot override managed QE setting pseudo_dir")
 
+    from matsim_agents.backends.dft.qe_hubbard import (
+        hubbard_card,
+        reject_legacy_keys,
+        validate_hubbard,
+    )
+
+    reject_legacy_keys(settings.extra_system, "extra_system")
+    validate_hubbard(
+        settings.hubbard_u_eV,
+        settings.hubbard_manifold,
+        settings.hubbard_projector,
+        symbols_unique,
+    )
+
     require_valid_pseudopotentials(
         {s: settings.pseudopotentials[s] for s in symbols_unique},
         settings.pseudo_dir,
@@ -499,6 +517,21 @@ def write_pw_input(
     parts.append("K_POINTS automatic")
     parts.append(f"  {nk[0]} {nk[1]} {nk[2]}  {ko[0]} {ko[1]} {ko[2]}")
     parts.append("")
+
+    hubbard_types = (
+        [(t.label, t.element) for t in mtypes.types]
+        if mtypes is not None
+        else [(s, s) for s in symbols_unique]
+    )
+    card = hubbard_card(
+        settings.hubbard_u_eV,
+        settings.hubbard_manifold,
+        settings.hubbard_projector,
+        hubbard_types,
+    )
+    if card:
+        parts.extend(card)
+        parts.append("")
 
     Path(input_path).parent.mkdir(parents=True, exist_ok=True)
     Path(input_path).write_text("\n".join(parts))

@@ -8,6 +8,8 @@ import pytest
 from ase import Atoms
 
 from matsim_agents.backends.dft.qe_neb import QENebConfig
+from matsim_agents.backends.mlip.config import MACEConfig
+from matsim_agents.science.magnetism.consistency import NebMagneticAssessment
 from matsim_agents.science.neb.contracts import (
     MigrationMechanism,
     NebResult,
@@ -242,6 +244,24 @@ def test_accepted_mlip_barrier_is_written_as_exploratory_kinetics_evidence(tmp_p
     assert {event["qualification"] for event in saved["events"]} == {"unqualified"}
     assert all(rate["qualification"] == "unqualified" for rate in saved["rates"])
     assert saved["report"]["ready_for_exploratory_kmc"]
+
+
+def test_dft_neb_magnetic_verdict_is_passed_to_kinetics(tmp_path):
+    assessment = NebMagneticAssessment("inconsistent", ("collapsed",))
+    (tmp_path / "neb-result.json").write_text(json.dumps({"magnetic": assessment.as_dict()}))
+    record = {"decision": "dft_neb_complete", "dft_run_directory": str(tmp_path)}
+    assert al_neb_escalation._neb_magnetic_assessment(None, record, None) == assessment
+
+
+def test_spin_blind_mlip_is_flagged_for_magnetic_species():
+    outcome = _pathway(0.1)
+    endpoint = outcome.transition.initial.model_copy(update={"species": ("Fe", "Fe")})
+    transition = outcome.transition.model_copy(update={"initial": endpoint})
+    cfg = SimpleNamespace(mlip=MACEConfig(model="medium"))
+    record = {"decision": "accepted_mlip", "mlip_result": {"provenance": {"model_id": "m"}}}
+    verdict = al_neb_escalation._neb_magnetic_assessment(cfg, record, transition)
+    assert verdict.verdict == "insufficient_evidence"
+    assert "spin-blind" in verdict.reasons[0]
 
 
 def _escalation_policy():

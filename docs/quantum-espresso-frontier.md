@@ -6,6 +6,21 @@ prefix live under `external/quantum-espresso/` (gitignored). The recipe
 itself is committed under `deployments/frontier/setup/` and
 `deployments/frontier/launchers/`.
 
+## DFT+U inputs
+
+The programmatic QE single-point and NEB inputs support the QE 7.1+
+`HUBBARD` card. Supply `hubbard_u_eV` and `hubbard_manifold` mappings by
+element, and optionally `hubbard_projector` (default `ortho-atomic`). For
+example, `hubbard_u_eV: {Fe: 4.0}` and `hubbard_manifold: {Fe: 3d}`
+apply the same U to each magnetic Fe type. The U, manifold and projector are
+part of the active-learning DFT method identity. A programmatic U cannot be
+combined with `pw_template`.
+
+The user must select and validate these parameters for the functional,
+pseudopotentials and material; input generation does not establish physical
+accuracy. Real QE execution and DFT+U forces have not yet been validated by
+this integration.
+
 ## What gets built
 
 - QE `develop` branch (full clone — shallow clones break `git describe` and

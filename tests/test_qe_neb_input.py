@@ -169,6 +169,27 @@ def test_spin_polarized_input_names_each_species_by_card_order():
     assert float(_namelist_value(text, "starting_magnetization(2)").replace("d", "e")) == 0.0
 
 
+def test_hubbard_card_follows_the_magnetic_species_types():
+    magnetic = {
+        "spin_polarized": True,
+        "atom_ids": [0, 1, 2],
+        "species": ["Mo", "W", "W"],
+        "group_labels": ["other", "left", "right"],
+        "qe_starting_magnetization": [0.0, 0.4, -0.4],
+    }
+    cfg = _cfg(
+        nspin=2,
+        magnetic_config=magnetic,
+        hubbard_u_eV={"W": 3.0},
+        hubbard_manifold={"W": "5d"},
+    )
+    text = render_neb_input(cfg, _images())
+    assert "HUBBARD {ortho-atomic}" in text
+    assert "U W1-5d 3.0" in text
+    assert "U W2-5d 3.0" in text
+    assert text.index("HUBBARD") < text.index("END_ENGINE_INPUT")
+
+
 @pytest.mark.parametrize(
     ("polarized", "polarizations", "labels", "ntyp"),
     [

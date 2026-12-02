@@ -95,6 +95,26 @@ def test_backend_discriminates_the_flat_selection(raw, expected):
     assert type(TypeAdapter(MLIPConfig).validate_python(raw)) is expected
 
 
+def test_magnetic_input_detection_refuses_invalid_head_metadata(tmp_path):
+    cfg = HydraGNNConfig(logdir=tmp_path)
+    assert not cfg.takes_magnetic_inputs()
+    metadata = tmp_path / "newhead.json"
+    metadata.write_text('{"magnetic_features": null}')
+    assert not cfg.takes_magnetic_inputs()
+    metadata.write_text("{}")
+    with pytest.raises(ValueError, match="magnetic_features"):
+        cfg.takes_magnetic_inputs()
+    metadata.write_text("{")
+    with pytest.raises(json.JSONDecodeError):
+        cfg.takes_magnetic_inputs()
+
+
+def test_missing_explicit_head_metadata_is_not_spin_blind(tmp_path):
+    cfg = HydraGNNConfig(logdir=tmp_path, newhead_ft_config=tmp_path / "missing.json")
+    with pytest.raises(FileNotFoundError):
+        cfg.takes_magnetic_inputs()
+
+
 @pytest.mark.parametrize(
     "raw",
     [
