@@ -22,7 +22,7 @@ qualification of the method.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -49,6 +49,18 @@ CONSISTENT_MAGNETISM_LIMITATION = (
     "Host and defect share one method, spin treatment and magnetic class, but each is one "
     "evaluated starting state; other orderings and spin states were not searched."
 )
+FINITE_SIZE_LIMITATION = (
+    "Neutral-defect energies use the supplied periodic supercell; no elastic/image correction "
+    "or supercell-size extrapolation is applied."
+)
+THERMAL_LIMITATION = (
+    "The evaluator uses supplied static energies; defect vibrational free energy, zero-point "
+    "energy and electronic-smearing corrections are not added."
+)
+CHEMICAL_POTENTIAL_LIMITATION = (
+    "Chemical-potential stability is checked only against the supplied reference phases; "
+    "omitted competing phases can invalidate the bounds."
+)
 
 
 @dataclass(frozen=True)
@@ -68,10 +80,86 @@ class ClassifiedDefectEnergy:
     magnetic_reasons: tuple[str, ...] = ()
 
 
-def _finite(name: str, value: float) -> float:
-    if isinstance(value, bool) or not np.isfinite(value):
+def _finite(name: str, value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    if not np.isfinite(value):
         raise ValueError(f"{name} must be a finite number, got {value!r}")
     return float(value)
+
+
+def _validate_chemical_potentials(
+    host_symbols: Sequence[str],
+    host_energy_eV: float,
+    chemical_potentials: Mapping[str, Mapping[str, float]],
+    reference_phases: Sequence[Mapping[str, object]],
+    method: str,
+    *,
+    tolerance_eV_per_atom: float = 0.02,
+) -> None:
+    if not reference_phases:
+        raise ValueError("chemical_potential_references must include competing phase evidence")
+    host_counts = Counter(host_symbols)
+    elements = set(host_counts)
+    unary_elements: set[str] = set()
+    parsed_phases: list[tuple[str, dict[str, float], float]] = []
+    for index, phase in enumerate(reference_phases):
+        if phase.get("method_id") != method:
+            raise ValueError(
+                f"chemical-potential reference {index} method_id must match host_method"
+            )
+        composition = phase.get("composition")
+        if not isinstance(composition, Mapping) or not composition:
+            raise ValueError(f"chemical-potential reference {index} needs a composition mapping")
+        counts: dict[str, float] = {}
+        for element, amount in composition.items():
+            if not isinstance(element, str) or element not in elements:
+                raise ValueError(f"chemical-potential reference {index} has an unknown element")
+            if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+                raise ValueError(f"chemical-potential reference {index} has invalid stoichiometry")
+            if not np.isfinite(amount) or amount <= 0:
+                raise ValueError(f"chemical-potential reference {index} has invalid stoichiometry")
+            counts[element] = float(amount)
+        phase_energy = _finite(
+            f"chemical-potential reference {index} energy_eV", phase.get("energy_eV")
+        )
+        phase_id = str(phase.get("phase_id", index))
+        parsed_phases.append((phase_id, counts, phase_energy))
+        if len(counts) == 1:
+            unary_elements.update(counts)
+    if unary_elements != elements:
+        raise ValueError(
+            "chemical-potential references need unary bounds for "
+            f"{sorted(elements - unary_elements)}"
+        )
+
+    for vertex, values in chemical_potentials.items():
+        mu = {
+            element: _finite(f"chemical potential {element} at {vertex}", value)
+            for element, value in values.items()
+        }
+        extra = mu.keys() - elements
+        if extra:
+            raise ValueError(
+                f"chemical potentials at {vertex} have unknown elements {sorted(extra)}"
+            )
+        missing = elements - mu.keys()
+        if missing:
+            raise ValueError(f"no chemical potential for {sorted(missing)} at {vertex}")
+        host_mu_eV = sum(count * mu[element] for element, count in host_counts.items())
+        host_tolerance = tolerance_eV_per_atom * len(host_symbols)
+        if abs(host_mu_eV - host_energy_eV) > host_tolerance:
+            raise ValueError(
+                f"chemical potentials at {vertex} do not reproduce the host energy "
+                f"({host_mu_eV:.6g} vs {host_energy_eV:.6g} eV)"
+            )
+        for phase_id, counts, phase_energy in parsed_phases:
+            phase_mu_eV = sum(count * mu[element] for element, count in counts.items())
+            phase_tolerance = tolerance_eV_per_atom * sum(counts.values())
+            if phase_mu_eV > phase_energy + phase_tolerance:
+                raise ValueError(
+                    f"chemical potentials at {vertex} destabilize reference phase {phase_id}"
+                )
 
 
 def classified_defect_formation_energy(
@@ -85,6 +173,7 @@ def classified_defect_formation_energy(
     host_method: str,
     defect_method: str,
     chemical_potentials: Mapping[str, Mapping[str, float]],
+    chemical_potential_references: Sequence[Mapping[str, object]] = (),
     host_magnetic: MagneticEvidence | None = None,
     defect_magnetic: MagneticEvidence | None = None,
 ) -> ClassifiedDefectEnergy:
@@ -124,9 +213,13 @@ def classified_defect_formation_energy(
         raise ValueError("parent is not the host ordering this defect was generated from")
     if not chemical_potentials:
         raise ValueError("at least one chemical-potential vertex is required")
-    for vertex, mu in chemical_potentials.items():
-        for element, value in mu.items():
-            _finite(f"chemical potential {element} at {vertex}", value)
+    _validate_chemical_potentials(
+        parent.get_chemical_symbols(),
+        host_energy,
+        chemical_potentials,
+        chemical_potential_references,
+        host_method,
+    )
 
     change = stoichiometry_change(parent.get_chemical_symbols(), relaxed.get_chemical_symbols())
     expected = Counter(parent.get_chemical_symbols())
@@ -138,7 +231,8 @@ def classified_defect_formation_energy(
     if Counter(relaxed.get_chemical_symbols()) != +expected:
         raise ValueError("relaxed composition differs from the configuration's expected one")
 
-    magnetic_verdict, magnetic_reasons = "not_assessed", ()
+    magnetic_verdict: str = "not_assessed"
+    magnetic_reasons: tuple[str, ...] = ()
     if host_magnetic is not None and defect_magnetic is not None:
         report = check_formation_energy(defect_magnetic, host_magnetic)
         if report.verdict == "inconsistent":
@@ -166,9 +260,21 @@ def classified_defect_formation_energy(
         formation_energy_max_eV=max(energies.values()),
         stoichiometry_conserving=not change,
         limitations=(
-            (CONSISTENT_MAGNETISM_LIMITATION, CHARGE_LIMITATION)
+            (
+                CONSISTENT_MAGNETISM_LIMITATION,
+                CHARGE_LIMITATION,
+                CHEMICAL_POTENTIAL_LIMITATION,
+                FINITE_SIZE_LIMITATION,
+                THERMAL_LIMITATION,
+            )
             if magnetic_verdict == "consistent"
-            else (MAGNETISM_LIMITATION, CHARGE_LIMITATION)
+            else (
+                MAGNETISM_LIMITATION,
+                CHARGE_LIMITATION,
+                CHEMICAL_POTENTIAL_LIMITATION,
+                FINITE_SIZE_LIMITATION,
+                THERMAL_LIMITATION,
+            )
         ),
         magnetic_verdict=magnetic_verdict,
         magnetic_reasons=magnetic_reasons,

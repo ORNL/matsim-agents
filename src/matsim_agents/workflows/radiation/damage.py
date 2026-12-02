@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from matsim_agents.backends.dft.process import run_launcher
 from matsim_agents.backends.dft.qe_neb import QENebConfig
@@ -43,6 +43,8 @@ from matsim_agents.science.neb.endpoints import (
     generate_vacancy_hop,
     vacancy_neighbors,
 )
+from matsim_agents.science.phonons.modes import ModeAnalysis
+from matsim_agents.science.phonons.transition import computed_tst_rate
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
 from matsim_agents.workflows.neb.workflow import (
     RESULT_FILE,
@@ -82,6 +84,33 @@ class RadiationDamageConfig(BaseModel):
     max_events: int = Field(default=10_000, ge=1)
     attempt_frequency_hz: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     prefactor_note: str | None = None
+    initial_mode_analysis: ModeAnalysis | None = None
+    final_mode_analysis: ModeAnalysis | None = None
+    saddle_mode_analysis: ModeAnalysis | None = None
+    mode_method_id: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_mode_evidence(self) -> RadiationDamageConfig:
+        analyses = (
+            self.initial_mode_analysis,
+            self.final_mode_analysis,
+            self.saddle_mode_analysis,
+        )
+        if any(analysis is not None for analysis in analyses) and not all(
+            analysis is not None for analysis in analyses
+        ):
+            raise ValueError("initial, final, and saddle mode analyses must be supplied together")
+        if self.attempt_frequency_hz is not None and all(
+            analysis is not None for analysis in analyses
+        ):
+            raise ValueError(
+                "choose harmonic mode analyses or a scalar attempt frequency, not both"
+            )
+        if any(analysis is not None for analysis in analyses) != (self.mode_method_id is not None):
+            raise ValueError(
+                "mode_method_id must be supplied exactly when mode analyses are supplied"
+            )
+        return self
 
     def config_hash(self) -> str:
         import hashlib
@@ -266,14 +295,58 @@ def run_radiation_damage(
         reason = "no NEB result: barrier evidence is missing, not zero"
         state = save(state.with_stage("kinetics", "blocked", reason))
         return RadiationDamageRun(directory=str(root), state=state, blockers=(reason,))
-    if config.attempt_frequency_hz is None:
-        reason = "no attempt frequency supplied; rates are not defined"
+    has_modes = config.initial_mode_analysis is not None
+    if config.attempt_frequency_hz is None and not has_modes:
+        reason = "no attempt frequency or harmonic mode evidence supplied; rates are not defined"
         state = save(state.with_stage("kinetics", "blocked", reason))
         return RadiationDamageRun(directory=str(root), state=state, blockers=(reason,))
 
     saved = json.loads(result_path.read_text())
     neb_result = NebResult.model_validate(saved["result"])
+    if has_modes and config.mode_method_id != neb_result.method_id:
+        reason = "harmonic mode analyses use a different method_id from the NEB barriers"
+        state = save(state.with_stage("kinetics", "blocked", reason))
+        return RadiationDamageRun(directory=str(root), state=state, blockers=(reason,))
+    attempt_frequencies: dict[str, float] = {}
+    if config.attempt_frequency_hz is not None:
+        attempt_frequencies = {
+            "forward": config.attempt_frequency_hz,
+            "reverse": config.attempt_frequency_hz,
+        }
+    elif has_modes:
+        assert config.initial_mode_analysis is not None
+        assert config.final_mode_analysis is not None
+        assert config.saddle_mode_analysis is not None
+        if neb_result.forward_barrier_eV is None or neb_result.reverse_barrier_eV is None:
+            reason = "NEB barriers are missing; harmonic TST rates are not defined"
+            state = save(state.with_stage("kinetics", "blocked", reason))
+            return RadiationDamageRun(directory=str(root), state=state, blockers=(reason,))
+        attempt_frequencies = {
+            "forward": computed_tst_rate(
+                neb_result.forward_barrier_eV,
+                config.initial_mode_analysis,
+                config.saddle_mode_analysis,
+                config.temperature_K,
+            ).effective_prefactor_hz,
+            "reverse": computed_tst_rate(
+                neb_result.reverse_barrier_eV,
+                config.final_mode_analysis,
+                config.saddle_mode_analysis,
+                config.temperature_K,
+            ).effective_prefactor_hz,
+        }
+        neb_result = NebResult.model_validate(
+            {
+                **neb_result.model_dump(),
+                "n_imaginary_modes_at_saddle": config.saddle_mode_analysis.n_imaginary,
+            }
+        )
     blockers.extend(saved.get("qualification_blockers", ()))
+    if has_modes:
+        blockers.append(
+            "caller-supplied mode analyses are method-matched but their structure fingerprints "
+            "are not independently verified"
+        )
     network = _network(config, pair)
     attach_neb_result(
         network,
@@ -282,8 +355,9 @@ def run_radiation_damage(
         magnetic=(
             NebMagneticAssessment.from_dict(saved["magnetic"]) if "magnetic" in saved else None
         ),
-        attempt_frequency_hz=config.attempt_frequency_hz,
-        prefactor_note=config.prefactor_note or "user-supplied attempt frequency",
+        attempt_frequencies_hz=attempt_frequencies,
+        prefactor_note=config.prefactor_note
+        or ("harmonic TST from supplied mode analyses" if has_modes else "user-supplied frequency"),
     )
     source_id = state_from_endpoint(pair.transition.initial).state_id
     report = validate_network(network, source_id)
@@ -306,7 +380,15 @@ def run_radiation_damage(
         max_events=config.max_events,
         require="exploratory",
     )
-    state = save(state.with_stage("kinetics", "done", "exploratory ensemble"))
+    state = save(
+        state.with_stage(
+            "kinetics",
+            "done",
+            "exploratory harmonic-TST ensemble"
+            if has_modes
+            else "exploratory constant-prefactor ensemble",
+        )
+    )
     return RadiationDamageRun(
         directory=str(root),
         state=state,

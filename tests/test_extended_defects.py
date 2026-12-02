@@ -78,6 +78,10 @@ def test_grain_and_foil_limits():
 
 
 def test_breakdown_and_cluster_dynamics_terms():
+    with pytest.raises(ValueError, match="dislocation_bias is required"):
+        InternalSinks(dislocation_density_m2=1e14)
+    with pytest.raises(ValueError, match="loop_bias is required"):
+        InternalSinks(loop_radius_m=1e-9, loop_density_m3=1e23)
     s = InternalSinks(
         dislocation_density_m2=1e14,
         dislocation_bias=1.2,

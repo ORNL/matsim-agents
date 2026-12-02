@@ -15,7 +15,9 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, cast
+
+from ase import Atoms
 
 MAGNETISM_LIMITATION = (
     "Magnetism is only partly handled: orderings and spin states are not searched, so each "
@@ -28,6 +30,18 @@ MAGNETISM_LIMITATION = (
 CHARGE_LIMITATION = (
     "Only neutral defects are treated: charged defects need Fermi-level referencing and "
     "finite-size electrostatic corrections, which are not implemented."
+)
+FINITE_SIZE_LIMITATION = (
+    "Neutral-defect energies use the supplied periodic supercell; no elastic/image correction "
+    "or supercell-size extrapolation is applied."
+)
+THERMAL_LIMITATION = (
+    "Static defect energies do not include vibrational free energy, zero-point energy or "
+    "electronic-smearing corrections."
+)
+CHEMICAL_POTENTIAL_LIMITATION = (
+    "Chemical-potential stability is bounded only by phases supplied to the reference hull; "
+    "omitted competing phases can invalidate the bounds."
 )
 MAGNETIC_ELEMENTS = frozenset(
     {
@@ -125,11 +139,20 @@ def defect_report(
         Composition(dict(Counter(host_symbols))), host_energy_eV, entry_id="defect-host"
     )
     diagram = PhaseDiagram([*entries, host_entry])
-    host_e_hull = float(diagram.get_e_above_hull(host_entry))
+    host_e_hull_value = diagram.get_e_above_hull(host_entry)
+    if host_e_hull_value is None:
+        raise ValueError("the host energy above hull could not be calculated")
+    host_e_hull = float(host_e_hull_value)
     report: dict[str, Any] = {
         "host_formula": host_formula,
         "host_energy_above_hull_eV_per_atom": host_e_hull,
-        "limitations": [MAGNETISM_LIMITATION, CHARGE_LIMITATION],
+        "limitations": [
+            MAGNETISM_LIMITATION,
+            CHARGE_LIMITATION,
+            CHEMICAL_POTENTIAL_LIMITATION,
+            FINITE_SIZE_LIMITATION,
+            THERMAL_LIMITATION,
+        ],
         "magnetic_elements_present": magnetic_elements(
             [*host_symbols, *(s for d in defects for s in d["symbols"])]
         ),
@@ -208,11 +231,11 @@ def evaluate_dft_defects(
     unconverged = sorted(name for name, result in relaxations.items() if not result.converged)
     if unconverged:
         raise ValueError(f"defect energies need converged relaxations: {unconverged}")
-    host_atoms = read(host.optimized_structure_path)
+    host_atoms = cast(Atoms, read(host.optimized_structure_path, index=-1))
     host_symbols = host_atoms.get_chemical_symbols()
     defect_inputs = []
     for defect_id, result in defects.items():
-        atoms = read(result.optimized_structure_path)
+        atoms = cast(Atoms, read(result.optimized_structure_path, index=-1))
         defect_inputs.append(
             {
                 "defect_id": defect_id,

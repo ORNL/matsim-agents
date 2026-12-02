@@ -6,6 +6,7 @@ import math
 import pytest
 
 from matsim_agents.execution.ledger import EvidenceLedger
+from matsim_agents.science.phonons.modes import ModeAnalysis, ModeSettings, StationaryKind
 from matsim_agents.workflows.radiation.damage import (
     STATE_FILE,
     RadiationDamageConfig,
@@ -19,21 +20,38 @@ COUNTS = {"Mo": 4, "Ta": 4, "W": 8}
 
 
 def _config(tmp_path, **over):
+    qe = _cfg(tmp_path)
     base = {
         "counts": COUNTS,
         "seed": 1,
-        "qe": _cfg(tmp_path),
+        "qe": qe,
         "temperature_K": 900.0,
         "horizon_s": 1.0,
         "n_trajectories": 50,
         "attempt_frequency_hz": 1e13,
     }
+    if any(key.endswith("_mode_analysis") for key in over):
+        base["mode_method_id"] = f"qe-neb-{qe.config_hash()[:12]}"
     base.update(over)
     return RadiationDamageConfig(**base)
 
 
 def _forbidden(*args, **kwargs):
     raise AssertionError("must not launch")
+
+
+def _mode_analysis(kind, real, imaginary=()):
+    return ModeAnalysis(
+        settings=ModeSettings(),
+        frequencies_hz=[*imaginary, *real],
+        translations_removed=0,
+        n_imaginary=len(imaginary),
+        n_soft_imaginary=0,
+        kind=kind,
+        dynamically_stable=not imaginary,
+        real_frequencies_hz=list(real),
+        imaginary_frequencies_hz=list(imaginary),
+    )
 
 
 def test_dry_run_prepares_and_blocks_kinetics_without_evidence(tmp_path):
@@ -83,6 +101,50 @@ def test_missing_attempt_frequency_blocks_instead_of_defaulting(tmp_path):
     assert run.state.stage("kinetics").status == "blocked"
     assert any("attempt frequency" in b for b in run.blockers)
     assert run.ensemble is None
+
+
+def test_harmonic_mode_analyses_supply_directional_tst_prefactors(tmp_path):
+    run = run_radiation_damage(
+        _config(
+            tmp_path,
+            attempt_frequency_hz=None,
+            initial_mode_analysis=_mode_analysis(StationaryKind.MINIMUM, (1e12, 2e12, 3e12)),
+            final_mode_analysis=_mode_analysis(StationaryKind.MINIMUM, (1.2e12, 2.2e12, 3.2e12)),
+            saddle_mode_analysis=_mode_analysis(
+                StationaryKind.SADDLE, (1.5e12, 2.5e12), (-0.8e12,)
+            ),
+        ),
+        tmp_path / "r",
+        dispatch=True,
+        allow_unrelaxed_endpoints=True,
+        launcher=_fake(),
+    )
+    assert run.state.stage("kinetics").status == "done"
+    assert "harmonic-TST" in run.state.stage("kinetics").detail
+    assert any("structure fingerprints" in blocker for blocker in run.blockers)
+    assert run.ensemble is not None
+
+
+def test_mode_analyses_must_cover_both_minima_and_the_saddle(tmp_path):
+    with pytest.raises(ValueError, match="must be supplied together"):
+        _config(
+            tmp_path,
+            initial_mode_analysis=_mode_analysis(StationaryKind.MINIMUM, (1e12,)),
+        )
+
+
+def test_mode_method_id_is_required_with_phonon_evidence(tmp_path):
+    with pytest.raises(ValueError, match="mode_method_id must be supplied"):
+        RadiationDamageConfig(
+            counts=COUNTS,
+            seed=1,
+            qe=_cfg(tmp_path),
+            temperature_K=900.0,
+            horizon_s=1.0,
+            initial_mode_analysis=_mode_analysis(StationaryKind.MINIMUM, (1e12,)),
+            final_mode_analysis=_mode_analysis(StationaryKind.MINIMUM, (1e12,)),
+            saddle_mode_analysis=_mode_analysis(StationaryKind.SADDLE, (), (-1e12,)),
+        )
 
 
 def test_resume_skips_finished_stages_and_is_reproducible(tmp_path):

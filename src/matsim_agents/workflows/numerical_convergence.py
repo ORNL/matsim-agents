@@ -24,9 +24,10 @@ import tempfile
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
+from ase import Atoms
 from ase.io import read
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -93,6 +94,9 @@ class BaseSettings(BaseModel):
     smearing: str = "mv"
     degauss_ry: float = 0.01
     conv_thr_ry: float = 1.0e-8
+    hubbard_u_eV: dict[str, float] = Field(default_factory=dict)
+    hubbard_manifold: dict[str, str] = Field(default_factory=dict)
+    hubbard_projector: str = "ortho-atomic"
 
 
 class Resources(BaseModel):
@@ -203,7 +207,7 @@ def _settings_for(
         degauss = float(value)
     else:
         conv = float(value)
-    kpts = tuple(kpts_for_spacing(case_atoms, spacing))
+    kpts = cast(tuple[int, int, int], tuple(kpts_for_spacing(case_atoms, spacing)))
     manifest = load_manifest(base.pseudo_manifest) if base.pseudo_manifest else None
     minimum_ok = validate_pseudopotentials(
         base.pseudopotentials,
@@ -223,6 +227,17 @@ def _settings_for(
         degauss_ry=degauss,
         kpts=kpts,
         conv_thr_ry=conv,
+        hubbard_u_eV={
+            symbol: value
+            for symbol, value in base.hubbard_u_eV.items()
+            if symbol in set(case_atoms.get_chemical_symbols())
+        },
+        hubbard_manifold={
+            symbol: value
+            for symbol, value in base.hubbard_manifold.items()
+            if symbol in set(case_atoms.get_chemical_symbols())
+        },
+        hubbard_projector=base.hubbard_projector,
         pseudopotentials=dict(base.pseudopotentials),
         pseudo_manifest=manifest,
         functional=base.functional,
@@ -249,7 +264,7 @@ def plan(config: ConvergenceConfig) -> list[PlannedRun]:
                 "preserve it and use a new out_dir for new runs"
             )
     runs: list[PlannedRun] = []
-    structures = {c.name: read(c.structure) for c in config.cases}
+    structures = {c.name: cast(Atoms, read(c.structure, index=-1)) for c in config.cases}
     for scan in config.scans:
         for value in scan.values:
             for case in config.cases:
@@ -312,6 +327,7 @@ def plan(config: ConvergenceConfig) -> list[PlannedRun]:
                     atomic_write_text(input_path, text)
                 key = hashlib.sha256(f"{identity_hash}|{text}".encode()).hexdigest()
                 below = settings.cutoff_override_reason is not None
+                assert settings.ecutwfc_ry is not None and settings.ecutrho_ry is not None
                 runs.append(
                     PlannedRun(
                         key=key,
@@ -588,12 +604,34 @@ def report(
     config: ConvergenceConfig,
     outcomes: Sequence[ScanOutcome],
     collected: Mapping[str, Any],
+    runs: Sequence[PlannedRun],
     out_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Write ``report.json`` and ``report.md``; the status is that of the parsed outputs."""
     out = Path(out_dir or config.out_dir)
     base = config.base
     manifest_sha = sha256_file(base.pseudo_manifest) if base.pseudo_manifest else None
+    selected_settings: dict[str, dict[str, dict[str, Any]]] = {}
+    for outcome in outcomes:
+        if outcome.selected_value is None:
+            continue
+        selected_settings[outcome.parameter] = {
+            run.case: {
+                "kpts": list(run.kpts),
+                "ecutwfc_ry": run.ecutwfc_ry,
+                "ecutrho_ry": run.ecutrho_ry,
+                "pseudopotential_sha256": dict(run.pseudo_sha256),
+                "functional": base.functional,
+                "smearing": base.smearing,
+                "degauss_ry": base.degauss_ry,
+                "conv_thr_ry": base.conv_thr_ry,
+                "hubbard_u_eV": dict(base.hubbard_u_eV),
+                "hubbard_manifold": dict(base.hubbard_manifold),
+                "hubbard_projector": base.hubbard_projector,
+            }
+            for run in runs
+            if run.scan == outcome.parameter and run.value == outcome.selected_value
+        }
     data = {
         "protocol": config.protocol,
         "status": overall_status(outcomes),
@@ -601,6 +639,10 @@ def report(
         "config_hash": config.config_hash,
         "pseudo_manifest_sha256": manifest_sha,
         "functional": base.functional,
+        "case_structure_sha256": {
+            case.name: sha256_file(Path(case.structure)) for case in config.cases
+        },
+        "selected_settings": selected_settings,
         "qe_versions": collected.get("versions", []),
         "python": platform.python_version(),
         "criteria": AcceptanceCriteria.from_mapping(config.criteria).__dict__,
@@ -667,7 +709,7 @@ def run_stage(
     if stage == "collect":
         return collected
     outcomes = analyse(config, runs, log)
-    return report(config, outcomes, collected)
+    return report(config, outcomes, collected, runs)
 
 
 def main(argv: list[str] | None = None) -> int:

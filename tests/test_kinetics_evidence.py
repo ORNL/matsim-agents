@@ -20,6 +20,7 @@ def _result(**over):
         "reverse_barrier_eV": 1.0,
         "endpoints_qualified": True,
         "climbing_image_used": True,
+        "n_imaginary_modes_at_saddle": 1,
     }
     base.update(over)
     return NebResult(**base)
@@ -46,13 +47,15 @@ def test_unconverged_or_unrefined_evidence_is_never_qualified():
     for result, kwargs in (
         (_result(state="unconverged", endpoints_qualified=False), {}),
         (_result(state="converged_unqualified", endpoints_qualified=False), {}),
-        (_result(climbing_image_used=False), {}),
+        (_result(state="converged_unqualified", n_imaginary_modes_at_saddle=2), {}),
         (_result(), {"attempt_frequency_hz": None}),
     ):
         net, transition = _setup()
         kwargs.setdefault("attempt_frequency_hz", 1e13)
         event, _ = attach_neb_result(net, transition, result, **kwargs)
         assert event.qualification == "unqualified"
+    with pytest.raises(ValueError, match="climbing image"):
+        _result(climbing_image_used=False)
 
 
 def test_failed_runs_and_missing_barriers_are_rejected():

@@ -17,6 +17,7 @@ from synthetic_upf import write_synthetic_upf
 from matsim_agents.backends.dft.qe_convergence import (
     AcceptanceCriteria,
     PointObservables,
+    ScanOutcome,
     ScanPoint,
     analyse_scan,
     apply_derived,
@@ -218,7 +219,7 @@ def test_workflow_plan_collect_analyse_report_and_restart(config_path, tmp_path)
     # Finished runs are not resubmitted.
     assert nc.submit(runs, log, lambda run: pytest.fail("resubmitted")) == {}
 
-    data = nc.report(config, nc.analyse(config, runs, log), collected)
+    data = nc.report(config, nc.analyse(config, runs, log), collected, runs)
     assert data["status"] == "qualified" and data["label"] == nc.SOFTWARE_ONLY
     assert (Path(config.out_dir) / "report.md").is_file()
     cutoff = next(s for s in data["scans"] if s["parameter"] == "cutoff")
@@ -231,7 +232,7 @@ def test_scheduler_completed_without_output_is_not_success(config_path):
     log = KeyedResultLog(Path(config.out_dir) / "results.jsonl")
     collected = nc.collect(runs, log)
     assert collected["pending"] == len(runs)
-    data = nc.report(config, nc.analyse(config, runs, log), collected)
+    data = nc.report(config, nc.analyse(config, runs, log), collected, runs)
     assert data["status"] == "incomplete"
 
 
@@ -268,6 +269,17 @@ def test_planned_decks_have_unquoted_logicals_and_forces_and_stress(config_path)
     text = runs[0].input_path.read_text()
     assert "tprnfor" in text and "tstress" in text
     assert "'.true.'" not in text and "'.false.'" not in text
+
+
+def test_hubbard_settings_flow_into_scan_inputs_and_reports(config_path):
+    config = nc.load_config(config_path)
+    config.base.hubbard_u_eV = {"Cu": 2.5}
+    config.base.hubbard_manifold = {"Cu": "3d"}
+    runs = nc.plan(config)
+    assert "HUBBARD {ortho-atomic}\n  U Cu-3d 2.5" in runs[0].input_path.read_text()
+    outcome = ScanOutcome("cutoff", [60, 480], [], [50, 400], "qualified")
+    data = nc.report(config, [outcome], {"versions": []}, runs)
+    assert data["selected_settings"]["cutoff"]["bulk"]["hubbard_u_eV"] == {"Cu": 2.5}
 
 
 def test_partial_output_of_a_running_job_stays_pending(config_path):

@@ -12,7 +12,7 @@ import math
 import os
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 from ase import Atoms
@@ -99,6 +99,7 @@ class NumericalQualification(BaseModel):
 
     require_full_parent_supercell: bool = True
     prohibit_smaller_cell_substitution: bool = True
+    convergence_report: str | None = None
 
 
 class DefectSites(BaseModel):
@@ -131,6 +132,7 @@ class QEControls(BaseModel):
     hubbard_u_eV: dict[str, float] = Field(default_factory=dict)
     hubbard_manifold: dict[str, str] = Field(default_factory=dict)
     hubbard_projector: str = "ortho-atomic"
+    functional: str = "PBE"
 
     @field_validator("pseudo_dir", "pseudo_manifest")
     @classmethod
@@ -207,7 +209,13 @@ class FullSupercellCampaign(BaseModel):
 
     @classmethod
     def from_yaml(cls, path: str | os.PathLike) -> FullSupercellCampaign:
-        return cls.model_validate(load_yaml_mapping(path))
+        data = load_yaml_mapping(Path(path))
+        numerical = dict(data.get("numerical_qualification", {}))
+        report_path = numerical.get("convergence_report")
+        if report_path is not None and not Path(report_path).is_absolute():
+            numerical["convergence_report"] = str(Path(path).resolve().parent / report_path)
+        data["numerical_qualification"] = numerical
+        return cls.model_validate(data)
 
 
 # --------------------------------------------------------------------------------------------
@@ -338,7 +346,9 @@ def build_structures(cfg: FullSupercellCampaign) -> dict[str, Any]:
     nebs = {
         "neb_vacancy": generate_vacancy_hop(vac, vac_cfg, parent, mover),
         "neb_interstitial": generate_interstitial_migration(
-            inter, inter_cfg, {inter_id: tuple(float(x) for x in target[0])}
+            inter,
+            inter_cfg,
+            {inter_id: (float(target[0, 0]), float(target[0, 1]), float(target[0, 2]))},
         ),
         "neb_recombination": generate_frenkel_recombination(frenkel, frenkel_cfg, parent),
     }
@@ -419,6 +429,7 @@ def prepare_campaign(
         "hubbard_u_eV": cfg.qe.hubbard_u_eV,
         "hubbard_manifold": cfg.qe.hubbard_manifold,
         "hubbard_projector": cfg.qe.hubbard_projector,
+        "functional": cfg.qe.functional,
     }
     common = {
         "campaign_id": cfg.campaign_id,
@@ -433,6 +444,7 @@ def prepare_campaign(
         "git_revision": git_revision,
         "job_id": None,
         "numerical_qualification": "not_run",
+        "numerical_convergence_report": cfg.numerical_qualification.convergence_report,
     }
     entries: list[dict[str, Any]] = []
 
@@ -512,6 +524,7 @@ def prepare_campaign(
                     if symbol in structure_species
                 },
                 hubbard_projector=cfg.qe.hubbard_projector,
+                functional=cfg.qe.functional,
                 pseudopotentials=pseudos,
                 pseudo_manifest=load_manifest(cfg.qe.pseudo_manifest)
                 if cfg.qe.pseudo_manifest
@@ -620,10 +633,104 @@ def prepare_campaign(
     return entries
 
 
+def _numerical_qualification(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    report_path = entries[0].get("numerical_convergence_report") if entries else None
+    if not report_path:
+        return {
+            "status": "not_run",
+            "reason": "cutoff and k-point convergence report was not supplied",
+        }
+    path = Path(report_path)
+    if not path.is_file():
+        return {"status": "incomplete", "reason": f"convergence report is missing: {path}"}
+    try:
+        report = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"status": "incomplete", "reason": f"cannot read convergence report: {exc}"}
+    scans = {item.get("parameter"): item for item in report.get("scans", [])}
+    required = ("cutoff", "kpoints")
+    if report.get("status") != "qualified" or any(
+        scans.get(parameter, {}).get("status") != "qualified" for parameter in required
+    ):
+        return {
+            "status": "not_converged",
+            "reason": "both cutoff and k-point scans must be qualified",
+            "report_sha256": _sha256(path),
+        }
+
+    campaign_entries = [entry for entry in entries if entry.get("kind") == "scf"]
+    expected_hashes = {entry.get("structure_sha256") for entry in campaign_entries}
+    report_cases = report.get("case_structure_sha256", {})
+    if not expected_hashes or set(report_cases.values()) != expected_hashes:
+        return {
+            "status": "incomplete",
+            "reason": "convergence cases do not exactly cover the prepared campaign structures",
+            "report_sha256": _sha256(path),
+        }
+
+    campaign_settings = campaign_entries[0]["settings"]
+    selected = report.get("selected_settings", {})
+    report_case_names = {digest: name for name, digest in report_cases.items()}
+    settings_to_match = (
+        "ecutwfc_ry",
+        "ecutrho_ry",
+        "kpts",
+        "functional",
+        "smearing",
+        "degauss_ry",
+        "conv_thr_ry",
+        "hubbard_u_eV",
+        "hubbard_manifold",
+        "hubbard_projector",
+    )
+    for entry in campaign_entries:
+        digest = entry.get("structure_sha256")
+        case_name = report_case_names.get(digest)
+        if case_name is None:
+            return {"status": "incomplete", "reason": "campaign structure is absent from scan"}
+        for parameter in required:
+            observed = selected.get(parameter, {}).get(case_name)
+            if observed is None:
+                return {
+                    "status": "incomplete",
+                    "reason": f"selected {parameter} settings are missing for {case_name}",
+                }
+            for setting in settings_to_match:
+                expected = campaign_settings.get(setting)
+                actual = observed.get(setting)
+                if setting in ("ecutwfc_ry", "ecutrho_ry", "degauss_ry", "conv_thr_ry"):
+                    matches = (
+                        expected is not None
+                        and actual is not None
+                        and math.isclose(float(expected), float(actual), rel_tol=0.0, abs_tol=1e-8)
+                    )
+                else:
+                    matches = actual == expected
+                if not matches:
+                    return {
+                        "status": "incomplete",
+                        "reason": f"selected {parameter} {setting} differs from campaign settings",
+                        "report_sha256": _sha256(path),
+                    }
+            expected_pseudo_hashes = {
+                element: digest
+                for element, digest in entry.get("pseudopotential_sha256", {}).items()
+                if element in entry.get("composition", {})
+            }
+            if observed.get("pseudopotential_sha256") != expected_pseudo_hashes:
+                return {
+                    "status": "incomplete",
+                    "reason": f"selected {parameter} pseudopotentials differ for {case_name}",
+                    "report_sha256": _sha256(path),
+                }
+    return {"status": "qualified", "report_sha256": _sha256(path)}
+
+
 def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
     """Rank completed QE survey states per structure; incomplete groups stay provisional."""
     root = Path(root)
     entries = json.loads((root / MANIFEST_FILE).read_text())
+    numerical = _numerical_qualification(entries)
     groups: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
         if entry.get("kind") == "scf" and entry.get("structure_key") is not None:
@@ -676,7 +783,7 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
                 or _sha256(structure_path) != entry["structure_sha256"]
             ):
                 raise ValueError(f"{calc_id}: prepared structure is missing or changed")
-            atoms = ase_read(structure_path)
+            atoms = cast(Atoms, ase_read(structure_path, index=-1))
             config.validate_against(atoms)
             structure_identities.add(
                 sha256_json(
@@ -791,6 +898,14 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
             "status": "complete" if complete else "provisional",
             "selected_calc_id": ranking[0]["calc_id"] if ranking else None,
             "ready_for_review": bool(complete and ranking and not ties and not missing_moments),
+            "physics_ready": bool(
+                complete
+                and ranking
+                and not ties
+                and not missing_moments
+                and numerical["status"] == "qualified"
+            ),
+            "numerical_qualification": numerical,
             "downstream_allowed": False,
             "ranking": ranking,
             "observations": observations,
@@ -799,6 +914,7 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
             "excluded": list(ranked.excluded),
             "missing_evidence": list(ranked.missing_evidence)
             + [f"{calc_id}: site moments missing" for calc_id in missing_moments]
+            + ([] if numerical["status"] == "qualified" else [numerical["reason"]])
             + ["QE output-to-input execution provenance is not verified"],
             "statement": ranked.statement,
         }
@@ -827,24 +943,28 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
         if entry.get("kind") != "neb":
             continue
         source = entry.get("source_defect")
-        evidence = selected.get(source)
-        ready = bool(results.get(source, {}).get("ready_for_review"))
+        source_evidence = selected.get(source)
+        ready = bool(results.get(source, {}).get("physics_ready"))
         handoffs[entry["calc_id"]] = {
             "source_defect": source,
             "selected_calc_id": results.get(source, {}).get("selected_calc_id"),
             "magnetic_config": None
-            if evidence is None
-            else evidence.config.model_dump(mode="json"),
+            if source_evidence is None or source_evidence.config is None
+            else source_evidence.config.model_dump(mode="json"),
             "hubbard": {
                 "u_eV": {
                     symbol: value
                     for symbol, value in entry["settings"].get("hubbard_u_eV", {}).items()
-                    if evidence is not None and symbol in evidence.config.species
+                    if source_evidence is not None
+                    and source_evidence.config is not None
+                    and symbol in source_evidence.config.species
                 },
                 "manifold": {
                     symbol: value
                     for symbol, value in entry["settings"].get("hubbard_manifold", {}).items()
-                    if evidence is not None and symbol in evidence.config.species
+                    if source_evidence is not None
+                    and source_evidence.config is not None
+                    and symbol in source_evidence.config.species
                 },
                 "projector": entry["settings"].get("hubbard_projector", "ortho-atomic"),
             },
@@ -852,6 +972,7 @@ def collect_magnetic_survey(root: str | os.PathLike) -> dict[str, Any]:
         }
     report = {
         "campaign_id": entries[0]["campaign_id"],
+        "numerical_qualification": numerical,
         "structures": results,
         "neb_magnetic_handoffs": handoffs,
     }
