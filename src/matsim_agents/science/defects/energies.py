@@ -21,6 +21,7 @@ qualification of the method.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -54,9 +55,10 @@ FINITE_SIZE_LIMITATION = (
     "or supercell-size extrapolation is applied."
 )
 THERMAL_LIMITATION = (
-    "The evaluator uses supplied static energies; defect vibrational free energy, zero-point "
-    "energy and electronic-smearing corrections are not added."
+    "The evaluator uses supplied static energies; defect vibrational free energy and zero-point "
+    "energy are not added."
 )
+SMEARING_LIMITATION = "Electronic-smearing corrections are not included unless supplied explicitly."
 CHEMICAL_POTENTIAL_LIMITATION = (
     "Chemical-potential stability is checked only against the supplied reference phases; "
     "omitted competing phases can invalidate the bounds."
@@ -76,6 +78,13 @@ class ClassifiedDefectEnergy:
     formation_energy_max_eV: float
     stoichiometry_conserving: bool
     limitations: tuple[str, ...]
+    finite_size_correction_eV: float = 0.0
+    vibrational_free_energy_correction_eV: float = 0.0
+    vibrational_entropy_correction_eV_K: float = 0.0
+    electronic_smearing_correction_eV: float = 0.0
+    formation_free_energy_eV_by_vertex: tuple[tuple[str, float], ...] = ()
+    formation_free_energy_min_eV: float | None = None
+    formation_free_energy_max_eV: float | None = None
     magnetic_verdict: str = "not_assessed"
     magnetic_reasons: tuple[str, ...] = ()
 
@@ -177,6 +186,12 @@ def classified_defect_formation_energy(
     chemical_potential_references: Sequence[Mapping[str, object]] = (),
     host_magnetic: MagneticEvidence | None = None,
     defect_magnetic: MagneticEvidence | None = None,
+    charge: int = 0,
+    finite_size_correction_eV: float = 0.0,
+    electronic_smearing_correction_eV: float = 0.0,
+    temperature_K: float | None = None,
+    host_vibrational_frequencies_hz: Sequence[float] | None = None,
+    defect_vibrational_frequencies_hz: Sequence[float] | None = None,
 ) -> ClassifiedDefectEnergy:
     """Formation energy of a converged, classified defect against explicit references.
 
@@ -189,6 +204,13 @@ def classified_defect_formation_energy(
     difference between methods, spin polarization or magnetic class raises, because the
     number would mix magnetic states.
     """
+    if isinstance(charge, bool) or not isinstance(charge, int):
+        raise ValueError("charge must be an integer charge state")
+    if charge != 0:
+        raise ValueError(
+            "charged defects need Fermi-level and finite-size electrostatic corrections; "
+            "this evaluator currently accepts neutral charge=0 only"
+        )
     if not host_method or not defect_method:
         raise ValueError("host_method and defect_method must be nonempty strings")
     if host_method != defect_method:
@@ -198,6 +220,10 @@ def classified_defect_formation_energy(
         )
     host_energy = _finite("host_energy_eV", host_energy_eV)
     defect_energy = _finite("defect_energy_eV", defect_energy_eV)
+    finite_size_correction = _finite("finite_size_correction_eV", finite_size_correction_eV)
+    smearing_correction = _finite(
+        "electronic_smearing_correction_eV", electronic_smearing_correction_eV
+    )
     if outcome.config_id != config.config_id:
         raise ValueError("outcome belongs to a different defect configuration")
     if outcome.relaxation_converged is not True:
@@ -245,6 +271,43 @@ def classified_defect_formation_energy(
     elif host_magnetic is not None or defect_magnetic is not None:
         raise ValueError("host_magnetic and defect_magnetic must be given together")
 
+    frequencies_supplied = (
+        host_vibrational_frequencies_hz is not None
+        or defect_vibrational_frequencies_hz is not None
+        or temperature_K is not None
+    )
+    if frequencies_supplied:
+        if (
+            temperature_K is None
+            or host_vibrational_frequencies_hz is None
+            or defect_vibrational_frequencies_hz is None
+        ):
+            raise ValueError(
+                "vibrational corrections require temperature_K and both host/defect frequencies"
+            )
+        if not math.isfinite(temperature_K) or temperature_K < 0:
+            raise ValueError("temperature_K must be finite and nonnegative")
+
+    vibrational_correction = 0.0
+    vibrational_entropy = 0.0
+    if frequencies_supplied:
+        assert host_vibrational_frequencies_hz is not None
+        assert defect_vibrational_frequencies_hz is not None
+        assert temperature_K is not None
+        from matsim_agents.science.phonons.thermo import (
+            KB_EV_PER_K,
+            formation_free_energy_eV,
+        )
+
+        vibrational_correction, vibrational_entropy_kB = formation_free_energy_eV(
+            defect_vibrational_frequencies_hz,
+            host_vibrational_frequencies_hz,
+            temperature_K,
+            n_defect_atoms=len(relaxed),
+            n_perfect_atoms=len(parent),
+        )
+        vibrational_entropy = vibrational_entropy_kB * KB_EV_PER_K
+
     energies = defect_formation_energies(
         parent.get_chemical_symbols(),
         host_energy,
@@ -252,6 +315,21 @@ def classified_defect_formation_energy(
         defect_energy,
         {vertex: dict(mu) for vertex, mu in chemical_potentials.items()},
     )
+    correction = finite_size_correction + smearing_correction + vibrational_correction
+    free_energies = {vertex: value + correction for vertex, value in energies.items()}
+    limitations: list[str] = []
+    if magnetic_verdict == "consistent":
+        limitations.append(CONSISTENT_MAGNETISM_LIMITATION)
+    else:
+        limitations.append(MAGNETISM_LIMITATION)
+    limitations.extend((CHARGE_LIMITATION, CHEMICAL_POTENTIAL_LIMITATION))
+    if finite_size_correction == 0:
+        limitations.append(FINITE_SIZE_LIMITATION)
+    if not frequencies_supplied:
+        limitations.append(THERMAL_LIMITATION)
+    if smearing_correction == 0:
+        limitations.append(SMEARING_LIMITATION)
+
     return ClassifiedDefectEnergy(
         config_id=config.config_id,
         classification=outcome.classification,
@@ -261,25 +339,16 @@ def classified_defect_formation_energy(
         formation_energy_min_eV=min(energies.values()),
         formation_energy_max_eV=max(energies.values()),
         stoichiometry_conserving=not change,
-        limitations=(
-            (
-                CONSISTENT_MAGNETISM_LIMITATION,
-                CHARGE_LIMITATION,
-                CHEMICAL_POTENTIAL_LIMITATION,
-                FINITE_SIZE_LIMITATION,
-                THERMAL_LIMITATION,
-            )
-            if magnetic_verdict == "consistent"
-            else (
-                MAGNETISM_LIMITATION,
-                CHARGE_LIMITATION,
-                CHEMICAL_POTENTIAL_LIMITATION,
-                FINITE_SIZE_LIMITATION,
-                THERMAL_LIMITATION,
-            )
-        ),
+        limitations=tuple(limitations),
         magnetic_verdict=magnetic_verdict,
         magnetic_reasons=magnetic_reasons,
+        finite_size_correction_eV=finite_size_correction,
+        vibrational_free_energy_correction_eV=vibrational_correction,
+        vibrational_entropy_correction_eV_K=vibrational_entropy,
+        electronic_smearing_correction_eV=smearing_correction,
+        formation_free_energy_eV_by_vertex=tuple(free_energies.items()),
+        formation_free_energy_min_eV=min(free_energies.values()),
+        formation_free_energy_max_eV=max(free_energies.values()),
     )
 
 

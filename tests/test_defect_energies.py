@@ -84,6 +84,52 @@ def test_interstitial_can_introduce_a_reservoir_species_absent_from_host():
     assert dict(result.formation_energy_eV_by_vertex) == pytest.approx({"v1": 18.0, "v2": 18.0})
 
 
+def test_explicit_defect_corrections_are_applied_and_reported():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    result = _energy(
+        relaxed,
+        config,
+        outcome,
+        finite_size_correction_eV=0.20,
+        electronic_smearing_correction_eV=-0.03,
+    )
+    static = dict(result.formation_energy_eV_by_vertex)
+    corrected = dict(result.formation_free_energy_eV_by_vertex)
+    assert result.finite_size_correction_eV == pytest.approx(0.20)
+    assert result.electronic_smearing_correction_eV == pytest.approx(-0.03)
+    assert all(corrected[vertex] == static[vertex] + 0.17 for vertex in static)
+    assert all("neutral-defect energies use" not in text.lower() for text in result.limitations)
+    assert all("smearing" not in text.lower() for text in result.limitations)
+
+
+def test_harmonic_vibrational_correction_is_added_at_temperature():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    host_modes = (1e12,) * len(PARENT)
+    defect_modes = (0.8e12,) * len(relaxed)
+    result = _energy(
+        relaxed,
+        config,
+        outcome,
+        temperature_K=300.0,
+        host_vibrational_frequencies_hz=host_modes,
+        defect_vibrational_frequencies_hz=defect_modes,
+    )
+    assert result.vibrational_free_energy_correction_eV != 0.0
+    assert result.vibrational_entropy_correction_eV_K != 0.0
+    assert all("vibrational" not in text.lower() for text in result.limitations)
+
+
+def test_charged_and_incomplete_vibrational_evidence_are_rejected():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    with pytest.raises(ValueError, match="charged defects"):
+        _energy(relaxed, config, outcome, charge=1)
+    with pytest.raises(ValueError, match="temperature_K and both host/defect frequencies"):
+        _energy(relaxed, config, outcome, temperature_K=300.0)
+
+
 def test_frenkel_pair_is_stoichiometry_conserving_and_vertex_independent():
     relaxed, config = generate_frenkel_pair(PARENT, "p", 5, 0, A)
     result = _energy(relaxed, config, _prepare(relaxed, config), defect_energy_eV=-596.5)

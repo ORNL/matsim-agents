@@ -80,6 +80,12 @@ def evaluate_defect_energy_bundle(
         chemical_potential_references=data["chemical_potential_references"],
         host_magnetic=_magnetic_evidence(data.get("host_magnetic"), parent),
         defect_magnetic=_magnetic_evidence(data.get("defect_magnetic"), relaxed),
+        charge=data.get("charge", 0),
+        finite_size_correction_eV=data.get("finite_size_correction_eV", 0.0),
+        electronic_smearing_correction_eV=data.get("electronic_smearing_correction_eV", 0.0),
+        temperature_K=data.get("temperature_K"),
+        host_vibrational_frequencies_hz=data.get("host_vibrational_frequencies_hz"),
+        defect_vibrational_frequencies_hz=data.get("defect_vibrational_frequencies_hz"),
     )
     report = {
         "schema": "matsim_agents.defect_formation_energy.v1",

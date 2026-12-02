@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from ase.io import write
 from typer.testing import CliRunner
 
@@ -27,6 +28,8 @@ def test_formation_energy_cli_persists_classified_evidence(tmp_path):
             "host_method": "synthetic",
             "defect_method": "synthetic",
             "chemical_potentials": {"vertex": {"Mo": -6.0, "W": -6.5}},
+            "finite_size_correction_eV": 0.15,
+            "electronic_smearing_correction_eV": -0.02,
             "chemical_potential_references": [
                 {
                     "phase_id": "Mo",
@@ -52,6 +55,11 @@ def test_formation_energy_cli_persists_classified_evidence(tmp_path):
     report = json.loads(report_path.read_text())
     assert report["result"]["config_id"] == config.config_id
     assert report["result"]["magnetic_verdict"] == "not_assessed"
+    assert report["result"]["finite_size_correction_eV"] == pytest.approx(0.15)
+    assert report["result"]["electronic_smearing_correction_eV"] == pytest.approx(-0.02)
+    assert report["result"]["formation_free_energy_min_eV"] == pytest.approx(
+        report["result"]["formation_energy_min_eV"] + 0.13
+    )
     assert len(report["parent_structure_sha256"]) == 64
     assert "no DFT or relaxation was run" in result.output
 
