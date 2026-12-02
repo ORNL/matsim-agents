@@ -80,6 +80,69 @@ def test_transmutation_examples_keep_the_site_count_and_cap(examples):
     assert {e.calc_id for e in examples if e.products} == {"Re5", "Re3Os2", "Re2Os1_V1He1"}
 
 
+def test_gas_numerical_status_accepts_only_matching_production_evidence(cfg, tmp_path):
+    report_path = tmp_path / "convergence.json"
+    settings = {
+        "ecutwfc_ry": cfg.qe.ecutwfc_ry,
+        "ecutrho_ry": cfg.qe.ecutrho_ry,
+        "kpts": list(cfg.qe.kpts),
+        "functional": cfg.qe.functional,
+        "smearing": cfg.qe.smearing,
+        "degauss_ry": cfg.qe.degauss_ry,
+        "conv_thr_ry": cfg.qe.conv_thr_ry,
+        "hubbard_u_eV": {},
+        "hubbard_manifold": {},
+        "hubbard_projector": cfg.qe.hubbard_projector,
+        "pseudopotential_sha256": {"W": "hash-w"},
+    }
+    report_path.write_text(
+        json.dumps(
+            {
+                "status": "qualified",
+                "scans": [
+                    {"parameter": "cutoff", "status": "qualified"},
+                    {"parameter": "kpoints", "status": "qualified"},
+                ],
+                "case_structure_sha256": {"V1": "gas-structure-hash"},
+                "case_magnetic_treatment": {"V1": {"spin_polarized": False}},
+                "accepted_settings": {
+                    parameter: {"V1": [settings]} for parameter in ("cutoff", "kpoints")
+                },
+            }
+        )
+    )
+    campaign = cfg.model_copy(
+        update={
+            "numerical_qualification": cfg.numerical_qualification.model_copy(
+                update={"convergence_report": str(report_path)}
+            )
+        }
+    )
+    campaign_settings = {
+        key: value for key, value in settings.items() if key != "pseudopotential_sha256"
+    }
+    status = gq._gas_numerical_status(
+        campaign,
+        "gas-structure-hash",
+        campaign_settings,
+        {"W": 1},
+        {"W": "hash-w"},
+    )
+    assert status["status"] == "qualified"
+
+    report = json.loads(report_path.read_text())
+    report["label"] = "software verification only"
+    report_path.write_text(json.dumps(report))
+    labelled = gq._gas_numerical_status(
+        campaign,
+        "gas-structure-hash",
+        campaign_settings,
+        {"W": 1},
+        {"W": "hash-w"},
+    )
+    assert labelled["status"] == "software_verification_only"
+
+
 def test_missing_gas_and_transmutation_pseudos_block_input(cfg, examples, tmp_path):
     entries = gq.prepare_gas_campaign(
         cfg, tmp_path, git_revision="x", request=REQUEST, limits=LIMITS_OK, examples=examples
