@@ -150,3 +150,9 @@ def test_endpoint_moments_must_match_by_atom_identity():
     final.set_initial_magnetic_moments([2.0, 2.0])
     with pytest.raises(ValueError, match="different initial_magmoms"):
         generate_linear_images(initial, final, 5)
+    del final.arrays["initial_magmoms"]  # ASE refuses an in-place shape change
+    final.set_initial_magnetic_moments([[0, 0, 2.0], [0, 0, -2.0]])  # collinear as vectors
+    generate_linear_images(initial, final, 5)
+    final.set_initial_magnetic_moments([[2.0, 0, 0], [0, 0, -2.0]])
+    with pytest.raises(ValueError, match="different initial_magmoms"):
+        generate_linear_images(initial, final, 5)

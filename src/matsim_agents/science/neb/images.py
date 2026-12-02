@@ -139,14 +139,22 @@ def generate_linear_images(
     )
 
 
+def _as_vectors(moments: np.ndarray) -> np.ndarray:
+    """``(N, 3)`` moments; a collinear moment m is the vector (0, 0, m)."""
+    moments = np.asarray(moments, dtype=float)
+    if moments.ndim == 2:
+        return moments
+    return np.column_stack([np.zeros_like(moments), np.zeros_like(moments), moments])
+
+
 def _check_same_moments(initial: Atoms, final: Atoms) -> None:
     has = ["initial_magmoms" in a.arrays for a in (initial, final)]
     if not any(has):
         return
     if not all(has):
         raise ValueError("only one NEB endpoint carries initial_magmoms; set them on both")
-    paired = final.arrays["initial_magmoms"][_final_order(initial, final)]
-    if not np.allclose(initial.arrays["initial_magmoms"], paired, rtol=0.0, atol=1e-9):
+    paired = _as_vectors(final.arrays["initial_magmoms"])[_final_order(initial, final)]
+    if not np.allclose(_as_vectors(initial.arrays["initial_magmoms"]), paired, rtol=0.0, atol=1e-9):
         raise ValueError(
             "NEB endpoints carry different initial_magmoms; images share one magnetic state"
         )

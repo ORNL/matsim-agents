@@ -25,6 +25,7 @@ from ase.geometry import get_distances
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from matsim_agents.core.seeding import numpy_rng
+from matsim_agents.core.site_moments import set_species_with_moments
 from matsim_agents.science.defects.point_defects import DefectConfiguration, geometry_fingerprint
 from matsim_agents.science.structures.alloy_ensemble import occupation_fingerprint
 from matsim_agents.science.structures.alloys import (
@@ -285,7 +286,7 @@ def apply_transmutation(
     new_symbols = list(symbols)
     for idx, label in final_species.items():
         new_symbols[idx] = label
-    result.set_chemical_symbols(new_symbols)
+    set_species_with_moments(result, new_symbols)
     first, second = _shell_counts(result, a)
     sites = tuple(
         TransmutedSite(

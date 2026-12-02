@@ -60,6 +60,21 @@ def test_no_script_names_a_hydragnn_location_outside_the_env_script():
     )
 
 
+PY_LOCATION = re.compile(r"HydraGNN-e4b|/\s*[\"']HydraGNN[\"']|environ\.get\(\s*[\"']HYDRAGNN_")
+
+
+def test_no_python_script_falls_back_to_a_hydragnn_location():
+    offenders = [
+        f"{path.relative_to(ROOT).as_posix()}:{number}: {line.strip()}"
+        for path in sorted(ROOT.glob("scripts/**/*.py"))
+        for number, line in _code_lines(path)
+        if PY_LOCATION.search(line)
+    ]
+    assert not offenders, "read the hydragnn-env.sh variables, no fallback:\n" + "\n".join(
+        offenders
+    )
+
+
 def test_every_allowlisted_script_exists():
     assert [p for p in ALLOWED if not (ROOT / p).is_file()] == []
 

@@ -160,7 +160,10 @@ def requested_moments(atoms, spec: dict, element_moments=None) -> np.ndarray:
     neither is refused: zero moments there would silently pick the non-magnetic state.
     """
     if "initial_magmoms" in atoms.arrays:
-        return _checked(atoms, atoms.arrays["initial_magmoms"], "initial_magmoms")
+        try:
+            return _checked(atoms, atoms.arrays["initial_magmoms"], "initial_magmoms")
+        except ValueError as exc:
+            raise MagneticMomentsError(str(exc)) from exc
     symbols = atoms.get_chemical_symbols()
     magnetizable = sorted(set(symbols) & set(spec["magnetizable_elements"]))
     if element_moments is not None:

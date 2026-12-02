@@ -29,6 +29,7 @@ from ase import Atoms
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from matsim_agents.core.seeding import numpy_rng
+from matsim_agents.core.site_moments import set_species_with_moments
 from matsim_agents.science.alloy_thermo.hamiltonians import LatticeHamiltonian, species_index
 from matsim_agents.science.kinetics.rates import KB_EV_PER_K
 from matsim_agents.science.structures.alloys import (
@@ -101,7 +102,7 @@ class MCResult(BaseModel):
 
     def final_atoms(self, template: Atoms) -> Atoms:
         atoms = template.copy()
-        atoms.set_chemical_symbols(self.final_symbols)
+        set_species_with_moments(atoms, self.final_symbols)
         return atoms
 
 

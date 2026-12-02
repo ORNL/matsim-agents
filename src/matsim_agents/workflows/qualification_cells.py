@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.seeding import numpy_rng
-from matsim_agents.core.site_moments import without_default_moments
+from matsim_agents.core.site_moments import set_species_with_moments, without_default_moments
 
 NOT_PRODUCTION = "qualification cell; not the production supercell"
 
@@ -101,6 +101,7 @@ def _alloy(atoms: Atoms, spec: AlloySpec, seed: int, index: int) -> Atoms:
     out = atoms.copy()
     rng = numpy_rng(seed, "qualification-alloy", index)
     sites = rng.permutation(len(out))
+    symbols = out.get_chemical_symbols()
     start = 0
     for solute, fraction in sorted(spec.fractions.items()):
         count = round(fraction * len(out))
@@ -109,8 +110,9 @@ def _alloy(atoms: Atoms, spec: AlloySpec, seed: int, index: int) -> Atoms:
                 f"alloy {spec.name}: fraction {fraction} of {solute} gives {count} sites"
             )
         for site in sites[start : start + count]:
-            out.symbols[int(site)] = solute
+            symbols[int(site)] = solute
         start += count
+    set_species_with_moments(out, symbols)
     return out
 
 
@@ -140,7 +142,7 @@ def generate(spec: MatrixSpec, out_dir: str | Path) -> dict[str, Any]:
 
     for solute in spec.solutes:
         substituted = base.copy()
-        substituted.symbols[0] = solute
+        set_species_with_moments(substituted, [solute, *base.get_chemical_symbols()[1:]])
         cells[f"sub_{solute}"] = ("substitution", substituted)
     for species in spec.interstitial_species:
         cells[f"int_{species}"] = (
@@ -162,7 +164,7 @@ def generate(spec: MatrixSpec, out_dir: str | Path) -> dict[str, Any]:
         )
     for species in spec.vacancy_gas:
         complex_ = base.copy()
-        complex_.symbols[0] = species
+        set_species_with_moments(complex_, [species, *base.get_chemical_symbols()[1:]])
         cells[f"vac_{species}"] = ("complex", complex_)
     for index, alloy in enumerate(spec.alloys):
         cells[f"alloy_{alloy.name}"] = ("alloy", _alloy(base, alloy, spec.seed, index))

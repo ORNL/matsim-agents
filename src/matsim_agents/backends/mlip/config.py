@@ -494,6 +494,9 @@ class HydraGNNConfig(MLIPBackendConfig):
             "radius": self.radius,
             "spin": self.spin,
         }
+        if self.magnetic_moments is not None:
+            # The moments pick the magnetic state, so cached results must not cross them.
+            settings["magnetic_moments"] = self.magnetic_moments
         return f"{identifier}:settings={_compact_json(settings)}"
 
     @property

@@ -64,6 +64,10 @@ def main(argv: list[str] | None = None) -> None:
             if sum(counts.values()) != n:
                 raise SystemExit(f"{comp}: {sum(counts.values())} atoms, the cell has {n}")
             sub = np.array([round(float(2 * p_.sum() / a)) % 2 for p_ in base.positions])
+            if counts.get(args.magnetic_element, 0) < 2:
+                raise SystemExit(
+                    f"{comp}: needs at least 2 {args.magnetic_element} atoms, one per sublattice"
+                )
             while True:
                 symbols = np.array([s for s, k in counts.items() for _ in range(k)])
                 rng.shuffle(symbols)

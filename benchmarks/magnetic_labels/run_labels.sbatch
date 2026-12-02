@@ -21,6 +21,7 @@ run_one() {
   rm -rf "$d/tmp"
   if done_ok "$d"; then s=ok; else s=FAIL; fi
   echo "$s $d $(( $(date +%s) - t0 ))s"
+  [[ $s == ok ]]
 }
 export -f run_one; export STEP PW
 { ls -d "$DIR"/*-antiferromagnetic "$DIR"/*-ferromagnetic; ls -d "$DIR"/*-nonmagnetic; } \

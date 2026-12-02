@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from ase import Atoms
@@ -196,3 +198,55 @@ def test_model_calls_stop_on_a_moment_refusal_instead_of_scoring_nan():
     with pytest.raises(MagneticMomentsError):
         calls.relax(atoms)
     assert calls.failures == 0
+
+
+def test_species_swap_refuses_to_keep_the_replaced_moment():
+    from matsim_agents.core.site_moments import set_species_with_moments
+
+    atoms = _host(True)
+    symbols = atoms.get_chemical_symbols()
+    symbols[3] = "Cr"
+    with pytest.raises(MagneticMomentsError, match=r"\['Cr'\]"):
+        set_species_with_moments(atoms, symbols)
+    assert atoms.get_chemical_symbols()[3] == "Fe"
+    set_species_with_moments(atoms, symbols, {"Cr": -0.5})
+    assert atoms.get_chemical_symbols()[3] == "Cr"
+    assert _moments(atoms)[3] == -0.5
+    assert (np.delete(_moments(atoms), 3) == 2.2).all()
+
+
+def test_species_swap_without_site_moments_only_changes_species():
+    from matsim_agents.core.site_moments import set_species_with_moments
+
+    atoms = _host(False)
+    set_species_with_moments(atoms, ["Cr"] * len(atoms))
+    assert set(atoms.get_chemical_symbols()) == {"Cr"}
+    assert "initial_magmoms" not in atoms.arrays
+    with pytest.raises(MagneticMomentsError, match="no per-site"):
+        set_species_with_moments(atoms, ["Fe"] * len(atoms), {"Fe": 2.2})
+
+
+def test_species_swap_checks_vector_moment_shape():
+    from matsim_agents.core.site_moments import set_species_with_moments
+
+    atoms = _host(False)
+    atoms.set_initial_magnetic_moments(np.tile([0.0, 0.0, 2.2], (len(atoms), 1)))
+    symbols = ["Cr"] + atoms.get_chemical_symbols()[1:]
+    with pytest.raises(ValueError, match="shape"):
+        set_species_with_moments(atoms, symbols, {"Cr": -0.5})
+    set_species_with_moments(atoms, symbols, {"Cr": [0.0, 0.0, -0.5]})
+    np.testing.assert_allclose(_moments(atoms)[0], [0.0, 0.0, -0.5])
+
+
+def test_substitution_paths_refuse_a_magnetic_host():
+    from matsim_agents.science.cascade.protocol import _substitute_daughter
+    from matsim_agents.workflows.materials_properties.alloy_stage import random_occupation
+
+    host = _host(True)
+    with pytest.raises(MagneticMomentsError):
+        random_occupation(host, ["Fe", "Cr"], [0.5, 0.5], np.random.default_rng(0))
+    alloy = random_occupation(_host(False), ["Fe", "Cr"], [0.5, 0.5], np.random.default_rng(0))
+    assert set(alloy.get_chemical_symbols()) == {"Fe", "Cr"}
+    event = SimpleNamespace(site_index=0, recoil_species=SimpleNamespace(element="Cr"))
+    with pytest.raises(MagneticMomentsError):
+        _substitute_daughter(host, event)

@@ -253,6 +253,30 @@ def test_export_records_checkpoint_hash_and_requires_both_checks(
     assert saved["md"] is not None
 
 
+@pytest.mark.parametrize(("moments", "expected"), [({"Cu": 1.5}, 1.5), ({"Ni": 0.6}, None)])
+def test_export_sets_site_moments_only_for_a_mapped_species(
+    tmp_path, monkeypatch, moments, expected
+):
+    from matsim_agents.backends.mlip.config import MACEConfig
+
+    export = _stub_checks(monkeypatch)
+    seen = []
+    parity = export.parity_check
+    monkeypatch.setattr(
+        export, "parity_check", lambda atoms, *a, **k: seen.append(atoms.copy()) or parity()
+    )
+    ckpt = tmp_path / "m.model"
+    ckpt.write_bytes(b"w")
+    cfg = SimpleNamespace(magnetic_moments=moments, with_checkpoint=MACEConfig().with_checkpoint)
+    export.export_checkpoint_for_lammps(
+        cfg, ckpt, tmp_path / "out", species=["Cu"], seed=5, md_steps=0, calculator=EMT()
+    )
+    if expected is None:
+        assert "initial_magmoms" not in seen[0].arrays
+    else:
+        np.testing.assert_allclose(seen[0].get_initial_magnetic_moments(), expected)
+
+
 def test_export_requires_an_existing_checkpoint_file(tmp_path, monkeypatch):
     from matsim_agents.backends.mlip.config import MACEConfig
 

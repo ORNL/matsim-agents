@@ -2,7 +2,8 @@
 
 ASE gives atoms added to a structure that carries ``initial_magmoms`` a moment of 0, which a
 magnetic model would read as a deliberate non-magnetic site. :func:`extend_with_moments`
-refuses that (:class:`MagneticMomentsError`) and asks for the inserted atoms' moments.
+refuses that (:class:`MagneticMomentsError`) and asks for the inserted atoms' moments;
+:func:`set_species_with_moments` does the same for sites whose species changes.
 Structures without per-site moments (the task's ``mlip.magnetic_moments`` map, or no
 magnetism at all) are untouched.
 """
@@ -57,4 +58,50 @@ def extend_with_moments(atoms: Atoms, new: Atoms, moment=None) -> None:
     atoms.extend(added)
 
 
-__all__ = ["MagneticMomentsError", "extend_with_moments", "without_default_moments"]
+def set_species_with_moments(atoms: Atoms, symbols, moments=None) -> None:
+    """``atoms.set_chemical_symbols(symbols)``; changed sites take ``moments[new species]``.
+
+    Without per-site ``initial_magmoms`` only the species change. With them, a changed site
+    would keep the old species' moment, so ``moments`` (species -> muB, a scalar or 3-vector to
+    match the structure) must cover every new species on a changed site.
+    """
+    symbols = list(symbols)
+    existing = atoms.arrays.get("initial_magmoms")
+    if existing is None:
+        if moments is not None:
+            raise MagneticMomentsError(
+                "species moments were given but the structure has no per-site initial_magmoms"
+            )
+        atoms.set_chemical_symbols(symbols)
+        return
+    old = atoms.get_chemical_symbols()
+    if len(symbols) != len(old):
+        raise ValueError(f"{len(symbols)} symbols for {len(old)} atoms")
+    changed = [i for i, (a, b) in enumerate(zip(old, symbols, strict=True)) if a != b]
+    if not changed:
+        return
+    missing = sorted({symbols[i] for i in changed} - set(moments or {}))
+    if missing:
+        raise MagneticMomentsError(
+            f"the structure carries per-site initial_magmoms: give the moment of {missing} "
+            "(0 for a non-magnetic species) rather than keeping the replaced atoms' moments"
+        )
+    values = existing.copy()
+    for i in changed:
+        value = np.asarray(moments[symbols[i]], dtype=float)
+        if value.shape != existing.shape[1:] or not np.isfinite(value).all():
+            raise ValueError(
+                f"moment of {symbols[i]} must be finite with shape {existing.shape[1:]}, "
+                f"got {moments[symbols[i]]!r}"
+            )
+        values[i] = value
+    atoms.set_chemical_symbols(symbols)
+    atoms.set_initial_magnetic_moments(values)
+
+
+__all__ = [
+    "MagneticMomentsError",
+    "extend_with_moments",
+    "set_species_with_moments",
+    "without_default_moments",
+]

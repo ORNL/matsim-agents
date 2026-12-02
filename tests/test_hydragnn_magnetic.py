@@ -325,6 +325,25 @@ def test_moments_must_be_given_explicitly():
         moment_vectors([np.nan])
 
 
+def test_bad_site_moments_raise_the_task_stopping_error():
+    from matsim_agents.core.site_moments import MagneticMomentsError
+
+    atoms, m = _crystal()
+    atoms.set_initial_magnetic_moments(np.full(len(atoms), np.nan))
+    with pytest.raises(MagneticMomentsError, match="finite"):
+        requested_moments(atoms, SPEC)
+
+
+def test_model_identifier_separates_magnetic_states():
+    from matsim_agents.backends.mlip.config import HydraGNNConfig
+
+    plain = HydraGNNConfig(logdir="/l")
+    up = HydraGNNConfig(logdir="/l", magnetic_moments={"Fe": 2.2})
+    down = HydraGNNConfig(logdir="/l", magnetic_moments={"Fe": -2.2})
+    assert len({plain.model_identifier(), up.model_identifier(), down.model_identifier()}) == 3
+    assert "magnetic_moments" not in plain.model_identifier()
+
+
 # --------------------------------------------------------------------------- #
 # newhead.json record, rebuild, training graphs                               #
 # --------------------------------------------------------------------------- #
