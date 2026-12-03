@@ -237,6 +237,14 @@ MATSIM_QE_GPU_TELEMETRY_DIR=$PWD/qe-gpu-telemetry \
 A CPU-only `pw.x` run with a GPU allocated fails this check (job 456534); the
 GPU build passes it, including a run of a few seconds (jobs 456533, 456535).
 
+Lux nodes are shared, so the check must not count GPUs that QE does not run
+on. Slurm hides other jobs' GPUs from `rocm-smi` (a two-GPU job on an
+eight-GPU node sees two). Within a job, the launcher records how many GPUs per
+node QE runs on, and validation fails if the samples list more: activity there
+could belong to another step. A CPU-only `pw.x` on one GPU of a two-GPU job,
+with the other GPU kept busy by a second step, used to pass and is now
+rejected. Request exactly the GPUs the run uses when telemetry is enabled.
+
 **Kernel trace.** `QE_GPU_TRACE=1` runs every rank under `rocprofv3`; the
 launcher then prints the GPU kernel dispatches per rank and fails unless each
 rank dispatched OpenMP target kernels:

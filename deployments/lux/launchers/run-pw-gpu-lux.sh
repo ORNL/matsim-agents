@@ -121,6 +121,10 @@ if [[ -n "${MATSIM_QE_GPU_TELEMETRY_DIR:-}" ]]; then
   [[ -n "${REPO}" ]] || { echo "MATSIM_QE_GPU_TELEMETRY_DIR needs the matsim-agents root (set PROJECT_ROOT)" >&2; exit 2; }
   source "${REPO}/deployments/common/qe_gpu_telemetry.sh"
   telemetry_log="${MATSIM_QE_GPU_TELEMETRY_DIR}/${QE_EXE%.x}-${SLURM_JOB_ID}-${BASHPID}.log"
+  # Lux nodes are shared and a job may hold more GPUs than this run uses: Slurm hides other
+  # jobs' GPUs from rocm-smi, and this makes validation reject samples that list more GPUs
+  # per node than QE runs on.
+  export MATSIM_QE_GPUS_PER_NODE="${GPUS_PER_NODE}"
   qe_gpu_telemetry_exec lux "${telemetry_log}" "${RUNNER[@]}"
 else
   "${RUNNER[@]}"

@@ -88,6 +88,21 @@ def has_gpu_activity(platform, output):
     raise ValueError(f"unsupported GPU telemetry platform: {platform}")
 
 
+def max_gpus_per_node(output):
+    """Return the most GPUs that rocm-smi listed for one node in one sample."""
+    listed = {}
+    sample_index = 0
+    for line in output.splitlines():
+        if line.startswith("sample="):
+            sample_index += 1
+            continue
+        # Multi-node samples carry the "srun --label" task prefix, e.g. "1: GPU[0] ...".
+        match = re.match(r"(?:(\d+):\s*)?GPU\[(\d+)\]", line)
+        if match:
+            listed.setdefault((sample_index, match.group(1)), set()).add(match.group(2))
+    return max((len(gpus) for gpus in listed.values()), default=0)
+
+
 def sample(platform, output, interval_seconds):
     command = telemetry_command(platform)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -114,6 +129,10 @@ def sample(platform, output, interval_seconds):
                 f"assigned_hosts={os.environ.get('MATSIM_ASSIGNED_NODES', '')};"
                 f"device_mask={device_mask}\n"
             )
+            # Set by launchers on shared nodes: how many GPUs per node the QE step runs on.
+            qe_gpus_per_node = os.environ.get("MATSIM_QE_GPUS_PER_NODE", "")
+            if qe_gpus_per_node.isdigit():
+                log.write(f"qe_gpus_per_node={qe_gpus_per_node}\n")
             log.flush()
             while not stopping:
                 started = time.monotonic()
@@ -157,6 +176,17 @@ def validate(platform, output):
         if assigned_hosts and not any(host in text for host in assigned_hosts):
             print(
                 "FAIL: telemetry output does not identify the assigned hosts; see " f"{output}",
+                file=sys.stderr,
+            )
+            return 1
+    qe_gpus = re.search(r"^qe_gpus_per_node=(\d+)$", text, re.MULTILINE)
+    if qe_gpus and platform in ROCM_PLATFORMS:
+        listed = max_gpus_per_node(text)
+        if listed > int(qe_gpus.group(1)):
+            # Activity on a GPU that QE does not run on must not count as QE's.
+            print(
+                f"FAIL: telemetry lists {listed} GPUs on a node but QE runs on "
+                f"{qe_gpus.group(1)}; activity cannot be attributed to QE; see {output}",
                 file=sys.stderr,
             )
             return 1
