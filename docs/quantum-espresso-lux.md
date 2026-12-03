@@ -476,6 +476,20 @@ with QE's benchmarks within 3e-4 eV. `hp_soc_U_us_magn` stops with "Fermi
 energy shift too big" on both builds, as QE's own benchmark does. Every
 `hp.x` run was traced: 65,520 to 7,455,473 GPU kernel dispatches.
 
+After the Hubbard potential and the occupation projections moved to the GPU
+(patch `8c30458e…`), the same 24 `hp.x` steps and the 10 steps of the four
+`ph_U_*` phonon suites were rerun (job 457999). All `hp.x` and `ph.x` results
+agree with the CPU build and QE's benchmarks as before, and 33 of the 34
+Hubbard `pw.x` inputs take the same number of SCF iterations as before the
+change. The exception is the Fe SCF of `ph_U_metal_us` (`conv_thr` 1e-13),
+whose iteration count is not repeatable on this machine: in five runs each
+(job 458063) the CPU build took 22, 22, 27, 27, and 28 iterations (20 in an
+earlier run), the GPU build before the change 22 every time, and the GPU
+build after it 27 every time (25 in one earlier run). Energy, Fermi level,
+and magnetization are the same in all of these runs. Why the GPU build
+before the change is repeatable and the other two are not was not
+investigated.
+
 Post-processing tools (job 457692): four chains (Si norm-conserving; Ni
 ultrasoft and Ni PAW, both spin-polarized; Pt ultrasoft with spin-orbit) of
 GPU `pw.x` SCF and band runs followed by `pp.x` (charge density, spin
