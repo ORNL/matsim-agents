@@ -14,6 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from matsim_agents.backends.mlip.config import MLIPConfig
@@ -30,6 +31,7 @@ from matsim_agents.execution.allocation import short_host
 from matsim_agents.execution.placement import ProcessLaunch, ResourcePlan
 from matsim_agents.execution.recovery import is_input_diagnostic
 from matsim_agents.execution.run_directory import ScientificRunDirectory
+from matsim_agents.science.magnetism.config import MagneticConfiguration
 
 
 class RelaxationMode(StrEnum):
@@ -69,6 +71,15 @@ class DFTBackendConfig(BaseModel):
     pseudo_dir: str | None = None
     potcar_dir: str | None = None
     settings: dict[str, Any] = Field(default_factory=dict)
+    magnetic_configuration: MagneticConfiguration | None = Field(
+        None,
+        description=(
+            "Magnetic state of the input structure, keyed by atom_id. A structure file with "
+            "no atom_id array is numbered 0..N-1 in file order. VASP runs collinear, "
+            "noncollinear and spin-orbit states (the last two need a launcher for the spinor "
+            "binary); QE runs collinear states."
+        ),
+    )
     environment: dict[str, str] = Field(default_factory=dict)
     timeout_sec: int | None = Field(None, gt=0)
     launch: ProcessLaunch | None = Field(
@@ -136,6 +147,15 @@ class DFTBackendConfig(BaseModel):
             raise ValueError("QE relaxation requires pseudo_dir")
         if self.backend == "vasp" and not self.potcar_dir:
             raise ValueError("VASP relaxation requires potcar_dir")
+        magnetic = self.magnetic_configuration
+        if magnetic is not None and magnetic.magnetism_model != "collinear":
+            if self.backend != "vasp":
+                raise ValueError("QE relaxation runs collinear magnetic configurations only")
+            if self.launcher is None:
+                raise ValueError(
+                    f"a {magnetic.magnetism_model} VASP relaxation requires an explicit "
+                    "launcher for the spinor binary"
+                )
         return self
 
 
@@ -184,6 +204,13 @@ class RelaxationStageResult(BaseModel):
     scf_converged: bool | None = None
     scf_iterations_per_step: list[int] | None = None
     wall_time_sec: float | None = None
+    site_moments_muB: list[float] | list[list[float]] | None = Field(
+        None,
+        description=(
+            "Final per-atom moments in the atom order of the input structure: one value per "
+            "atom for a collinear run, a Cartesian vector per atom for a spinor run."
+        ),
+    )
     nodes: int | None = Field(None, description="Nodes the placement gave the calculation.")
     devices: int | None = Field(None, description="Accelerator devices it was given.")
     device_kind: str | None = Field(None, description="What a device is, e.g. 'rocm-gcd'.")
@@ -295,8 +322,12 @@ def _dft_stage(
     work_dir = run.path / "calculations" / dft.backend
     allocation = dft.launch.allocation() if dft.launch is not None else {}
     atoms = read(input_path)
+    magnetic = dft.magnetic_configuration
+    if magnetic is not None and "atom_id" not in atoms.arrays:
+        atoms.set_array("atom_id", np.arange(len(atoms), dtype=np.int64))
     calculation = "vc-relax" if cfg.geometry.relax_cell else "relax"
     if dft.backend == "vasp":
+        from matsim_agents.backends.dft.vasp import vasp_outcar_site_moments
         from matsim_agents.backends.dft.vasp_relax import (
             prepare_relax_workdir,
             recommend_settings,
@@ -311,7 +342,7 @@ def _dft_stage(
             ediffg_eV_per_A=-cfg.force_tolerance_eV_per_A,
             **dft.settings,
         )
-        prepare_relax_workdir(atoms, work_dir, settings, dft.potcar_dir or "")
+        prepare_relax_workdir(atoms, work_dir, settings, dft.potcar_dir or "", magnetic)
         result = run_vasp(
             work_dir,
             dft.launcher_argv("vasp_std", work_dir=work_dir),
@@ -322,6 +353,12 @@ def _dft_stage(
         if result.final_atoms is not None:
             optimized = str(run.path / "structures" / "dft_optimized.vasp")
             write(optimized, result.final_atoms)
+        site_moments = None
+        if magnetic is not None and magnetic.spin_polarized:
+            moments = vasp_outcar_site_moments(
+                work_dir, atoms, spinor=magnetic.magnetism_model != "collinear"
+            )
+            site_moments = None if moments is None else moments.tolist()
         return RelaxationStageResult(
             stage="dft_relaxation",
             backend="vasp",
@@ -349,6 +386,7 @@ def _dft_stage(
                 result.scf_iterations_per_step if any(result.scf_iterations_per_step) else None
             ),
             wall_time_sec=result.wall_time_sec,
+            site_moments_muB=site_moments,
             artifacts={"work_dir": str(work_dir)},
             **allocation,
         )
@@ -363,7 +401,7 @@ def _dft_stage(
         forc_conv_thr_ry_au=cfg.force_tolerance_eV_per_A / 25.71104309541616,
         **dft.settings,
     )
-    input_file = write_pw_input(atoms, settings, str(work_dir / "pw.in"))
+    input_file = write_pw_input(atoms, settings, str(work_dir / "pw.in"), magnetic_config=magnetic)
     result = run_pw(
         input_file,
         str(work_dir),

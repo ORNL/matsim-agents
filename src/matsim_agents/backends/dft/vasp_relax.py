@@ -39,6 +39,12 @@ from matsim_agents.backends.dft.process import (
     launcher_from_environment,
     run_launcher,
 )
+from matsim_agents.backends.dft.vasp import (
+    _validate_effective_vasp_incar,
+    vasp_job_incar,
+    vasp_magnetic_incar,
+    vasp_magnetism_model,
+)
 from matsim_agents.backends.dft.vasp_io import (
     concat_potcar,
     write_kpoints_auto,
@@ -192,11 +198,15 @@ def _bool_to_vasp(b: bool) -> str:
     return ".TRUE." if b else ".FALSE."
 
 
-def write_incar(s: VASPSettings, out_path: str | Path) -> str:
+def write_incar(
+    s: VASPSettings, out_path: str | Path, magnetic_incar: Mapping[str, object] | None = None
+) -> str:
     """Render an INCAR from a :class:`VASPSettings` instance.
 
     Returns the absolute path written. The output is a self-contained INCAR
-    ready to feed ``vasp_std``.
+    ready to feed VASP. Each tag is written once: ``extra_incar`` replaces a
+    setting-derived tag, and ``magnetic_incar`` (the mapped magnetic state)
+    replaces both, compared case-insensitively.
     """
     if s.calculation not in _CALC_MODE_MAP:
         raise ValueError(
@@ -243,9 +253,15 @@ def write_incar(s: VASPSettings, out_path: str | Path) -> str:
             f"KSPACING = {s.kspacing}",
             f"KGAMMA   = {_bool_to_vasp(s.kgamma)}",
         ]
-    if s.extra_incar:
-        lines += ["", "# --- user overrides ---"]
-        lines += [f"{k} = {v}" for k, v in s.extra_incar.items()]
+    overrides = vasp_job_incar(s.extra_incar, None, dict(magnetic_incar or {}))
+    if overrides:
+        lines = [
+            line
+            for line in lines
+            if "=" not in line or line.split("=", 1)[0].strip().upper() not in overrides
+        ]
+        lines += ["", "# --- overrides ---"]
+        lines += [f"{k} = {v}" for k, v in overrides.items()]
     lines.append("")
 
     out_path = os.path.abspath(str(out_path))
@@ -263,8 +279,12 @@ def prepare_relax_workdir(
     work_dir: str | Path,
     settings: VASPSettings,
     potcar_dir: str | Path,
+    magnetic_config: Any | None = None,
 ) -> str:
     """Populate ``work_dir`` with POSCAR + INCAR + POTCAR (+KPOINTS).
+
+    ``magnetic_config`` (a ``MagneticConfiguration``) sets the magnetic INCAR tags with
+    ``MAGMOM`` in POSCAR order; the rendered INCAR is refused if it would not run that model.
 
     KPOINTS handling:
         * If ``settings.kpoints_template`` is set, that file is copied verbatim.
@@ -277,7 +297,11 @@ def prepare_relax_workdir(
     Path(work_dir).mkdir(parents=True, exist_ok=True)
 
     write_poscar(atoms, os.path.join(work_dir, "POSCAR"))
-    write_incar(settings, os.path.join(work_dir, "INCAR"))
+    incar = write_incar(
+        settings, os.path.join(work_dir, "INCAR"), vasp_magnetic_incar(magnetic_config, atoms)
+    )
+    if magnetic_config is not None:
+        _validate_effective_vasp_incar(incar, {}, vasp_magnetism_model(magnetic_config))
 
     if settings.kpoints_template is not None:
         shutil.copyfile(str(settings.kpoints_template), os.path.join(work_dir, "KPOINTS"))

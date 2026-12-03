@@ -19,7 +19,7 @@ which backends can run in the current environment.
 
 | Workflow | Public implementation | Current execution status |
 | --- | --- | --- |
-| Structure relaxation | `matsim-agents relax CONFIG.yaml` | End-to-end for configured MLIP, QE, and VASP environments; magnetic state-to-INCAR mapping is available in the VASP single-point/AL backend path, not the general relax command |
+| Structure relaxation | `matsim-agents relax CONFIG.yaml` | End-to-end for configured MLIP, QE, and VASP environments; `dft.magnetic_configuration` maps a magnetic state to the VASP INCAR or the QE input |
 | Active learning | `matsim-agents al run CONFIG.yaml` | End-to-end candidate generation, acquisition, DFT labeling, dataset growth, and optional retraining |
 | Phase exploration | `matsim_agents.workflows.run_phase_exploration` | Programmatic workflow; relaxation and optional AL are composed through callbacks |
 | Agentic investigation | `matsim_agents.workflows.run_investigation` | Programmatic orchestration and persisted hypothesis revision; numerical work is delegated to phase exploration |
@@ -129,18 +129,32 @@ correction fields by hand:
   job manifest. Campaigns still consume qualified reports explicitly; they do
   not silently launch extra DFT jobs.
 
-Spin-spiral and DLM request models preserve their required parameters, but their
-`require_backend_support()` methods fail explicitly: no qualified execution or
-ensemble free-energy backend is available. The QE magnetic writer rejects
-vector configurations rather than translating them into collinear inputs.
+Spin-spiral and DLM requests (`science.magnetism.advanced`) run only through a backend that
+implements `execute_spin_spiral()` or `execute_dlm()`. Dispatch refuses any other object or
+a non-JSON result and does not synthesize magnetic evidence. `VASPAdvancedMagnetismBackend`
+(`backends/dft/vasp_advanced_magnetism.py`) implements both for VASP; there is no QE
+implementation, and the QE magnetic writer rejects vector configurations rather than
+translating them into collinear inputs.
 
-A structurally qualified spin-spiral or DLM backend can implement the typed
-`execute_spin_spiral()` or `execute_dlm()` protocol. Dispatch refuses an
-unqualified object or a non-JSON result and does not synthesize magnetic evidence.
-VASP can execute validated collinear `MagneticConfiguration` objects by deriving
-`ISPIN` and per-atom `MAGMOM`; magnetic configurations require matching `atom_id` and
-species identities. Noncollinear and spin-orbit objects remain unsupported. For
-effective `ISPIN=1`, VASP reports a zero-valued moment array for every atom, matching
+- Spin spiral: one generalized-Bloch run of the magnetic unit cell with the spinor binary
+  (`LSPIRAL`, `QSPIRAL` in reciprocal-lattice units, `LZEROZ`, `ISYM = -1`). The INCAR
+  template must set `ENINI`, with `ENCUT` above it. Moments start in the plane normal to
+  the rotation axis at the angle `2*pi*q.tau + phase_origin`, and are reported in the
+  spiral's spin frame, whose z axis is the rotation axis. Spin-orbit coupling is refused.
+- DLM: an ensemble of collinear runs with seeded up/down patterns balanced per species. The
+  reported free energy is the ensemble mean energy minus `T` times the ideal mixing entropy
+  `k_B ln 2` per moment. It is an Ising-like estimate from a finite sample, not a
+  coherent-potential DLM calculation.
+
+VASP executes validated `MagneticConfiguration` objects; they require matching `atom_id` and
+species identities. A collinear configuration sets `ISPIN` and per-atom `MAGMOM`. A
+noncollinear or spin-orbit configuration sets `LNONCOLLINEAR`, `LSORBIT`, `SAXIS = 0 0 1`
+(so moments are Cartesian) and three `MAGMOM` components per atom, runs with
+`VASPConfig.vasp_ncl_bin`, and returns `DFTResult.magmom_vectors_muB` in input atom order;
+spin-orbit runs default to `ISYM = -1`. `matsim-agents relax` applies the same mapping from
+`dft.magnetic_configuration` (a structure file without `atom_id` is numbered in file order)
+and reports `site_moments_muB`; a spinor relaxation needs `dft.launcher` to start the spinor
+binary. For effective `ISPIN=1`, VASP reports a zero-valued moment array for every atom, matching
 the Quantum ESPRESSO unpolarized convention; unresolved spin-polarized moments remain `None`.
 INCAR overrides replace the template's assignment of the same tag, so a rendered INCAR never
 states a tag twice. A spin-polarized magnetic configuration requests `LORBIT = 11` for per-site

@@ -306,3 +306,66 @@ def test_a_calculation_reports_the_nodes_and_gpus_it_was_placed_on(tmp_path, pse
     (stage,) = run_relaxation(cfg).stages
     allocation = (stage.nodes, stage.devices, stage.device_kind, stage.gpus)
     assert allocation == ((2, 16, "rocm-gcd", 8.0) if placed else (None,) * 4)
+
+
+def _magnetic(model="collinear", **fields):
+    from matsim_agents.science.magnetism.config import MagneticConfiguration
+
+    return MagneticConfiguration(
+        structure_id="si",
+        config_id="c",
+        mode="custom_collinear",
+        magnetism_model=model,
+        atom_ids=(0, 1),
+        species=("Si", "Si"),
+        group_labels=("up", "down"),
+        spin_polarized=True,
+        generation_method="manual",
+        **fields,
+    )
+
+
+def test_vasp_relaxation_maps_the_magnetic_configuration(tmp_path, potcar_dir):
+    """The relax command writes the magnetic INCAR layer; atoms without atom_id are numbered."""
+    result = _relax(
+        tmp_path,
+        "vasp",
+        "vasp/relax_1step",
+        relax_cell=False,
+        potcar_dir=str(potcar_dir),
+        magnetic_configuration=_magnetic(initial_moments_muB=(1.5, -1.5)),
+        extra_incar={"ispin": 1, "MAGMOM": "2*0"},
+    )
+    (stage,) = result.stages
+    lines = [
+        line.split("=", 1)
+        for line in (Path(stage.artifacts["work_dir"]) / "INCAR").read_text().splitlines()
+        if "=" in line
+    ]
+    tags = {tag.strip(): value.strip() for tag, value in lines}
+    assert len(tags) == len(lines)
+    assert (tags["ISPIN"], tags["MAGMOM"], tags["LORBIT"]) == ("2", "1.5 -1.5", "11")
+    # The recorded run is not spin-polarized, so it prints no site moments.
+    assert stage.site_moments_muB is None
+
+
+def test_spinor_relaxation_needs_vasp_and_an_explicit_launcher(tmp_path, potcar_dir):
+    spinor = _magnetic("noncollinear", initial_moment_vectors_muB=((1, 0, 0), (0, 1, 0)))
+    with pytest.raises(ValueError, match="collinear magnetic configurations only"):
+        DFTBackendConfig(backend="qe", pseudo_dir=str(tmp_path), magnetic_configuration=spinor)
+    with pytest.raises(ValueError, match="launcher for the spinor binary"):
+        DFTBackendConfig(backend="vasp", potcar_dir=str(potcar_dir), magnetic_configuration=spinor)
+
+    result = _relax(
+        tmp_path,
+        "vasp",
+        "vasp/relax_1step",
+        relax_cell=False,
+        potcar_dir=str(potcar_dir),
+        magnetic_configuration=spinor,
+    )
+    (stage,) = result.stages
+    incar = (Path(stage.artifacts["work_dir"]) / "INCAR").read_text()
+    assert "LNONCOLLINEAR = .TRUE." in incar and "MAGMOM = 1 0 0  0 1 0" in incar
+    assert "ISPIN = 2" not in incar
+    assert stage.site_moments_muB is None
