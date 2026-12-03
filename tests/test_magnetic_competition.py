@@ -61,6 +61,15 @@ def test_plan_removes_duplicates_and_spin_reversed_twins():
     assert "spin reversal" in reasons["flipped"]
 
 
+def test_plan_merges_identical_moments_across_mode_labels():
+    atoms, (_, fm, _) = _configs()
+    moments = dict(zip(fm.atom_ids, fm.initial_moments_muB, strict=True))
+    custom = gen.custom_collinear(atoms, "s", moments)
+    plan = plan_competition([fm, custom], METHOD)
+    assert [request.config.config_id for request in plan.requests] == [fm.config_id]
+    assert "duplicate magnetic assignment" in dict(plan.skipped)[custom.config_id]
+
+
 def test_plan_does_not_merge_reversals_with_different_species_assignments():
     _, (_, _, afm) = _configs()
     different_species = afm.model_copy(
