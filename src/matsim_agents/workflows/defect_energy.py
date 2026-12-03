@@ -82,6 +82,7 @@ def evaluate_defect_energy_bundle(
         defect_magnetic=_magnetic_evidence(data.get("defect_magnetic"), relaxed),
         charge=data.get("charge", 0),
         finite_size_correction_eV=data.get("finite_size_correction_eV", 0.0),
+        finite_size_extrapolation=data.get("finite_size_extrapolation"),
         electronic_smearing_correction_eV=data.get("electronic_smearing_correction_eV", 0.0),
         temperature_K=data.get("temperature_K"),
         host_vibrational_frequencies_hz=data.get("host_vibrational_frequencies_hz"),

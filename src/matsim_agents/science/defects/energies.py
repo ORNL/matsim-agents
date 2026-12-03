@@ -35,6 +35,7 @@ from matsim_agents.science.defects.defects import (
     defect_formation_energies,
     stoichiometry_change,
 )
+from matsim_agents.science.defects.finite_size import FiniteSizeExtrapolation
 from matsim_agents.science.defects.point_defects import (
     DefectConfiguration,
     DefectOutcome,
@@ -80,6 +81,7 @@ class ClassifiedDefectEnergy:
     limitations: tuple[str, ...]
     charge: int = 0
     finite_size_correction_eV: float = 0.0
+    finite_size_extrapolation: FiniteSizeExtrapolation | None = None
     charged_formation_correction_eV: float = 0.0
     vibrational_free_energy_correction_eV: float = 0.0
     vibrational_entropy_correction_eV_K: float = 0.0
@@ -191,6 +193,7 @@ def classified_defect_formation_energy(
     defect_magnetic: MagneticEvidence | None = None,
     charge: int = 0,
     finite_size_correction_eV: float = 0.0,
+    finite_size_extrapolation: FiniteSizeExtrapolation | dict[str, object] | None = None,
     electronic_smearing_correction_eV: float = 0.0,
     temperature_K: float | None = None,
     host_vibrational_frequencies_hz: Sequence[float] | None = None,
@@ -257,6 +260,10 @@ def classified_defect_formation_energy(
     host_energy = _finite("host_energy_eV", host_energy_eV)
     defect_energy = _finite("defect_energy_eV", defect_energy_eV)
     finite_size_correction = _finite("finite_size_correction_eV", finite_size_correction_eV)
+    if isinstance(finite_size_extrapolation, dict):
+        finite_size_extrapolation = FiniteSizeExtrapolation.model_validate(
+            finite_size_extrapolation
+        )
     smearing_correction = _finite(
         "electronic_smearing_correction_eV", electronic_smearing_correction_eV
     )
@@ -452,6 +459,11 @@ def classified_defect_formation_energy(
         magnetic_verdict=magnetic_verdict,
         magnetic_reasons=magnetic_reasons,
         finite_size_correction_eV=finite_size_correction,
+        finite_size_extrapolation=(
+            finite_size_extrapolation
+            if isinstance(finite_size_extrapolation, FiniteSizeExtrapolation)
+            else None
+        ),
         charged_formation_correction_eV=charged_correction,
         vibrational_free_energy_correction_eV=vibrational_correction,
         temperature_K=temperature_K,
