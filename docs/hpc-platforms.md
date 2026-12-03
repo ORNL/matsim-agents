@@ -21,6 +21,7 @@ Use the first-command patterns below from the repository root.
 | Frontier (OLCF, MI250X) | `nohup bash deployments/frontier/setup/build-qe-gpu-frontier.sh > runs/build-qe-gpu-login/build-$(date +%Y%m%d-%H%M%S).log 2>&1 &` | `sbatch deployments/frontier/launchers/run-pw-gpu-frontier.sh path/to/your.in` |
 | Aurora (ALCF, PVC) | `bash deployments/aurora/setup/build-qe-gpu-aurora.sh` | `bash deployments/aurora/launchers/run-pw-gpu-aurora.sh path/to/pw.in` |
 | Perlmutter (NERSC, A100) | `nohup bash deployments/perlmutter/setup/build-qe-gpu-perlmutter.sh > runs/build-qe-gpu-login/build-$(date +%Y%m%d-%H%M%S).log 2>&1 &` | `./deployments/perlmutter/launchers/run-pw-gpu-perlmutter.sh path/to/pw.in` |
+| Lux (OLCF, MI355X) | `PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh && NCORES=16 bash deployments/lux/setup/build-qe-gpu-lux.sh` | `sbatch -A <account> deployments/lux/launchers/run-pw-gpu-lux.sh path/to/pw.in` |
 
 If you need full context (toolchain pins, overrides, troubleshooting), continue
 to the detailed per-platform sections below.
@@ -63,6 +64,27 @@ Highlights:
 
 - NVIDIA-focused GPU build flow (A100/sm_80)
 - Frontier-style phased setup for reproducibility
+
+### Lux (OLCF, AMD MI355X)
+
+- Guide: [docs/quantum-espresso-lux.md](quantum-espresso-lux.md)
+- Build script: [deployments/lux/setup/build-qe-gpu-lux.sh](../deployments/lux/setup/build-qe-gpu-lux.sh)
+- CPU companion build: [deployments/lux/setup/build-qe-cpu-lux.sh](../deployments/lux/setup/build-qe-cpu-lux.sh)
+- Launcher: [deployments/lux/launchers/run-pw-gpu-lux.sh](../deployments/lux/launchers/run-pw-gpu-lux.sh)
+
+Highlights:
+
+- OpenMP target offload to gfx950 with AMD LLVM Flang (no Cray environment),
+  from QE's `develop_omp5` branch plus a Lux toolchain patch; `pw.x`, `neb.x`,
+  `ph.x`, `hp.x`, `pp.x`, `dos.x`, `projwfc.x`, and `bands.x` only
+- CPU-only companion build of the same source for `q2r.x`, `matdyn.x`,
+  `dynmat.x`, and `epw.x`
+- GPU kernel dispatches verified with `rocprofv3` on every rank of one- and
+  two-node runs, and with the shared `rocm-smi` telemetry; SCF, NEB, phonon,
+  and Hubbard-parameter results match a CPU build (the post-processing tools
+  compute on the CPU)
+- performance not yet qualified, GPU-aware MPI disabled (use k-point pools or
+  NEB images), and no matsim-agents runtime integration
 
 ## VASP by platform
 

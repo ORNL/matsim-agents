@@ -68,6 +68,8 @@ the framework.
   [Perlmutter](vasp-perlmutter.md)
 - Quantum ESPRESSO: [Aurora](quantum-espresso-aurora.md),
   [Frontier](quantum-espresso-frontier.md), [Perlmutter](quantum-espresso-perlmutter.md)
+  and [Lux](quantum-espresso-lux.md) (GPU build and launcher for `pw.x`, `neb.x`, `ph.x`,
+  `hp.x`, and post-processing tools; CPU build for `epw.x`)
 - [vLLM on Aurora](vllm-aurora.md)
 - [HPC task coordination](hpc-task-coordination.md) and
   [Aurora task-board read check](aurora-task-board-check.md)
