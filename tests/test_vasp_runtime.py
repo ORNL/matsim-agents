@@ -17,6 +17,7 @@ from matsim_agents.backends.dft.vasp import (
     _validate_effective_vasp_incar,
     vasp_magmoms,
     vasp_magnetic_incar,
+    vasp_result_magmoms,
 )
 from matsim_agents.workflows.relaxation import DFTBackendConfig
 
@@ -231,6 +232,18 @@ def test_vasp_config_validation_runs_before_nonmagnetic_return():
     )
     with pytest.raises(ValueError, match="atom_ids"):
         vasp_magnetic_incar(config, atoms)
+
+
+def test_vasp_nonmagnetic_result_returns_zero_moments(tmp_path):
+    template = tmp_path / "INCAR"
+    template.write_text("ISPIN = 1\nLORBIT = 0\n")
+    assert vasp_result_magmoms(template, {"ISPIN": 1}, 3, None).tolist() == [0.0, 0.0, 0.0]
+
+
+def test_vasp_spin_polarized_missing_moments_remain_none(tmp_path):
+    template = tmp_path / "INCAR"
+    template.write_text("ISPIN = 2\nLORBIT = 11\n")
+    assert vasp_result_magmoms(template, {"ISPIN": 2}, 3, None) is None
 
 
 def test_vasp_example_template_requests_site_magnetization():

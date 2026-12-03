@@ -129,7 +129,7 @@ def _restore_vasp_input_order(
     return restored_atoms, restored_forces, restored_magmoms, restored_stress
 
 
-def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
+def _effective_vasp_incar_values(template: Any, extra: Any) -> dict[str, str]:
     values: dict[str, str] = {}
 
     def parse_assignments(text: str) -> None:
@@ -149,6 +149,11 @@ def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
         pass
     for key, value in (extra or {}).items():
         parse_assignments(f"{key}={value}")
+    return values
+
+
+def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
+    values = _effective_vasp_incar_values(template, extra)
     for key in ("LSORBIT", "LNONCOLLINEAR"):
         raw = values.get(key, "").split(";", 1)[0].strip()
         value = raw.split()[0].upper() if raw else ""
@@ -172,6 +177,26 @@ def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
             raise NotImplementedError(
                 "VASP spin-polarized dispatch requires LORBIT >= 10 for per-site moments"
             )
+
+
+def vasp_result_magmoms(
+    template: Any,
+    extra_incar: Any,
+    n_atoms: int | None,
+    parsed_magmoms: Any,
+) -> Any:
+    """Return zero moments for ISPIN=1; preserve parsed or missing spin-polarized moments."""
+    import numpy as np
+
+    values = _effective_vasp_incar_values(template, extra_incar)
+    raw = values.get("ISPIN", "1")
+    try:
+        ispin = int(raw.split()[0].strip())
+    except (TypeError, ValueError):
+        ispin = 1
+    if ispin == 1 and n_atoms is not None:
+        return np.zeros(n_atoms, dtype=float)
+    return parsed_magmoms
 
 
 def _read_vasp_outcar_magmoms(work_dir: str, input_atoms: Any) -> Any | None:
@@ -282,6 +307,12 @@ class VASPBackend:
             parsed.forces_eV_per_A,
             parsed_magmoms,
             parsed.stress_eV_per_A3,
+        )
+        magmoms = vasp_result_magmoms(
+            cfg.incar_template,
+            extra_incar,
+            parsed.n_atoms,
+            magmoms,
         )
         return DFTResult(
             backend=self.name,
