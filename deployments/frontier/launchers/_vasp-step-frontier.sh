@@ -62,7 +62,10 @@ fi
 if [[ -z "${VASP_ENV_SETUP:-}" ]]; then
 VASP_BIN_RESOLVED="$(readlink -f "${VASP_BIN}" 2>/dev/null || echo "${VASP_BIN}")"
 module reset
-if [[ "${VASP_BIN_RESOLVED}" == /sw/frontier/vasp/* ]]; then
+# /sw is an automount link, so compare against the resolved facility root too.
+VASP_FACILITY_ROOT="$(readlink -f /sw/frontier/vasp 2>/dev/null || echo /sw/frontier/vasp)"
+if [[ "${VASP_BIN_RESOLVED}" == /sw/frontier/vasp/* \
+      || "${VASP_BIN_RESOLVED}" == "${VASP_FACILITY_ROOT}"/* ]]; then
   VASP_FACILITY_MODULE="${VASP_FACILITY_MODULE:-vasp/6.6.1-gpu}"
   echo "[vasp-step] using OLCF facility module: ${VASP_FACILITY_MODULE}"
   module load "${VASP_FACILITY_MODULE}"
