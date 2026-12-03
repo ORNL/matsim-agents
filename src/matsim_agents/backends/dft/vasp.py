@@ -147,16 +147,22 @@ def vasp_job_incar(
 ) -> dict[str, object]:
     """Merge INCAR overrides for one job: config, then job, then the magnetic state.
 
+    Tags are compared case-insensitively and returned upper-cased, so a later layer always
+    replaces an earlier one whatever its spelling.
+
     A spin-polarized magnetic state needs per-site moments in the output, so ``LORBIT = 11`` is
     requested unless the configuration or the job sets ``LORBIT`` itself (a value below 10 is
     then refused by the INCAR guard rather than replaced).
     """
-    merged: dict[str, object] = {**(config_extra or {}), **(job_extra or {})}
-    if magnetic_incar.get("ISPIN") == 2 and not any(
-        str(key).strip().upper() == "LORBIT" for key in merged
-    ):
-        merged["LORBIT"] = 11
-    merged.update(magnetic_incar)
+    magnetic = {str(key).strip().upper(): value for key, value in magnetic_incar.items()}
+    layers: list[dict[str, object]] = [config_extra or {}, job_extra or {}]
+    merged: dict[str, object] = {}
+    for layer in layers:
+        for key, value in layer.items():
+            merged[str(key).strip().upper()] = value
+    if magnetic.get("ISPIN") == 2:
+        merged.setdefault("LORBIT", 11)
+    merged.update(magnetic)
     return merged
 
 

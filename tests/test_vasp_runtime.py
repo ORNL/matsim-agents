@@ -275,6 +275,29 @@ def test_parse_incar_assignments_joins_continued_values():
     assert parse_incar_assignments(text) == {"MAGMOM": "1 -1 2", "ENCUT": "520", "LSORBIT": ""}
 
 
+def test_vasp_job_incar_layers_win_by_case_insensitive_tag(tmp_path):
+    from matsim_agents.backends.dft.vasp import vasp_job_incar
+    from matsim_agents.backends.dft.vasp_io import write_incar
+
+    magnetic = {"ISPIN": 2, "MAGMOM": "2.0 -2.0"}
+    extra = vasp_job_incar(
+        {"ISPIN": "1", "encut": "400", "MagMom": "0 0"},
+        {"ispin": "1", "ENCUT": "520", "magmom": "1 1"},
+        magnetic,
+    )
+    assert extra == {"ISPIN": 2, "ENCUT": "520", "MAGMOM": "2.0 -2.0", "LORBIT": 11}
+    template = tmp_path / "INCAR.template"
+    template.write_text("ISPIN = 1\nENCUT = 300\n")
+    out = write_incar(template, tmp_path / "INCAR", extra=extra)
+    assert _incar_tags(out) == {
+        "ISPIN": "2",
+        "ENCUT": "520",
+        "MAGMOM": "2.0 -2.0",
+        "LORBIT": "11",
+    }
+    assert vasp_job_incar({"NSW": "0"}, {"nsw": "5"}, {}) == {"NSW": "5"}
+
+
 def test_vasp_spinor_flag_switched_off_keeps_nonmagnetic_zeros(tmp_path):
     template = tmp_path / "INCAR"
     template.write_text("ISPIN = 1\nLSORBIT = .TRUE.\n")
@@ -376,7 +399,7 @@ def test_vasp_spin_polarized_job_requests_site_moments_on_example_template(tmp_p
 
     # An explicit LORBIT is never replaced; a value without site moments is refused.
     explicit = vasp_job_incar({"lorbit": "0"}, None, magnetic)
-    assert "LORBIT" not in explicit
+    assert explicit["LORBIT"] == "0"
     with pytest.raises(NotImplementedError, match="LORBIT >= 10"):
         _validate_effective_vasp_incar(template, explicit)
 
