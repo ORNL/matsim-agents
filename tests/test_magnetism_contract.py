@@ -157,9 +157,9 @@ def test_spin_spiral_and_dlm_requests_are_explicit_but_not_executable():
     )
     assert SpinSpiralRequest.model_validate_json(spiral.model_dump_json()) == spiral
     assert DLMEnsembleRequest.model_validate_json(dlm.model_dump_json()) == dlm
-    with pytest.raises(NotImplementedError, match="no numerically qualified backend"):
+    with pytest.raises(NotImplementedError, match="implements execute_spin_spiral"):
         spiral.require_backend_support()
-    with pytest.raises(NotImplementedError, match="no qualified backend"):
+    with pytest.raises(NotImplementedError, match="implements execute_dlm"):
         dlm.require_backend_support()
 
     class QualifiedBackend:

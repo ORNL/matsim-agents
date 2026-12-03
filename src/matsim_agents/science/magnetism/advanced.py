@@ -1,4 +1,8 @@
-"""Request contracts for magnetic models that current backends cannot execute."""
+"""Request contracts for spin spirals and disordered local moments.
+
+A request is executed only by a backend that implements ``execute_spin_spiral`` or
+``execute_dlm``; ``backends.dft.vasp_advanced_magnetism`` does for VASP. No QE adapter does.
+"""
 
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ class QualifiedDLMBackend(Protocol):
 
 
 class SpinSpiralRequest(BaseModel):
-    """Explicit generalized-Bloch spin-spiral request; not executable by current QE adapter."""
+    """Explicit generalized-Bloch spin-spiral request; executed by a qualified backend only."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -54,8 +58,8 @@ class SpinSpiralRequest(BaseModel):
 
     def require_backend_support(self) -> None:
         raise NotImplementedError(
-            "spin-spiral requests are represented but no numerically qualified backend "
-            "executes generalized-Bloch spin spirals"
+            "spin-spiral requests need a backend that implements execute_spin_spiral; "
+            "this one does not execute generalized-Bloch spin spirals"
         )
 
 
@@ -111,8 +115,8 @@ class DLMEnsembleRequest(BaseModel):
 
     def require_backend_support(self) -> None:
         raise NotImplementedError(
-            "DLM ensembles are represented but no qualified backend provides configurational "
-            "sampling and magnetic free energies"
+            "DLM ensembles need a backend that implements execute_dlm; this one provides "
+            "no configurational sampling or magnetic free energies"
         )
 
 
