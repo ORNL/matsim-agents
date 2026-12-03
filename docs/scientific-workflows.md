@@ -19,7 +19,7 @@ which backends can run in the current environment.
 
 | Workflow | Public implementation | Current execution status |
 | --- | --- | --- |
-| Structure relaxation | `matsim-agents relax CONFIG.yaml` | End-to-end for configured MLIP, QE, and VASP environments; VASP collinear magnetic states map to ISPIN/MAGMOM |
+| Structure relaxation | `matsim-agents relax CONFIG.yaml` | End-to-end for configured MLIP, QE, and VASP environments; magnetic state-to-INCAR mapping is available in the VASP single-point/AL backend path, not the general relax command |
 | Active learning | `matsim-agents al run CONFIG.yaml` | End-to-end candidate generation, acquisition, DFT labeling, dataset growth, and optional retraining |
 | Phase exploration | `matsim_agents.workflows.run_phase_exploration` | Programmatic workflow; relaxation and optional AL are composed through callbacks |
 | Agentic investigation | `matsim_agents.workflows.run_investigation` | Programmatic orchestration and persisted hypothesis revision; numerical work is delegated to phase exploration |
