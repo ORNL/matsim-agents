@@ -34,3 +34,44 @@ def formation_energy(
         markup=False,
     )
     console.print("Calculation inputs are supplied evidence; no DFT or relaxation was run.")
+
+
+@defects_app.command("charged-evidence")
+def charged_evidence(
+    manifest: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="QE band-edge and potential-cube manifest."
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Report path; defaults beside the manifest."
+    ),
+) -> None:
+    """Produce charged-defect correction evidence from QE host output and potential cubes."""
+    from matsim_agents.workflows.defect_electrostatics import produce_charged_defect_evidence
+
+    report = produce_charged_defect_evidence(manifest, output)
+    console.print(
+        f"q={report['evidence']['charge']}: correction "
+        f"{report['formation_correction_eV']:.6g} eV; report {report['output_path']}",
+        markup=False,
+    )
+
+
+@defects_app.command("finite-size-evidence")
+def finite_size_evidence(
+    samples: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="Method-matched neutral DFT sample bundle."
+    ),
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Report path; defaults beside the samples."
+    ),
+) -> None:
+    """Fit a neutral ``E_inf + A/L`` model from converged DFT defect samples."""
+    from matsim_agents.workflows.defect_finite_size import produce_finite_size_evidence
+
+    report = produce_finite_size_evidence(samples, output)
+    fit = report["finite_size_extrapolation"]
+    console.print(
+        f"E_inf={fit['corrected_formation_energy_eV']:.6g} eV; "
+        f"RMS={fit['rms_residual_eV']:.4g} eV; report {report['output_path']}",
+        markup=False,
+    )

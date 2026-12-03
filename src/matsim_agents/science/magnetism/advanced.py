@@ -1,0 +1,84 @@
+"""Request contracts for magnetic models that current backends cannot execute."""
+
+from __future__ import annotations
+
+import math
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+Vector3 = tuple[Finite, Finite, Finite]
+
+
+class SpinSpiralRequest(BaseModel):
+    """Explicit generalized-Bloch spin-spiral request; not executable by current QE adapter."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    structure_id: str = Field(min_length=1)
+    method_signature: str = Field(min_length=1)
+    atom_ids: tuple[StrictInt, ...] = Field(min_length=1)
+    moment_magnitudes_muB: tuple[Finite, ...] = Field(min_length=1)
+    q_vector_reciprocal_lattice: Vector3
+    rotation_axis: Vector3
+    phase_origin_rad: Finite = 0.0
+
+    @model_validator(mode="after")
+    def _valid(self) -> SpinSpiralRequest:
+        if len(set(self.atom_ids)) != len(self.atom_ids):
+            raise ValueError("spin-spiral atom IDs must be unique")
+        if len(self.atom_ids) != len(self.moment_magnitudes_muB):
+            raise ValueError("spin-spiral moments must cover every atom ID")
+        if any(moment <= 0 for moment in self.moment_magnitudes_muB):
+            raise ValueError("spin-spiral moment magnitudes must be positive")
+        if not any(abs(value) > 0 for value in self.q_vector_reciprocal_lattice):
+            raise ValueError("spin-spiral q-vector must be nonzero")
+        if any(abs(value) > 0.5 for value in self.q_vector_reciprocal_lattice):
+            raise ValueError("spin-spiral q-vector must lie in the first reciprocal cell")
+        if math.isclose(sum(value * value for value in self.rotation_axis), 0.0):
+            raise ValueError("spin-spiral rotation axis must be nonzero")
+        return self
+
+    def require_backend_support(self) -> None:
+        raise NotImplementedError(
+            "spin-spiral requests are represented but no numerically qualified backend "
+            "executes generalized-Bloch spin spirals"
+        )
+
+
+class DLMEnsembleRequest(BaseModel):
+    """Disordered-local-moment ensemble request; requires a qualified ensemble backend."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    structure_id: str = Field(min_length=1)
+    method_signature: str = Field(min_length=1)
+    atom_ids: tuple[StrictInt, ...] = Field(min_length=2)
+    species: tuple[str, ...] = Field(min_length=2)
+    moment_magnitudes_muB: tuple[Finite, ...] = Field(min_length=2)
+    temperature_K: Finite = Field(ge=0)
+    n_configurations: int = Field(ge=2)
+    seed: int = 0
+
+    @model_validator(mode="after")
+    def _coverage(self) -> DLMEnsembleRequest:
+        n = len(self.atom_ids)
+        if len(set(self.atom_ids)) != n:
+            raise ValueError("DLM atom IDs must be unique")
+        if len(self.species) != n or len(self.moment_magnitudes_muB) != n:
+            raise ValueError("DLM species and moments must cover every atom ID")
+        if any(not symbol.strip() for symbol in self.species):
+            raise ValueError("DLM species symbols must be nonempty")
+        if any(moment <= 0 for moment in self.moment_magnitudes_muB):
+            raise ValueError("DLM moment magnitudes must be positive")
+        return self
+
+    def require_backend_support(self) -> None:
+        raise NotImplementedError(
+            "DLM ensembles are represented but no qualified backend provides configurational "
+            "sampling and magnetic free energies"
+        )
+
+
+__all__ = ["DLMEnsembleRequest", "SpinSpiralRequest"]

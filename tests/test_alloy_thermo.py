@@ -255,12 +255,22 @@ def test_ideal_solution_entropy_is_a_limitation_not_a_convergence_problem(monkey
     from matsim_agents.workflows.materials_properties.config import AlloyStage, MaterialSpec
 
     class MCStub:
-        settings = SimpleNamespace(model_dump=lambda mode: {})
+        settings = SimpleNamespace(
+            ensemble="canonical",
+            model_dump=lambda mode: {"ensemble": "canonical"},
+        )
         temperatures = [
             SimpleNamespace(
                 temperature_K=300.0,
                 composition={"Fe": 0.5, "Cr": 0.5},
                 energy_mean_eV_atom=0.0,
+                energy_stderr_eV_atom=0.0,
+            ),
+            SimpleNamespace(
+                temperature_K=600.0,
+                composition={"Fe": 0.5, "Cr": 0.5},
+                energy_mean_eV_atom=0.0,
+                energy_stderr_eV_atom=0.0,
             )
         ]
         problems = []
@@ -289,7 +299,7 @@ def test_ideal_solution_entropy_is_a_limitation_not_a_convergence_problem(monkey
         species=["Fe", "Cr"],
         training_compositions=[[1.0, 0.0], [0.0, 1.0]],
         mc_composition=[0.5, 0.5],
-        mc_temperatures_K=[300.0],
+        mc_temperatures_K=[300.0, 600.0],
         structures_per_composition=1,
         training_supercell=(1, 1, 1),
         mc_supercell=(1, 1, 1),
@@ -299,4 +309,8 @@ def test_ideal_solution_entropy_is_a_limitation_not_a_convergence_problem(monkey
 
     assert result["converged"] is True
     assert result["problems"] == []
-    assert any("ideal-solution value" in item for item in result["limitations"])
+    assert all(
+        entry["free_energy_method"] == "thermodynamic_integration"
+        for entry in result["finite_temperature_entries"]
+    )
+    assert any("thermodynamic integration" in item for item in result["limitations"])

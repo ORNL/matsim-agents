@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from matsim_agents.core.methods import require_matching_method_signature
+from matsim_agents.science.kinetics.rates import KB_EV_PER_K
 from matsim_agents.science.phonons.thermo import harmonic_free_energy_eV
 
 
@@ -23,6 +25,13 @@ class FiniteTemperatureEntry(BaseModel):
     static_energy_eV_per_atom: float = Field(allow_inf_nan=False)
     n_atoms: int = Field(default=1, gt=0)
     temperature_sampled: bool = False
+    configurational_free_energy_eV_per_atom: float | None = Field(default=None, allow_inf_nan=False)
+    free_energy_method: Literal[
+        "component_sum", "ideal_solution", "thermodynamic_integration", "caller_supplied"
+    ] = "component_sum"
+    free_energy_uncertainty_eV_per_atom: float | None = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
     vibrational_frequencies_hz: tuple[float, ...] = ()
     configurational_entropy_eV_per_atom_K: float = Field(default=0.0, allow_inf_nan=False)
     magnetic_free_energy_eV_per_atom: float = Field(default=0.0, allow_inf_nan=False)
@@ -56,13 +65,13 @@ class FiniteTemperatureEntry(BaseModel):
     @property
     def free_energy_eV_per_atom(self) -> float:
         vibrational = self.vibrational_free_energy_eV_per_atom
-        thermal_entropy = -self.temperature_K * self.configurational_entropy_eV_per_atom_K
-        return (
-            self.static_energy_eV_per_atom
-            + vibrational
-            + thermal_entropy
-            + self.magnetic_free_energy_eV_per_atom
+        configurational = (
+            self.configurational_free_energy_eV_per_atom
+            if self.configurational_free_energy_eV_per_atom is not None
+            else self.static_energy_eV_per_atom
+            - self.temperature_K * self.configurational_entropy_eV_per_atom_K
         )
+        return configurational + vibrational + self.magnetic_free_energy_eV_per_atom
 
 
 class FiniteTemperatureHullPoint(BaseModel):
@@ -298,8 +307,9 @@ def finite_temperature_entries_from_mc(
     phase_id: str,
     method_signature: str,
     formula: str | None = None,
+    free_energy_method: Literal["ideal_solution", "thermodynamic_integration"] = "ideal_solution",
 ) -> tuple[FiniteTemperatureEntry, ...]:
-    """Package lattice-MC outputs as auditable finite-temperature phase entries."""
+    """Package lattice-MC outputs, optionally integrating canonical excess free energy."""
     temperatures = getattr(mc_result, "temperatures", None)
     if not isinstance(temperatures, Sequence) or not temperatures:
         raise ValueError("MC result must contain temperature samples")
@@ -335,9 +345,67 @@ def finite_temperature_entries_from_mc(
                 n_atoms=1,
                 configurational_entropy_eV_per_atom_K=entropy,
                 temperature_sampled=True,
+                free_energy_method="ideal_solution",
+                free_energy_uncertainty_eV_per_atom=float(
+                    getattr(temperature, "energy_stderr_eV_atom", 0.0)
+                ),
             )
         )
-    return tuple(entries)
+    if free_energy_method == "ideal_solution":
+        return tuple(entries)
+    settings = getattr(mc_result, "settings", None)
+    if settings is None or settings.ensemble != "canonical":
+        raise ValueError("thermodynamic integration currently requires canonical Monte Carlo")
+    if len(entries) < 2 or any(entry.temperature_K <= 0 for entry in entries):
+        raise ValueError("thermodynamic integration needs at least two positive temperatures")
+    ordered = sorted(entries, key=lambda entry: 1.0 / entry.temperature_K)
+    if any(
+        math.isclose(first.temperature_K, second.temperature_K, rel_tol=1e-9, abs_tol=1e-8)
+        for first, second in zip(ordered, ordered[1:], strict=False)
+    ):
+        raise ValueError("thermodynamic integration temperatures must be distinct")
+    reference_composition = Composition(ordered[0].formula).fractional_composition
+    for entry in ordered[1:]:
+        if not _same_fractional_composition(
+            Composition(entry.formula), Composition(reference_composition)
+        ):
+            raise ValueError("canonical MC composition changed across thermodynamic integration")
+
+    high = ordered[0]
+    previous_beta = 1.0 / (KB_EV_PER_K * high.temperature_K)
+    previous_energy = high.static_energy_eV_per_atom
+    previous_stderr = high.free_energy_uncertainty_eV_per_atom or 0.0
+    beta_free_energy = previous_beta * (
+        previous_energy - high.temperature_K * high.configurational_entropy_eV_per_atom_K
+    )
+    variance = (previous_beta * previous_stderr) ** 2
+    integrated = {
+        high.temperature_K: high.model_copy(
+            update={
+                "configurational_free_energy_eV_per_atom": beta_free_energy / previous_beta,
+                "free_energy_method": "thermodynamic_integration",
+                "free_energy_uncertainty_eV_per_atom": previous_stderr,
+            }
+        )
+    }
+    for entry in ordered[1:]:
+        beta = 1.0 / (KB_EV_PER_K * entry.temperature_K)
+        energy = entry.static_energy_eV_per_atom
+        stderr = entry.free_energy_uncertainty_eV_per_atom or 0.0
+        delta_beta = beta - previous_beta
+        beta_free_energy += delta_beta * (previous_energy + energy) / 2.0
+        variance += (delta_beta / 2.0) ** 2 * (previous_stderr**2 + stderr**2)
+        integrated[entry.temperature_K] = entry.model_copy(
+            update={
+                "configurational_free_energy_eV_per_atom": beta_free_energy / beta,
+                "free_energy_method": "thermodynamic_integration",
+                "free_energy_uncertainty_eV_per_atom": math.sqrt(variance) / beta,
+            }
+        )
+        previous_beta = beta
+        previous_energy = energy
+        previous_stderr = stderr
+    return tuple(integrated[entry.temperature_K] for entry in entries)
 
 
 __all__ = [

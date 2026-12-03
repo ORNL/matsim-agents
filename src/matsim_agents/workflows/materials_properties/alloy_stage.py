@@ -8,7 +8,7 @@ cluster expansion still describes the ordered states the Monte Carlo found.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from ase import Atoms
@@ -113,17 +113,28 @@ def run_alloy(
             "mc_settings": mc.settings.model_dump(mode="json"),
         }
     )
+    mc_free_energy_method: Literal["ideal_solution", "thermodynamic_integration"] = (
+        "thermodynamic_integration"
+        if getattr(mc.settings, "ensemble", None) == "canonical" and len(mc.temperatures) >= 2
+        else "ideal_solution"
+    )
     finite_entries = finite_temperature_entries_from_mc(
         mc,
         phase_id=f"{material.symbol}-alloy",
         method_signature=signature,
+        free_energy_method=mc_free_energy_method,
     )
     finite_temperature = [entry.model_dump(mode="json") for entry in finite_entries]
     finite_temperature_limitations: list[str] = []
-    if finite_temperature:
+    if finite_temperature and mc_free_energy_method == "ideal_solution":
         finite_temperature_limitations.append(
             "configurational entropy is the ideal-solution value derived from MC composition; "
-            "absolute excess entropy requires thermodynamic integration"
+            "multiple canonical temperatures are needed for thermodynamic integration"
+        )
+    elif finite_temperature:
+        finite_temperature_limitations.append(
+            "canonical free energy uses thermodynamic integration from an ideal high-temperature "
+            "mixing reference; finite-temperature quadrature uncertainty is approximate"
         )
 
     return {

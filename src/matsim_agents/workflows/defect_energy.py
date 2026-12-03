@@ -67,6 +67,63 @@ def evaluate_defect_energy_bundle(
     relaxed = cast(Atoms, ase_read(relaxed_path, index=-1))
     config = DefectConfiguration.model_validate(data["defect_configuration"])
     outcome = DefectOutcome.model_validate(data["defect_outcome"])
+    finite_size_extrapolation = data.get("finite_size_extrapolation")
+    finite_size_source = data.get("finite_size_evidence")
+    charged_evidence = data.get("charged_defect")
+    if finite_size_source is not None:
+        from matsim_agents.core.methods import require_matching_method_signature
+
+        if finite_size_extrapolation is not None:
+            raise ValueError("supply finite_size_evidence or finite_size_extrapolation, not both")
+        if isinstance(finite_size_source, str):
+            finite_size_source = json.loads(
+                (evidence_path.parent / finite_size_source).read_text(encoding="utf-8")
+            )
+        if finite_size_source.get("schema") != "matsim_agents.defect_finite_size_evidence.v1":
+            raise ValueError("finite_size_evidence has an unsupported schema")
+        require_matching_method_signature(
+            data["host_method"],
+            finite_size_source.get("method_signature"),
+            scope="finite-size evidence",
+        )
+        if finite_size_source.get("charge") != 0:
+            raise ValueError("neutral finite-size evidence cannot qualify a charged defect")
+        finite_size_extrapolation = finite_size_source.get("finite_size_extrapolation")
+    if isinstance(charged_evidence, str):
+        charged_report = json.loads(
+            (evidence_path.parent / charged_evidence).read_text(encoding="utf-8")
+        )
+        if charged_report.get("schema") != "matsim_agents.charged_defect_evidence.v1":
+            raise ValueError("charged_defect report has an unsupported schema")
+        charged_evidence = charged_report.get("evidence")
+    thermal_inputs: dict[str, Any] = {}
+    thermal_source = data.get("thermal_evidence")
+    if thermal_source is not None:
+        from matsim_agents.core.methods import require_matching_method_signature
+        from matsim_agents.workflows.defect_thermal import (
+            DefectThermalEvidence,
+            thermal_structure_sha256,
+        )
+
+        if isinstance(thermal_source, str):
+            thermal_path = evidence_path.parent / thermal_source
+            thermal_source = json.loads(thermal_path.read_text(encoding="utf-8"))
+        thermal_evidence = DefectThermalEvidence.model_validate(thermal_source)
+        require_matching_method_signature(
+            data["host_method"],
+            thermal_evidence.method_signature,
+            scope="defect thermal evidence",
+        )
+        if thermal_evidence.host.structure_sha256 != thermal_structure_sha256(parent):
+            raise ValueError("thermal host evidence does not match the host structure")
+        if thermal_evidence.defect.structure_sha256 != thermal_structure_sha256(relaxed):
+            raise ValueError("thermal defect evidence does not match the relaxed structure")
+        thermal_inputs = thermal_evidence.defect_energy_inputs()
+        conflicting = set(thermal_inputs) & set(data)
+        if conflicting:
+            raise ValueError(
+                f"thermal_evidence conflicts with top-level bundle fields: {sorted(conflicting)}"
+            )
     result = classified_defect_formation_energy(
         parent,
         relaxed,
@@ -82,22 +139,28 @@ def evaluate_defect_energy_bundle(
         defect_magnetic=_magnetic_evidence(data.get("defect_magnetic"), relaxed),
         charge=data.get("charge", 0),
         finite_size_correction_eV=data.get("finite_size_correction_eV", 0.0),
-        finite_size_extrapolation=data.get("finite_size_extrapolation"),
+        finite_size_extrapolation=finite_size_extrapolation,
         electronic_smearing_correction_eV=data.get("electronic_smearing_correction_eV", 0.0),
-        temperature_K=data.get("temperature_K"),
-        host_vibrational_frequencies_hz=data.get("host_vibrational_frequencies_hz"),
-        defect_vibrational_frequencies_hz=data.get("defect_vibrational_frequencies_hz"),
+        temperature_K=thermal_inputs.get("temperature_K", data.get("temperature_K")),
+        host_vibrational_frequencies_hz=thermal_inputs.get(
+            "host_vibrational_frequencies_hz", data.get("host_vibrational_frequencies_hz")
+        ),
+        defect_vibrational_frequencies_hz=thermal_inputs.get(
+            "defect_vibrational_frequencies_hz", data.get("defect_vibrational_frequencies_hz")
+        ),
         host_vibrational_free_energy_eV=data.get("host_vibrational_free_energy_eV"),
         defect_vibrational_free_energy_eV=data.get("defect_vibrational_free_energy_eV"),
-        reservoir_vibrational_free_energy_eV_by_species=data.get(
-            "reservoir_vibrational_free_energy_eV_by_species"
+        reservoir_vibrational_free_energy_eV_by_species=thermal_inputs.get(
+            "reservoir_vibrational_free_energy_eV_by_species",
+            data.get("reservoir_vibrational_free_energy_eV_by_species"),
         ),
         host_vibrational_entropy_eV_K=data.get("host_vibrational_entropy_eV_K"),
         defect_vibrational_entropy_eV_K=data.get("defect_vibrational_entropy_eV_K"),
-        reservoir_vibrational_entropy_eV_K_by_species=data.get(
-            "reservoir_vibrational_entropy_eV_K_by_species"
+        reservoir_vibrational_entropy_eV_K_by_species=thermal_inputs.get(
+            "reservoir_vibrational_entropy_eV_K_by_species",
+            data.get("reservoir_vibrational_entropy_eV_K_by_species"),
         ),
-        charged_evidence=data.get("charged_defect"),
+        charged_evidence=charged_evidence,
     )
     report = {
         "schema": "matsim_agents.defect_formation_energy.v1",

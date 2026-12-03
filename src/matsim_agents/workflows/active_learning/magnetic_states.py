@@ -49,7 +49,9 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
         enumeration_complete = (
             True
             if magnetic_site_count == 0
-            else enumeration_limit > 0 and (1 << (magnetic_site_count - 1)) <= enumeration_limit
+            else enumeration_limit > 0
+            and bool(alternatives)
+            and alternatives[0].provenance.get("enumeration_complete") is True
         )
         if missing:
             log.info("candidate %s has no %s state", candidate.candidate_id, ", ".join(missing))

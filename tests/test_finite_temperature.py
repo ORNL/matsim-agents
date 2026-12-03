@@ -148,6 +148,48 @@ def test_mc_samples_are_not_relabelled_at_other_temperatures():
         rank_finite_temperature_phases((*sampled, *endmembers), (450.0,))
 
 
+def test_canonical_monte_carlo_thermodynamic_integration():
+    composition = {"Fe": 0.5, "Cr": 0.5}
+    entropy = ideal_solution_configurational_entropy_eV_per_atom_K(composition)
+    mc = SimpleNamespace(
+        settings=SimpleNamespace(ensemble="canonical"),
+        temperatures=[
+            SimpleNamespace(
+                temperature_K=500.0,
+                composition=composition,
+                energy_mean_eV_atom=0.0,
+                energy_stderr_eV_atom=0.01,
+            ),
+            SimpleNamespace(
+                temperature_K=1000.0,
+                composition=composition,
+                energy_mean_eV_atom=0.0,
+                energy_stderr_eV_atom=0.01,
+            ),
+        ],
+    )
+
+    entries = finite_temperature_entries_from_mc(
+        mc,
+        phase_id="ideal",
+        method_signature="pair-model:test",
+        free_energy_method="thermodynamic_integration",
+    )
+
+    assert all(entry.free_energy_method == "thermodynamic_integration" for entry in entries)
+    for entry in entries:
+        assert entry.free_energy_eV_per_atom == pytest.approx(-entry.temperature_K * entropy)
+        assert entry.free_energy_uncertainty_eV_per_atom >= 0
+    mc.settings = SimpleNamespace(ensemble="semigrand")
+    with pytest.raises(ValueError, match="requires canonical Monte Carlo"):
+        finite_temperature_entries_from_mc(
+            mc,
+            phase_id="semi-grand",
+            method_signature="pair-model:test",
+            free_energy_method="thermodynamic_integration",
+        )
+
+
 def test_negative_configurational_entropy_is_rejected():
     with pytest.raises(ValueError, match="nonnegative"):
         _entry("A", -1.0, entropy=-1e-4)

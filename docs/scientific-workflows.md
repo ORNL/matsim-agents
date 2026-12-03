@@ -96,6 +96,44 @@ contribution ID to every model turn.
 licensed VASP binary, POTCAR library, QE pseudopotentials, or a particular MLIP
 checkpoint is installed at a site.
 
+## Defect and finite-temperature evidence
+
+Defect formation-energy inputs can reference producer reports rather than copying
+correction fields by hand:
+
+- `matsim-agents defects charged-evidence qe-charged-input.json` reads host QE
+  band-edge output and aligned host/defect potential cubes. The manifest must
+  explicitly supply dielectric constant, Fermi level, planar axis, bulk-like
+  grid indices and cube-unit conversion. The generated report is isotropic
+  Makov-Payne plus planar mean alignment, not an anisotropic Freysoldt solver.
+- `matsim-agents defects finite-size-evidence neutral-samples.json` fits
+  `E_inf + A/L` from at least two explicitly converged, same-method, same-series
+  neutral-defect samples. The defect-energy bundle rejects a sample that does
+  not match the evaluated cell and formation energy.
+- `matsim-agents defects formation-energy bundle.json` can consume those reports
+  and a `thermal_evidence` report. The thermal producer uses
+  `produce_defect_thermal_evidence` with one method-matched DFT force callback,
+  relaxed host/defect structures and unary reservoir structures. It refuses
+  incomplete or unstable spectra and reports Gamma-point harmonic evidence.
+  `dft_backend_forces_fn` adapts the QE backend and an allocated
+  `ProcessLaunch`; call `plan_defect_thermal_calculations` before dispatch to
+  estimate force calls. The callback does not relax structures implicitly.
+- `matsim-agents thermodynamics finite-temperature entries.json` ranks phases
+  and, when `target_formula` is provided, computes a target hull. MC-derived
+  entries must be evaluated at their sampled temperatures and use measured
+  compositions; ideal-solution entropy remains an approximation. The alloy
+  workflow currently fits a two-shell pair model; excess entropy still needs
+  thermodynamic integration or a more expressive, validated Hamiltonian.
+- `matsim-agents numerical-convergence run CONFIG.yaml --stage plan|submit|retry|collect|analyse`
+  exposes the restartable QE convergence workflow. Scheduler stages require a
+  job manifest. Campaigns still consume qualified reports explicitly; they do
+  not silently launch extra DFT jobs.
+
+Spin-spiral and DLM request models preserve their required parameters, but their
+`require_backend_support()` methods fail explicitly: no qualified execution or
+ensemble free-energy backend is available. The QE magnetic writer rejects
+vector configurations rather than translating them into collinear inputs.
+
 ### Bounded Perlmutter numerical qualification
 
 `deployments/perlmutter/jobs/job-qualify-real-models-perlmutter.sh` runs

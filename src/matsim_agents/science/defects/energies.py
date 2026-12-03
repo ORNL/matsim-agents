@@ -364,7 +364,11 @@ def classified_defect_formation_energy(
         raise ValueError(
             "explicit vibrational entropies require explicit host/defect free energies"
         )
-    if reservoir_vibrational_entropy_eV_K_by_species is not None and not host_entropy_supplied:
+    if (
+        reservoir_vibrational_entropy_eV_K_by_species is not None
+        and not host_entropy_supplied
+        and not frequency_lists_supplied
+    ):
         raise ValueError("reservoir vibrational entropy requires host and defect entropies")
 
     if full_free_energies_supplied:
