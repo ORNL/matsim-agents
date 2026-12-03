@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
 from matsim_agents.backends.dft.vasp_io import (
+    parse_incar_assignments,
     parse_vasp_workdir,
     prepare_vasp_workdir,
 )
@@ -130,26 +131,33 @@ def _restore_vasp_input_order(
 
 
 def _effective_vasp_incar_values(template: Any, extra: Any) -> dict[str, str]:
-    values: dict[str, str] = {}
-
-    def parse_assignments(text: str) -> None:
-        for line in text.splitlines():
-            line = line.split("#", 1)[0].split("!", 1)[0]
-            for assignment in line.split(";"):
-                if "=" not in assignment:
-                    continue
-                key, value = assignment.split("=", 1)
-                values[key.strip().upper()] = value.strip()
-
+    """Tags of the INCAR that ``write_incar`` renders: overrides replace template assignments."""
     try:
-        path = os.fspath(template)
-        with open(path, encoding="utf-8") as handle:
-            parse_assignments(handle.read())
+        with open(os.fspath(template), encoding="utf-8") as handle:
+            values = parse_incar_assignments(handle.read())
     except (OSError, TypeError):
-        pass
+        values = {}
     for key, value in (extra or {}).items():
-        parse_assignments(f"{key}={value}")
+        values.update(parse_incar_assignments(f"{key}={value}"))
     return values
+
+
+def vasp_job_incar(
+    config_extra: Any, job_extra: Any, magnetic_incar: dict[str, object]
+) -> dict[str, object]:
+    """Merge INCAR overrides for one job: config, then job, then the magnetic state.
+
+    A spin-polarized magnetic state needs per-site moments in the output, so ``LORBIT = 11`` is
+    requested unless the configuration or the job sets ``LORBIT`` itself (a value below 10 is
+    then refused by the INCAR guard rather than replaced).
+    """
+    merged: dict[str, object] = {**(config_extra or {}), **(job_extra or {})}
+    if magnetic_incar.get("ISPIN") == 2 and not any(
+        str(key).strip().upper() == "LORBIT" for key in merged
+    ):
+        merged["LORBIT"] = 11
+    merged.update(magnetic_incar)
+    return merged
 
 
 def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
@@ -250,11 +258,7 @@ class VASPBackend:
         cfg = self.cfg
         magnetic_incar = vasp_magnetic_incar(spec.magnetic_config, spec.atoms)
         launch = spec.require_launch()
-        extra_incar = {
-            **(cfg.extra_incar or {}),
-            **(spec.extra or {}),
-            **magnetic_incar,
-        }
+        extra_incar = vasp_job_incar(cfg.extra_incar, spec.extra, magnetic_incar)
 
         if spec.magnetic_config is not None:
             _validate_effective_vasp_incar(cfg.incar_template, extra_incar)
