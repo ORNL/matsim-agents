@@ -4,6 +4,7 @@ import pytest
 
 from matsim_agents.science.thermodynamics.finite_temperature import (
     FiniteTemperatureEntry,
+    finite_temperature_hull,
     rank_finite_temperature_phases,
 )
 
@@ -11,7 +12,7 @@ from matsim_agents.science.thermodynamics.finite_temperature import (
 def _entry(phase_id, static, entropy=0.0, frequencies=()):
     return FiniteTemperatureEntry(
         phase_id=phase_id,
-        formula="A",
+        formula="Fe",
         method_signature="mlip:test",
         temperature_K=0.0,
         static_energy_eV_per_atom=static,
@@ -32,6 +33,17 @@ def test_finite_temperature_ranking_is_method_consistent():
     assert ranking.ground_state_by_temperature[0] == pytest.approx((0.0, "A", -1.0), abs=1e-12)
     assert ranking.ground_state_by_temperature[1][1] == "B"
     assert ranking.free_energy_by_temperature
+
+
+def test_finite_temperature_hull_returns_target_decomposition():
+    entries = (
+        _entry("A", -1.0),
+        _entry("B", -0.9),
+    )
+    hull = finite_temperature_hull(entries, (0.0, 300.0), "Fe")
+    assert hull.target_formula == "Fe"
+    assert len(hull.points) == 2
+    assert hull.points[0].target_free_energy_eV_per_atom == pytest.approx(-1.0)
 
 
 def test_negative_configurational_entropy_is_rejected():

@@ -64,6 +64,27 @@ class FiniteTemperatureEntry(BaseModel):
         )
 
 
+class FiniteTemperatureHullPoint(BaseModel):
+    """Convex-hull decomposition and hull distance for one target at one temperature."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    temperature_K: float
+    target_free_energy_eV_per_atom: float
+    energy_above_hull_eV_per_atom: float
+    decomposition: tuple[tuple[str, float], ...]
+
+
+class FiniteTemperatureHull(BaseModel):
+    """Finite-temperature hull evidence for one target composition."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    method_signature: str = Field(min_length=1)
+    target_formula: str = Field(min_length=1)
+    points: tuple[FiniteTemperatureHullPoint, ...]
+
+
 class FiniteTemperatureRanking(BaseModel):
     """Method-consistent ranking of phases over temperatures."""
 
@@ -123,8 +144,103 @@ def rank_finite_temperature_phases(
     )
 
 
+def finite_temperature_hull(
+    entries: Sequence[FiniteTemperatureEntry],
+    temperatures_K: Sequence[float],
+    target_formula: str,
+) -> FiniteTemperatureHull:
+    """Evaluate one target composition on the finite-temperature convex hull."""
+    if not entries:
+        raise ValueError("at least one finite-temperature phase entry is required")
+    method = entries[0].method_signature
+    for entry in entries[1:]:
+        require_matching_method_signature(
+            method,
+            entry.method_signature,
+            scope=f"finite-temperature hull phase {entry.phase_id}",
+        )
+
+    from pymatgen.analysis.phase_diagram import PhaseDiagram
+    from pymatgen.core import Composition
+    from pymatgen.entries.computed_entries import ComputedEntry
+
+    target = Composition(target_formula)
+    temperatures = tuple(sorted(set(float(value) for value in temperatures_K)))
+    if not temperatures:
+        raise ValueError("at least one temperature is required")
+    if any(not math.isfinite(value) or value < 0 for value in temperatures):
+        raise ValueError("temperatures must be finite and nonnegative")
+
+    points: list[FiniteTemperatureHullPoint] = []
+    for temperature in temperatures:
+        at_temperature = [
+            entry.model_copy(update={"temperature_K": temperature}) for entry in entries
+        ]
+        hull_entries = []
+        target_free = None
+        for entry in at_temperature:
+            composition = Composition(entry.formula)
+            free_eV = entry.free_energy_eV_per_atom
+            hull_entries.append(
+                ComputedEntry(composition, free_eV * composition.num_atoms, entry_id=entry.phase_id)
+            )
+            if composition.reduced_composition == target.reduced_composition:
+                target_free = min(
+                    target_free if target_free is not None else free_eV,
+                    free_eV,
+                )
+        if target_free is None:
+            raise ValueError("target composition is absent from finite-temperature entries")
+
+        target_entry = ComputedEntry(
+            target,
+            target_free * target.num_atoms,
+            entry_id="target",
+        )
+        hull_entries.append(target_entry)
+        diagram = PhaseDiagram(hull_entries)
+        decomposition, distance = diagram.get_decomp_and_e_above_hull(target_entry)
+        if decomposition is None:
+            raise ValueError("target decomposition is unavailable")
+        if distance is None:
+            raise ValueError("target hull distance is unavailable")
+        decomposition_rows = tuple(
+            sorted(
+                (
+                    str(
+                        getattr(product, "entry_id", None)
+                        or getattr(
+                            getattr(product, "composition", None),
+                            "reduced_formula",
+                            "unknown",
+                        )
+                    ),
+                    float(fraction),
+                )
+                for product, fraction in decomposition.items()
+            )
+        )
+        points.append(
+            FiniteTemperatureHullPoint(
+                temperature_K=temperature,
+                target_free_energy_eV_per_atom=target_free,
+                energy_above_hull_eV_per_atom=float(distance),
+                decomposition=decomposition_rows,
+            )
+        )
+
+    return FiniteTemperatureHull(
+        method_signature=method,
+        target_formula=target.reduced_formula,
+        points=tuple(points),
+    )
+
+
 __all__ = [
     "FiniteTemperatureEntry",
+    "FiniteTemperatureHull",
+    "FiniteTemperatureHullPoint",
     "FiniteTemperatureRanking",
+    "finite_temperature_hull",
     "rank_finite_temperature_phases",
 ]
