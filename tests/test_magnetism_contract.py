@@ -171,6 +171,18 @@ def test_spin_spiral_and_dlm_requests_are_explicit_but_not_executable():
 
     assert execute_spin_spiral(spiral, QualifiedBackend())["q"] == [0.0, 0.25, 0.0]
     assert execute_dlm(dlm, QualifiedBackend())["temperature_K"] == 600.0
+
+    class NonFiniteBackend:
+        def execute_spin_spiral(self, request):
+            return {"value": float("nan")}
+
+        def execute_dlm(self, request):
+            return {"value": {1, 2}}
+
+    with pytest.raises(ValueError, match="not finite JSON data"):
+        execute_spin_spiral(spiral, NonFiniteBackend())
+    with pytest.raises(ValueError, match="not finite JSON data"):
+        execute_dlm(dlm, NonFiniteBackend())
     with pytest.raises(NotImplementedError):
         execute_spin_spiral(spiral, object())
     with pytest.raises(NotImplementedError):

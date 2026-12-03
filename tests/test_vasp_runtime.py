@@ -6,10 +6,12 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from ase import Atoms
 
 from matsim_agents.backends.dft.config import VASPConfig
-from matsim_agents.backends.dft.vasp import vasp_magnetic_incar
+from matsim_agents.backends.dft.vasp import vasp_magmoms, vasp_magnetic_incar
 from matsim_agents.workflows.relaxation import DFTBackendConfig
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,6 +123,38 @@ def test_vasp_collinear_magnetic_incar_mapping():
     )
     with pytest.raises(NotImplementedError, match="vector magnetic moments"):
         vasp_magnetic_incar(vector)
+
+
+def test_vasp_magnetic_moments_follow_atom_identity_and_poscar_order():
+    atoms = Atoms(
+        "FeOFe",
+        positions=((0.0, 0.0, 0.0), (1.0, 1.0, 1.0), (2.0, 2.0, 2.0)),
+        cell=(5.0, 5.0, 5.0),
+        pbc=True,
+    )
+    atoms.set_array("atom_id", np.asarray((11, 12, 13), dtype=int))
+    config = SimpleNamespace(
+        magnetism_model="collinear",
+        initial_moment_vectors_muB=None,
+        spin_polarized=True,
+        atom_ids=(11, 12, 13),
+        initial_moments_muB=(2.0, 0.0, -2.0),
+    )
+
+    incar = vasp_magnetic_incar(config, atoms)
+    assert incar["MAGMOM"] == "2 -2 0"
+
+    poscar_moments = np.asarray((2.0, -2.0, 0.0))
+    assert np.allclose(vasp_magmoms(_MomentAtoms(poscar_moments), atoms), (2.0, 0.0, -2.0))
+
+
+class _MomentAtoms:
+    def __init__(self, moments):
+        self.arrays = {"magmoms": np.asarray(moments)}
+        self.calc = None
+
+    def __len__(self):
+        return len(self.arrays["magmoms"])
 
 
 def test_config_runtime_fields_are_optional_and_propagated(tmp_path):

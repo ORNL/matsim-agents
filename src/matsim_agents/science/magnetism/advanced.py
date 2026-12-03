@@ -59,6 +59,18 @@ class SpinSpiralRequest(BaseModel):
         )
 
 
+def _validate_json_evidence(evidence: object, kind: str) -> dict:
+    if not isinstance(evidence, dict):
+        raise ValueError(f"qualified {kind} backend must return a JSON object")
+    try:
+        import json
+
+        json.dumps(evidence, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"qualified {kind} backend evidence is not finite JSON data") from exc
+    return evidence
+
+
 def execute_spin_spiral(request: SpinSpiralRequest, backend: object) -> dict:
     """Execute a spin-spiral request only through a structurally qualified backend."""
     execute = getattr(backend, "execute_spin_spiral", None)
@@ -67,9 +79,7 @@ def execute_spin_spiral(request: SpinSpiralRequest, backend: object) -> dict:
     if not callable(execute):
         raise AssertionError("spin-spiral backend support check did not fail closed")
     evidence = execute(request)
-    if not isinstance(evidence, dict):
-        raise ValueError("qualified spin-spiral backend must return a JSON object")
-    return evidence
+    return _validate_json_evidence(evidence, "spin-spiral")
 
 
 class DLMEnsembleRequest(BaseModel):
@@ -114,9 +124,7 @@ def execute_dlm(request: DLMEnsembleRequest, backend: object) -> dict:
     if not callable(execute):
         raise AssertionError("DLM backend support check did not fail closed")
     evidence = execute(request)
-    if not isinstance(evidence, dict):
-        raise ValueError("qualified DLM backend must return a JSON object")
-    return evidence
+    return _validate_json_evidence(evidence, "DLM")
 
 
 __all__ = [

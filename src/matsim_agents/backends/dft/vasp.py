@@ -23,7 +23,15 @@ if TYPE_CHECKING:
     from matsim_agents.backends.dft.config import VASPConfig
 
 
-def vasp_magnetic_incar(config: Any | None) -> dict[str, object]:
+def _vasp_poscar_indices(atoms: Any) -> Any:
+    """POSCAR indices used by ASE write_vasp(..., sort=True)."""
+    import numpy as np
+
+    symbols = np.asarray(atoms.get_chemical_symbols(), dtype=str)
+    return np.argsort(symbols, kind="stable")
+
+
+def vasp_magnetic_incar(config: Any | None, atoms: Any | None = None) -> dict[str, object]:
     """Map a validated collinear magnetic configuration to VASP INCAR overrides."""
     if config is None:
         return {}
@@ -40,13 +48,29 @@ def vasp_magnetic_incar(config: Any | None) -> dict[str, object]:
 
     moments = getattr(config, "initial_moments_muB", None)
     if moments is None:
-        moments = getattr(config, "qe_starting_magnetization", None)
-    if moments is None or len(moments) != atom_count:
+        raise ValueError(
+            "collinear VASP magnetic config requires explicit initial_moments_muB; "
+            "qe_starting_magnetization is a QE polarization fraction"
+        )
+    if len(moments) != atom_count:
         raise ValueError("collinear VASP magnetic config needs one initial moment per atom")
-    return {"ISPIN": 2, "MAGMOM": " ".join(f"{float(value):.12g}" for value in moments)}
+
+    atom_ids = tuple(getattr(config, "atom_ids", ()))
+    by_id = dict(zip(atom_ids, moments, strict=True))
+    if atoms is None:
+        ordered_moments = tuple(by_id[atom_id] for atom_id in atom_ids)
+    else:
+        if "atom_id" not in getattr(atoms, "arrays", {}):
+            raise ValueError("VASP magnetic config requires atom_id arrays in the input atoms")
+        input_ids = tuple(int(value) for value in atoms.arrays["atom_id"])
+        if set(input_ids) != set(atom_ids) or len(input_ids) != len(atom_ids):
+            raise ValueError("VASP magnetic atom_ids do not match the input atoms")
+        poscar_indices = _vasp_poscar_indices(atoms)
+        ordered_moments = tuple(by_id[input_ids[index]] for index in poscar_indices)
+    return {"ISPIN": 2, "MAGMOM": " ".join(f"{float(value):.12g}" for value in ordered_moments)}
 
 
-def vasp_magmoms(atoms: Any) -> Any | None:
+def vasp_magmoms(atoms: Any, input_atoms: Any | None = None) -> Any | None:
     """Read collinear moments from ASE calculator results or atom arrays."""
     import numpy as np
 
@@ -60,7 +84,15 @@ def vasp_magmoms(atoms: Any) -> Any | None:
     moments = np.asarray(raw, dtype=float)
     if moments.shape != (len(atoms),):
         return None
-    return moments
+    if input_atoms is None:
+        return moments
+    if "atom_id" not in getattr(input_atoms, "arrays", {}):
+        return moments
+    poscar_indices = _vasp_poscar_indices(input_atoms)
+
+    inverse = np.empty(len(poscar_indices), dtype=int)
+    inverse[poscar_indices] = np.arange(len(poscar_indices))
+    return moments[inverse]
 
 
 class VASPBackend:
@@ -74,8 +106,8 @@ class VASPBackend:
 
     def run_one(self, spec: DFTJobSpec) -> DFTResult:
         cfg = self.cfg
+        magnetic_incar = vasp_magnetic_incar(spec.magnetic_config, spec.atoms)
         launch = spec.require_launch()
-        magnetic_incar = vasp_magnetic_incar(spec.magnetic_config)
         extra_incar = {
             **(cfg.extra_incar or {}),
             **(spec.extra or {}),
@@ -121,7 +153,7 @@ class VASPBackend:
         parsed = parse_vasp_workdir(spec.work_dir, return_code=rc)
         magmoms = None
         if parsed.final_atoms is not None:
-            magmoms = vasp_magmoms(parsed.final_atoms)
+            magmoms = vasp_magmoms(parsed.final_atoms, spec.atoms)
         return DFTResult(
             backend=self.name,
             work_dir=parsed.work_dir,
