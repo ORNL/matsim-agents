@@ -64,11 +64,18 @@ echo "MPICH GPU-aware MPI: MPICH_GPU_SUPPORT_ENABLED=${MPICH_GPU_SUPPORT_ENABLED
 echo "=========================================="
 
 if [[ -n "${SLURM_JOB_ID:-}" ]]; then
-  exec srun -n "${NRANKS}" --ntasks-per-node="${NRANKS}" -c "${OMP_NUM_THREADS}" \
-       --gpus-per-task=1 --gpu-bind=closest --cpu-bind=cores \
-       "${PW_BIN}" -in "${INPUT}" "$@"
+  RUNNER=(srun -n "${NRANKS}" --ntasks-per-node="${NRANKS}" -c "${OMP_NUM_THREADS}" \
+    --gpus-per-task=1 --gpu-bind=closest --cpu-bind=cores)
 else
-  exec srun -N1 -n "${NRANKS}" --ntasks-per-node="${NRANKS}" -c "${OMP_NUM_THREADS}" \
-       --gpus-per-task=1 --gpu-bind=closest --cpu-bind=cores \
-       "${PW_BIN}" -in "${INPUT}" "$@"
+  RUNNER=(srun -N1 -n "${NRANKS}" --ntasks-per-node="${NRANKS}" -c "${OMP_NUM_THREADS}" \
+    --gpus-per-task=1 --gpu-bind=closest --cpu-bind=cores)
+fi
+
+if [[ -n "${MATSIM_QE_GPU_TELEMETRY_DIR:-}" ]]; then
+  source "${REPO}/deployments/common/qe_gpu_telemetry.sh"
+  telemetry_log="${MATSIM_QE_GPU_TELEMETRY_DIR}/pw-${SLURM_JOB_ID:-local}-${BASHPID}.log"
+  qe_gpu_telemetry_exec perlmutter "${telemetry_log}" \
+    "${RUNNER[@]}" "${PW_BIN}" -in "${INPUT}" "$@"
+else
+  "${RUNNER[@]}" "${PW_BIN}" -in "${INPUT}" "$@"
 fi

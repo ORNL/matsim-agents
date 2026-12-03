@@ -84,6 +84,10 @@ fi
 
 RUN_DIR="$RUNS_ROOT/al-paper-${CASE}-${SLURM_JOB_ID:-$$}"
 mkdir -p "$RUN_DIR"
+if [[ "$DFT_BACKEND" == "qe" ]]; then
+  export MATSIM_QE_GPU_TELEMETRY_DIR="$RUN_DIR/qe-gpu-telemetry"
+  mkdir -p "$MATSIM_QE_GPU_TELEMETRY_DIR"
+fi
 
 # ── modules & venv (HydraGNN ROCm 7.2.0) ──────────────────────────────────────
 cd "$REPO"

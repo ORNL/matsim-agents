@@ -18,7 +18,9 @@ export PYTHONPATH="$REPO/src:$REPO"
 export MATSIM_QE_LAUNCHER="${MATSIM_QE_LAUNCHER:-bash $REPO/deployments/frontier/launchers/run-pw-gpu-frontier.sh}"
 export MATSIM_QE_PSEUDO_DIR="${MATSIM_QE_PSEUDO_DIR:-$REPO/external/quantum-espresso/src/pseudo}"
 OUT="${VALIDATION_OUTPUT_DIR:-$REPO/.hpc-build/frontier/runtime-validation/${SLURM_JOB_ID:-local}}"
+export MATSIM_QE_GPU_TELEMETRY_DIR="$OUT/qe-gpu-telemetry"
 PY="${MATSIM_FRONTIER_VENV:-$REPO/.venv}/bin/python"
+mkdir -p "$MATSIM_QE_GPU_TELEMETRY_DIR"
 
 status=0
 for phase in allocation qe; do

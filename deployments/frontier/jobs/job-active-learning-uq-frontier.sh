@@ -45,7 +45,9 @@ fi
 
 RUN_DIR=$PROJ/runs/active-learning-uq-$SLURM_JOB_ID
 OUTPUT_DIR=$RUN_DIR/outputs
+export MATSIM_QE_GPU_TELEMETRY_DIR="$RUN_DIR/qe-gpu-telemetry"
 mkdir -p "$RUN_DIR" "$OUTPUT_DIR"
+mkdir -p "$MATSIM_QE_GPU_TELEMETRY_DIR"
 
 # ── modules & conda env ──────────────────────────────────────────────────────
 source /sw/frontier/miniforge3/23.11.0-0/etc/profile.d/conda.sh

@@ -23,6 +23,8 @@ export PYTHONPATH="$REPO/src:$REPO"
 export MATSIM_QE_LAUNCHER="${MATSIM_QE_LAUNCHER:-bash $REPO/deployments/perlmutter/launchers/run-pw-gpu-perlmutter.sh}"
 export MATSIM_QE_PSEUDO_DIR="${MATSIM_QE_PSEUDO_DIR:-$REPO/external/quantum-espresso/src/pseudo}"
 OUT="${VALIDATION_OUTPUT_DIR:-$REPO/.hpc-build/perlmutter/runtime-validation/${SLURM_JOB_ID:-local}}"
+export MATSIM_QE_GPU_TELEMETRY_DIR="$OUT/qe-gpu-telemetry"
+mkdir -p "$MATSIM_QE_GPU_TELEMETRY_DIR"
 
 status=0
 for phase in allocation qe; do

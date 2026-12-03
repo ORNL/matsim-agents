@@ -77,6 +77,9 @@ set -e
 
 export MPICH_GPU_SUPPORT_ENABLED=1
 export OMP_TARGET_OFFLOAD="${OMP_TARGET_OFFLOAD:-DEFAULT}"
+if [[ -n "${MATSIM_QE_GPU_TELEMETRY_DIR:-}" ]]; then
+  export OMP_TARGET_OFFLOAD=MANDATORY
+fi
 
 echo "=========================================="
 echo "QE pw.x GPU run on Frontier"
@@ -88,14 +91,19 @@ echo "MPI ranks:   ${NRANKS}    OMP threads/rank: ${OMP_NUM_THREADS}"
 echo "=========================================="
 
 if [[ -n "${SLURM_JOB_ID:-}" ]]; then
-  # Inside an allocation: srun directly.
-  exec srun -n "${NRANKS}" -c "${OMP_NUM_THREADS}" --threads-per-core=1 --cpu-bind=cores \
-       --gpus-per-node=8 --gpu-bind=closest \
-       "${PW_BIN}" -in "${INPUT}" "$@"
+  RUNNER=(srun -n "${NRANKS}" -c "${OMP_NUM_THREADS}" --threads-per-core=1 --cpu-bind=cores \
+    --gpus-per-node=8 --gpu-bind=closest)
 else
-  # Stand-alone invocation outside an allocation: assume the caller already
-  # acquired one (e.g. `salloc -N1 -p batch -A mat746 ...`).
-  exec srun -N1 -n "${NRANKS}" -c "${OMP_NUM_THREADS}" --threads-per-core=1 --cpu-bind=cores \
-       --gpus-per-node=8 --gpu-bind=closest \
-       "${PW_BIN}" -in "${INPUT}" "$@"
+  RUNNER=(srun -N1 -n "${NRANKS}" -c "${OMP_NUM_THREADS}" --threads-per-core=1 --cpu-bind=cores \
+    --gpus-per-node=8 --gpu-bind=closest)
+fi
+
+if [[ -n "${MATSIM_QE_GPU_TELEMETRY_DIR:-}" ]]; then
+  # Test jobs set this directory to require observed activity, not just GPU allocation.
+  source "${REPO}/deployments/common/qe_gpu_telemetry.sh"
+  telemetry_log="${MATSIM_QE_GPU_TELEMETRY_DIR}/pw-${SLURM_JOB_ID:-local}-${BASHPID}.log"
+  qe_gpu_telemetry_exec frontier "${telemetry_log}" \
+    "${RUNNER[@]}" "${PW_BIN}" -in "${INPUT}" "$@"
+else
+  "${RUNNER[@]}" "${PW_BIN}" -in "${INPUT}" "$@"
 fi

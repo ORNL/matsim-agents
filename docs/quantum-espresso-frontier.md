@@ -146,6 +146,12 @@ The launcher loads the same module stack as the build, sets
 `pw.x` with `-n8 -c7 --gpus-per-node=8 --gpu-bind=closest` (one MPI rank
 per GCD, 7 cores/rank).
 
+GPU-backed QE test jobs set `MATSIM_QE_GPU_TELEMETRY_DIR`. The launcher then
+samples `rocm-smi` during every QE step and fails if no nonzero GPU utilization
+or device-memory activity is observed. Multi-node validation samples one
+telemetry task on each allocated node. Telemetry logs are kept beside the
+test's run artifacts; CPU-only replay/unit tests do not claim GPU execution.
+
 Override defaults with env vars: `PW_BIN`, `QE_PREFIX`, `NRANKS`,
 `OMP_NUM_THREADS`, `OMP_TARGET_OFFLOAD`.
 

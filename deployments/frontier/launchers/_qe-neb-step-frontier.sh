@@ -84,7 +84,7 @@ fi
 echo "[qe-neb-step] assigned_nodes=${MATSIM_ASSIGNED_NODES:-scheduler-selected}" \
   "placed_devices=${MATSIM_DEVICE_MASK:-all}"
 echo "[qe-neb-step] srun ${STEP_SHARE[*]} -N 1 -n ${RANKS} ${GPU_ARGS[*]} ${NEB_BIN} $*"
-exec srun \
+RUNNER=(srun \
   "${STEP_SHARE[@]}" \
   "${NODE_ARGS[@]}" \
   -N 1 \
@@ -92,4 +92,12 @@ exec srun \
   -c "${THREADS_PER_RANK}" \
   "${GPU_ARGS[@]}" \
   "${STEP_ENV[@]}" \
-  "${NEB_BIN}" "$@"
+  "${NEB_BIN}" "$@")
+if [[ -n "${MATSIM_QE_GPU_TELEMETRY_DIR:-}" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  source "${SCRIPT_DIR}/../../common/qe_gpu_telemetry.sh"
+  telemetry_log="${MATSIM_QE_GPU_TELEMETRY_DIR}/neb-${SLURM_JOB_ID:-local}-${BASHPID}.log"
+  qe_gpu_telemetry_exec frontier "${telemetry_log}" "${RUNNER[@]}"
+else
+  "${RUNNER[@]}"
+fi

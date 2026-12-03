@@ -234,6 +234,11 @@ ready-to-submit Slurm jobs that mirror the Frontier set:
 | `launch-test-singlenode-resume-perlmutter.sh` | Resumes a partial single-node sweep. Optional `RESUME_AFTER_JOBID=<jid>` blocks until the in-flight job clears; `RESUME_MODELS="A,B"` whitelists. |
 | `run-vasp-gpu-perlmutter.sh` | VASP GPU launcher used by `MATSIM_VASP_LAUNCHER`. Sources `perlmutter-module-stack.sh` (`load_perlmutter_modules_nvidia`), enables `MPICH_GPU_SUPPORT_ENABLED=1`, `srun`s with `--gpus-per-node=4 --gpu-bind=closest`, defaults to 4 ranks × 16 OMP threads. Reads `VASP_VARIANT=std\|gam\|ncl`, `VASP_BIN`, `NRANKS`, `OMP_NUM_THREADS`, `GPUS_PER_NODE`. Multi-node-ready (works in any `salloc`/`sbatch` allocation, adds `-N1` only when run outside Slurm). |
 
+QE GPU test jobs set `MATSIM_QE_GPU_TELEMETRY_DIR`; the launcher samples
+`nvidia-smi` during each QE step and fails if no GPU utilization or device
+memory use is observed. Multi-node tests sample each allocated node and retain
+the per-step logs under that directory.
+
 ### `deployments/perlmutter/smoke-tests/`
 | Script | Purpose |
 |---|---|

@@ -42,7 +42,9 @@ export MATSIM_ALLOW_TEMPLATE_CONFIG=1
 [[ ! -f "$AL_CONFIG" ]] && { echo "ERROR: missing $AL_CONFIG" >&2; exit 2; }
 
 RUN_DIR="$RUNS_ROOT/al-qe-portability-${SLURM_JOB_ID:-$$}"
+export MATSIM_QE_GPU_TELEMETRY_DIR="$RUN_DIR/qe-gpu-telemetry"
 mkdir -p "$RUN_DIR"
+mkdir -p "$MATSIM_QE_GPU_TELEMETRY_DIR"
 
 # ── backends ──────────────────────────────────────────────────────────────────
 # MLIP_CONFIG (optional) is a YAML with an `mlip:` block that replaces the AL

@@ -52,7 +52,9 @@ QE_PSEUDO_DIR=${MATSIM_QE_PSEUDO_DIR:-$REPO/external/quantum-espresso/src/pseudo
 
 RUN_DIR=$RUNS_ROOT/mace-warmstart-$SLURM_JOB_ID
 WARMSTART_DIR=$RUN_DIR/mace-warmstart
+export MATSIM_QE_GPU_TELEMETRY_DIR="$RUN_DIR/qe-gpu-telemetry"
 mkdir -p "$RUN_DIR" "$WARMSTART_DIR"
+mkdir -p "$MATSIM_QE_GPU_TELEMETRY_DIR"
 
 # ── modules ──────────────────────────────────────────────────────────────────
 source "$REPO/deployments/perlmutter/setup/perlmutter-module-stack.sh"
