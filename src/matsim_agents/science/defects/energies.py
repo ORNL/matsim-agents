@@ -87,6 +87,7 @@ class ClassifiedDefectEnergy:
     formation_free_energy_eV_by_vertex: tuple[tuple[str, float], ...] = ()
     formation_free_energy_min_eV: float | None = None
     formation_free_energy_max_eV: float | None = None
+    temperature_K: float | None = None
     magnetic_verdict: str = "not_assessed"
     magnetic_reasons: tuple[str, ...] = ()
 
@@ -194,6 +195,12 @@ def classified_defect_formation_energy(
     temperature_K: float | None = None,
     host_vibrational_frequencies_hz: Sequence[float] | None = None,
     defect_vibrational_frequencies_hz: Sequence[float] | None = None,
+    host_vibrational_free_energy_eV: float | None = None,
+    defect_vibrational_free_energy_eV: float | None = None,
+    reservoir_vibrational_free_energy_eV_by_species: Mapping[str, float] | None = None,
+    host_vibrational_entropy_eV_K: float | None = None,
+    defect_vibrational_entropy_eV_K: float | None = None,
+    reservoir_vibrational_entropy_eV_K_by_species: Mapping[str, float] | None = None,
     charged_evidence: object | None = None,
 ) -> ClassifiedDefectEnergy:
     """Formation energy of a converged, classified defect against explicit references.
@@ -300,42 +307,100 @@ def classified_defect_formation_energy(
     elif host_magnetic is not None or defect_magnetic is not None:
         raise ValueError("host_magnetic and defect_magnetic must be given together")
 
-    frequencies_supplied = (
-        host_vibrational_frequencies_hz is not None
-        or defect_vibrational_frequencies_hz is not None
-        or temperature_K is not None
+    full_free_energies_supplied = (
+        host_vibrational_free_energy_eV is not None or defect_vibrational_free_energy_eV is not None
     )
-    if frequencies_supplied:
-        if (
-            temperature_K is None
-            or host_vibrational_frequencies_hz is None
-            or defect_vibrational_frequencies_hz is None
-        ):
-            raise ValueError(
-                "vibrational corrections require temperature_K and both host/defect frequencies"
-            )
-        if not math.isfinite(temperature_K) or temperature_K < 0:
-            raise ValueError("temperature_K must be finite and nonnegative")
+    frequency_lists_supplied = (
+        host_vibrational_frequencies_hz is not None or defect_vibrational_frequencies_hz is not None
+    )
+    correction_requested = (
+        full_free_energies_supplied or frequency_lists_supplied or temperature_K is not None
+    )
+    if full_free_energies_supplied and (
+        host_vibrational_free_energy_eV is None
+        or defect_vibrational_free_energy_eV is None
+        or temperature_K is None
+    ):
+        raise ValueError(
+            "full vibrational corrections require temperature_K and both host/defect free energies"
+        )
+    if frequency_lists_supplied and (
+        temperature_K is None
+        or host_vibrational_frequencies_hz is None
+        or defect_vibrational_frequencies_hz is None
+    ):
+        raise ValueError(
+            "frequency corrections require temperature_K and both complete host/defect spectra"
+        )
 
     vibrational_correction = 0.0
     vibrational_entropy = 0.0
-    if frequencies_supplied:
+    if full_free_energies_supplied:
+        assert host_vibrational_free_energy_eV is not None
+        assert defect_vibrational_free_energy_eV is not None
+        assert temperature_K is not None
+        vibrational_correction = defect_vibrational_free_energy_eV - host_vibrational_free_energy_eV
+        if host_vibrational_entropy_eV_K is not None:
+            vibrational_entropy = host_vibrational_entropy_eV_K
+        if defect_vibrational_entropy_eV_K is not None:
+            if host_vibrational_entropy_eV_K is None:
+                raise ValueError("full defect entropy requires host_vibrational_entropy_eV_K")
+            vibrational_entropy = defect_vibrational_entropy_eV_K - host_vibrational_entropy_eV_K
+
+    if frequency_lists_supplied:
         assert host_vibrational_frequencies_hz is not None
         assert defect_vibrational_frequencies_hz is not None
         assert temperature_K is not None
-        from matsim_agents.science.phonons.thermo import (
-            KB_EV_PER_K,
-            formation_free_energy_eV,
-        )
+        if not math.isfinite(temperature_K) or temperature_K < 0:
+            raise ValueError("temperature_K must be finite and nonnegative")
+        expected_host_modes = 3 * len(parent) - 3
+        expected_defect_modes = 3 * len(relaxed) - 3
+        if len(host_vibrational_frequencies_hz) != expected_host_modes:
+            raise ValueError(
+                f"host spectrum has {len(host_vibrational_frequencies_hz)} modes; "
+                f"expected {expected_host_modes} real 3D bulk modes"
+            )
+        if len(defect_vibrational_frequencies_hz) != expected_defect_modes:
+            raise ValueError(
+                f"defect spectrum has {len(defect_vibrational_frequencies_hz)} modes; "
+                f"expected {expected_defect_modes} real 3D bulk modes"
+            )
+        if any(value <= 0 for value in host_vibrational_frequencies_hz) or any(
+            value <= 0 for value in defect_vibrational_frequencies_hz
+        ):
+            raise ValueError("vibrational spectra must contain stable positive real modes")
 
-        vibrational_correction, vibrational_entropy_kB = formation_free_energy_eV(
-            defect_vibrational_frequencies_hz,
-            host_vibrational_frequencies_hz,
-            temperature_K,
-            n_defect_atoms=len(relaxed),
-            n_perfect_atoms=len(parent),
-        )
-        vibrational_entropy = vibrational_entropy_kB * KB_EV_PER_K
+        from matsim_agents.science.phonons.thermo import harmonic_thermo
+
+        host_thermo = harmonic_thermo(host_vibrational_frequencies_hz, temperature_K)
+        defect_thermo = harmonic_thermo(defect_vibrational_frequencies_hz, temperature_K)
+        vibrational_correction = defect_thermo.free_energy_eV - host_thermo.free_energy_eV
+        vibrational_entropy = defect_thermo.entropy_eV_K - host_thermo.entropy_eV_K
+
+    if correction_requested and change:
+        reservoir_free = reservoir_vibrational_free_energy_eV_by_species
+        if reservoir_free is None:
+            raise ValueError(
+                "stoichiometry-changing defects require species-resolved reservoir "
+                "vibrational free energies"
+            )
+        missing_free = set(change) - set(reservoir_free)
+        if missing_free:
+            raise ValueError(
+                f"reservoir vibrational free energies missing for {sorted(missing_free)}"
+            )
+        for species, count in change.items():
+            vibrational_correction -= count * reservoir_free[species]
+
+        reservoir_entropy = reservoir_vibrational_entropy_eV_K_by_species
+        if reservoir_entropy is not None:
+            missing_entropy = set(change) - set(reservoir_entropy)
+            if missing_entropy:
+                raise ValueError(
+                    f"reservoir vibrational entropies missing for {sorted(missing_entropy)}"
+                )
+            for species, count in change.items():
+                vibrational_entropy -= count * reservoir_entropy[species]
 
     energies = defect_formation_energies(
         parent.get_chemical_symbols(),
@@ -368,7 +433,7 @@ def classified_defect_formation_energy(
             )
     if finite_size_correction == 0 and charged_evidence_typed is None:
         limitations.append(FINITE_SIZE_LIMITATION)
-    if not frequencies_supplied:
+    if not correction_requested:
         limitations.append(THERMAL_LIMITATION)
     if smearing_correction == 0:
         limitations.append(SMEARING_LIMITATION)
@@ -389,6 +454,7 @@ def classified_defect_formation_energy(
         finite_size_correction_eV=finite_size_correction,
         charged_formation_correction_eV=charged_correction,
         vibrational_free_energy_correction_eV=vibrational_correction,
+        temperature_K=temperature_K,
         vibrational_entropy_correction_eV_K=vibrational_entropy,
         electronic_smearing_correction_eV=smearing_correction,
         formation_free_energy_eV_by_vertex=tuple(free_energies.items()),

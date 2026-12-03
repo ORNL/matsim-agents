@@ -86,6 +86,16 @@ def evaluate_defect_energy_bundle(
         temperature_K=data.get("temperature_K"),
         host_vibrational_frequencies_hz=data.get("host_vibrational_frequencies_hz"),
         defect_vibrational_frequencies_hz=data.get("defect_vibrational_frequencies_hz"),
+        host_vibrational_free_energy_eV=data.get("host_vibrational_free_energy_eV"),
+        defect_vibrational_free_energy_eV=data.get("defect_vibrational_free_energy_eV"),
+        reservoir_vibrational_free_energy_eV_by_species=data.get(
+            "reservoir_vibrational_free_energy_eV_by_species"
+        ),
+        host_vibrational_entropy_eV_K=data.get("host_vibrational_entropy_eV_K"),
+        defect_vibrational_entropy_eV_K=data.get("defect_vibrational_entropy_eV_K"),
+        reservoir_vibrational_entropy_eV_K_by_species=data.get(
+            "reservoir_vibrational_entropy_eV_K_by_species"
+        ),
         charged_evidence=data.get("charged_defect"),
     )
     report = {

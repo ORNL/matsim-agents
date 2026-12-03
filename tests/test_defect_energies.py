@@ -103,22 +103,39 @@ def test_explicit_defect_corrections_are_applied_and_reported():
     assert all("smearing" not in text.lower() for text in result.limitations)
 
 
-def test_harmonic_vibrational_correction_is_added_at_temperature():
+def test_explicit_vibrational_free_energies_and_reservoir_terms_are_added():
     relaxed, config = generate_vacancy(PARENT, "p", 10)
     outcome = _prepare(relaxed, config)
-    host_modes = (1e12,) * len(PARENT)
-    defect_modes = (0.8e12,) * len(relaxed)
+    species = PARENT.symbols[10]
     result = _energy(
         relaxed,
         config,
         outcome,
         temperature_K=300.0,
-        host_vibrational_frequencies_hz=host_modes,
-        defect_vibrational_frequencies_hz=defect_modes,
+        host_vibrational_free_energy_eV=-10.0,
+        defect_vibrational_free_energy_eV=-9.5,
+        reservoir_vibrational_free_energy_eV_by_species={species: -0.1},
+        host_vibrational_entropy_eV_K=0.01,
+        defect_vibrational_entropy_eV_K=0.02,
+        reservoir_vibrational_entropy_eV_K_by_species={species: 0.002},
     )
-    assert result.vibrational_free_energy_correction_eV != 0.0
-    assert result.vibrational_entropy_correction_eV_K != 0.0
+    assert result.vibrational_free_energy_correction_eV == pytest.approx(0.4)
+    assert result.vibrational_entropy_correction_eV_K == pytest.approx(0.012)
     assert all("vibrational" not in text.lower() for text in result.limitations)
+
+
+def test_partial_vibrational_spectrum_is_rejected():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    with pytest.raises(ValueError, match="expected .* real 3D bulk modes"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            temperature_K=300.0,
+            host_vibrational_frequencies_hz=(1e12,) * len(PARENT),
+            defect_vibrational_frequencies_hz=(1e12,) * len(relaxed),
+        )
 
 
 def test_charged_defect_evidence_is_added_and_validated():
@@ -162,7 +179,7 @@ def test_charged_and_incomplete_vibrational_evidence_are_rejected():
     outcome = _prepare(relaxed, config)
     with pytest.raises(ValueError, match="charged defects"):
         _energy(relaxed, config, outcome, charge=1)
-    with pytest.raises(ValueError, match="temperature_K and both host/defect frequencies"):
+    with pytest.raises(ValueError, match="species-resolved reservoir vibrational free energies"):
         _energy(relaxed, config, outcome, temperature_K=300.0)
 
 
