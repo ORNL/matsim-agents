@@ -59,6 +59,19 @@ class SpinSpiralRequest(BaseModel):
         )
 
 
+def execute_spin_spiral(request: SpinSpiralRequest, backend: object) -> dict:
+    """Execute a spin-spiral request only through a structurally qualified backend."""
+    execute = getattr(backend, "execute_spin_spiral", None)
+    if not callable(execute):
+        request.require_backend_support()
+    if not callable(execute):
+        raise AssertionError("spin-spiral backend support check did not fail closed")
+    evidence = execute(request)
+    if not isinstance(evidence, dict):
+        raise ValueError("qualified spin-spiral backend must return a JSON object")
+    return evidence
+
+
 class DLMEnsembleRequest(BaseModel):
     """Disordered-local-moment ensemble request; requires a qualified ensemble backend."""
 
@@ -93,9 +106,24 @@ class DLMEnsembleRequest(BaseModel):
         )
 
 
+def execute_dlm(request: DLMEnsembleRequest, backend: object) -> dict:
+    """Execute a DLM request only through a structurally qualified backend."""
+    execute = getattr(backend, "execute_dlm", None)
+    if not callable(execute):
+        request.require_backend_support()
+    if not callable(execute):
+        raise AssertionError("DLM backend support check did not fail closed")
+    evidence = execute(request)
+    if not isinstance(evidence, dict):
+        raise ValueError("qualified DLM backend must return a JSON object")
+    return evidence
+
+
 __all__ = [
     "DLMEnsembleRequest",
+    "execute_dlm",
     "QualifiedDLMBackend",
     "QualifiedSpinSpiralBackend",
     "SpinSpiralRequest",
+    "execute_spin_spiral",
 ]

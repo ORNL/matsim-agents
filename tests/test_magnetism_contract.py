@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 from ase.build import bulk
 
-from matsim_agents.science.magnetism.advanced import DLMEnsembleRequest, SpinSpiralRequest
+from matsim_agents.science.magnetism.advanced import (
+    DLMEnsembleRequest,
+    SpinSpiralRequest,
+    execute_dlm,
+    execute_spin_spiral,
+)
 from matsim_agents.science.magnetism.config import (
     MagneticConfiguration,
     qe_polarization_from_moment,
@@ -156,6 +161,20 @@ def test_spin_spiral_and_dlm_requests_are_explicit_but_not_executable():
         spiral.require_backend_support()
     with pytest.raises(NotImplementedError, match="no qualified backend"):
         dlm.require_backend_support()
+
+    class QualifiedBackend:
+        def execute_spin_spiral(self, request):
+            return {"q": list(request.q_vector_reciprocal_lattice)}
+
+        def execute_dlm(self, request):
+            return {"temperature_K": request.temperature_K}
+
+    assert execute_spin_spiral(spiral, QualifiedBackend())["q"] == [0.0, 0.25, 0.0]
+    assert execute_dlm(dlm, QualifiedBackend())["temperature_K"] == 600.0
+    with pytest.raises(NotImplementedError):
+        execute_spin_spiral(spiral, object())
+    with pytest.raises(NotImplementedError):
+        execute_dlm(dlm, object())
 
     with pytest.raises(ValueError, match="q-vector must be nonzero"):
         SpinSpiralRequest.model_validate(

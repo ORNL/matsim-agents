@@ -19,7 +19,7 @@ which backends can run in the current environment.
 
 | Workflow | Public implementation | Current execution status |
 | --- | --- | --- |
-| Structure relaxation | `matsim-agents relax CONFIG.yaml` | End-to-end for configured MLIP, QE, and VASP environments |
+| Structure relaxation | `matsim-agents relax CONFIG.yaml` | End-to-end for configured MLIP, QE, and VASP environments; VASP collinear magnetic states map to ISPIN/MAGMOM |
 | Active learning | `matsim-agents al run CONFIG.yaml` | End-to-end candidate generation, acquisition, DFT labeling, dataset growth, and optional retraining |
 | Phase exploration | `matsim_agents.workflows.run_phase_exploration` | Programmatic workflow; relaxation and optional AL are composed through callbacks |
 | Agentic investigation | `matsim_agents.workflows.run_investigation` | Programmatic orchestration and persisted hypothesis revision; numerical work is delegated to phase exploration |
@@ -133,6 +133,15 @@ Spin-spiral and DLM request models preserve their required parameters, but their
 `require_backend_support()` methods fail explicitly: no qualified execution or
 ensemble free-energy backend is available. The QE magnetic writer rejects
 vector configurations rather than translating them into collinear inputs.
+
+A structurally qualified spin-spiral or DLM backend can implement the typed
+`execute_spin_spiral()` or `execute_dlm()` protocol. Dispatch refuses an
+unqualified object or a non-JSON result and does not synthesize magnetic evidence.
+VASP can execute validated collinear `MagneticConfiguration` objects by deriving
+`ISPIN` and per-atom `MAGMOM`; noncollinear and spin-orbit objects remain unsupported.
+The transport readiness layer audits EPW, Kubo-Greenwood, ShengBTE, and almaBTE
+executables plus measured cost and remaining budget, but does not imply that an
+external solver is installed or numerically qualified.
 
 ### Bounded Perlmutter numerical qualification
 
