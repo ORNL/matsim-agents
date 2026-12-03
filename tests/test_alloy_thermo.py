@@ -246,3 +246,57 @@ def test_settings_validation():
         MCSettings(temperatures_K=[-1.0])
     with pytest.raises(ValueError):
         MCSettings(temperatures_K=[300], production_sweeps=4, n_blocks=8)
+
+
+def test_ideal_solution_entropy_is_a_limitation_not_a_convergence_problem(monkeypatch):
+    from types import SimpleNamespace
+
+    from matsim_agents.workflows.materials_properties import alloy_stage
+    from matsim_agents.workflows.materials_properties.config import AlloyStage, MaterialSpec
+
+    class MCStub:
+        settings = SimpleNamespace(model_dump=lambda mode: {})
+        temperatures = [
+            SimpleNamespace(
+                temperature_K=300.0,
+                composition={"Fe": 0.5, "Cr": 0.5},
+                energy_mean_eV_atom=0.0,
+            )
+        ]
+        problems = []
+        limitations = []
+        converged = True
+
+        def final_atoms(self, template):
+            return template.copy()
+
+        def model_dump(self, mode, exclude):
+            return {"converged": True}
+
+    model = binary_model(0.0).model_copy(update={"e0_eV": 0.0})
+    fit = SimpleNamespace(
+        model=model,
+        model_dump=lambda mode: {"converged": True},
+        converged=True,
+        problems=[],
+        limitations=[],
+    )
+    monkeypatch.setattr(alloy_stage, "fit_pair_model", lambda *args, **kwargs: fit)
+    monkeypatch.setattr(alloy_stage, "run_monte_carlo", lambda *args, **kwargs: MCStub())
+    calls = SimpleNamespace(energy=lambda atoms: (0.0, True))
+    material = MaterialSpec(symbol="Fe", lattice="bcc", lattice_parameter_A=2.87)
+    stage = AlloyStage(
+        species=["Fe", "Cr"],
+        training_compositions=[[1.0, 0.0], [0.0, 1.0]],
+        mc_composition=[0.5, 0.5],
+        mc_temperatures_K=[300.0],
+        structures_per_composition=1,
+        training_supercell=(1, 1, 1),
+        mc_supercell=(1, 1, 1),
+    )
+
+    result = alloy_stage.run_alloy(material, 2.87, stage, calls)
+
+    assert result["converged"] is True
+    assert result["problems"] == []
+    assert any("ideal-solution value" in item for item in result["limitations"])

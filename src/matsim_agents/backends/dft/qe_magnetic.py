@@ -71,6 +71,7 @@ class QEMagneticTypes:
             return {}
         entries: dict[str, object] = {"nspin": 2}
         for index, qe_type in enumerate(self.types, start=1):
+            assert qe_type.starting_magnetization is not None
             entries[f"starting_magnetization({index})"] = float(qe_type.starting_magnetization)
         return entries
 
@@ -152,6 +153,11 @@ def build_magnetic_types(
     pseudopotentials: Mapping[str, str],
 ) -> QEMagneticTypes:
     """Build the type table. ``config=None`` means a spin-unpolarized calculation."""
+    if config is not None and getattr(config, "magnetism_model", "collinear") != "collinear":
+        raise ValueError(
+            "QE magnetic input supports collinear configurations only; vector magnetic "
+            "configurations cannot be represented by this writer"
+        )
     if "atom_id" not in atoms.arrays:
         raise ValueError("structure has no atom_id array; stable identities are required")
     ids = [int(i) for i in atoms.get_array("atom_id")]
@@ -175,9 +181,11 @@ def build_magnetic_types(
                 "configuration has no QE starting polarization; convert moments explicitly with "
                 "qe_polarization_from_moment (verified valence count and QE version required)"
             )
-        values = dict(zip(config.atom_ids, config.qe_starting_magnetization, strict=True))
+        polarization_by_atom = dict(
+            zip(config.atom_ids, config.qe_starting_magnetization, strict=True)
+        )
         names = dict(zip(config.atom_ids, config.group_labels, strict=True))
-        polarization = {i: round(values[i], _ROUND) for i in ids}
+        polarization = {i: round(polarization_by_atom[i], _ROUND) for i in ids}
         group_of = {i: names[i] for i in ids}
         spin = True
 
@@ -192,9 +200,9 @@ def build_magnetic_types(
     types: list[QEMagneticType] = []
     label_by_atom_id: dict[int, str] = {}
     for element in sorted(by_element):
-        values = sorted(by_element[element], key=lambda v: (v is None, -(v or 0.0)))
-        for ordinal, value in enumerate(values, start=1):
-            label = _label(element, ordinal, len(values))
+        ordered_polarizations = sorted(by_element[element], key=lambda v: (v is None, -(v or 0.0)))
+        for ordinal, value in enumerate(ordered_polarizations, start=1):
+            label = _label(element, ordinal, len(ordered_polarizations))
             atom_ids = tuple(sorted(members[(element, value)]))
             groups = sorted({group_of[i] for i in atom_ids})
             types.append(

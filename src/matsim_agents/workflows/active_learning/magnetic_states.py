@@ -12,7 +12,7 @@ import logging
 
 import numpy as np
 
-from matsim_agents.science.magnetism import generators as gen
+from matsim_agents.science.magnetism.config import MagneticConfiguration
 from matsim_agents.science.magnetism.survey import survey_configurations
 from matsim_agents.workflows.active_learning.candidates import Candidate
 from matsim_agents.workflows.active_learning.config import ALMagnetismConfig
@@ -32,36 +32,51 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
         atoms.calc = None
         if "atom_id" not in atoms.arrays:
             atoms.arrays["atom_id"] = np.arange(len(atoms), dtype=np.int64)
-        by_mode = {
-            config.mode: config
-            for config in survey_configurations(
-                atoms,
-                candidate.candidate_id,
-                cfg.survey,
-                nn_cutoff_A=cfg.nn_cutoff_A,
-                omit_impossible_antiferromagnetic=True,
-            )
-        }
-        missing = [mode for mode in cfg.states if mode not in by_mode]
-        moments_by_element = {
-            symbol: start.moment_muB
-            for symbol, start in cfg.survey.elements.items()
-            if symbol in set(atoms.get_chemical_symbols())
-        }
-        enumeration_limit = cfg.survey.alternative_states
-        enumeration_states, enumeration_complete = gen.enumerate_bounded_collinear_states(
+        surveyed = survey_configurations(
             atoms,
             candidate.candidate_id,
-            moments_by_element,
-            limit=max(1, enumeration_limit),
+            cfg.survey,
+            nn_cutoff_A=cfg.nn_cutoff_A,
+            omit_impossible_antiferromagnetic=True,
         )
-        enumeration_complete = enumeration_limit > 0 and enumeration_complete
+        by_mode = {config.mode: config for config in surveyed if config.mode != "custom_collinear"}
+        alternatives = [config for config in surveyed if config.mode == "custom_collinear"]
+        missing = [mode for mode in cfg.states if mode not in by_mode]
+        enumeration_limit = cfg.survey.alternative_states
+        magnetic_site_count = sum(
+            symbol in cfg.survey.elements for symbol in atoms.get_chemical_symbols()
+        )
+        enumeration_complete = (
+            True
+            if magnetic_site_count == 0
+            else enumeration_limit > 0 and (1 << (magnetic_site_count - 1)) <= enumeration_limit
+        )
         if missing:
             log.info("candidate %s has no %s state", candidate.candidate_id, ", ".join(missing))
+
+        selected: list[tuple[MagneticConfiguration, str]] = []
+        selected_moments: list[np.ndarray] = []
         for mode in cfg.states:
             config = by_mode.get(mode)
-            if config is None:
+            if config is not None:
+                selected.append((config, f"{candidate.candidate_id}-{mode}"))
+                selected_moments.append(
+                    config.moments_for_atoms(atoms)
+                    if config.spin_polarized
+                    else np.zeros(len(atoms))
+                )
+        labeled_alternatives = 0
+        for config in alternatives:
+            moments = config.moments_for_atoms(atoms)
+            if any(np.allclose(moments, existing, atol=1e-9) for existing in selected_moments):
                 continue
+            selected.append(
+                (config, f"{candidate.candidate_id}-alternative-{config.fingerprint()[:12]}")
+            )
+            selected_moments.append(moments)
+            labeled_alternatives += 1
+
+        for config, expanded_id in selected:
             state_atoms = atoms.copy()
             moments = (
                 config.moments_for_atoms(state_atoms)
@@ -73,16 +88,16 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
             expanded.append(
                 dataclasses.replace(
                     candidate,
-                    candidate_id=f"{candidate.candidate_id}-{mode}",
+                    candidate_id=expanded_id,
                     atoms=state_atoms,
                     magnetic_config=config,
                     metadata={
                         **candidate.metadata,
-                        "magnetic_state": mode,
+                        "magnetic_state": config.mode,
                         "magnetic_parent_candidate_id": candidate.candidate_id,
                         "magnetic_states_unavailable": missing,
                         "magnetic_alternative_state_limit": enumeration_limit,
-                        "magnetic_alternative_states_generated": len(enumeration_states),
+                        "magnetic_alternative_states_labeled": labeled_alternatives,
                         "magnetic_enumeration_complete": enumeration_complete,
                     },
                 )

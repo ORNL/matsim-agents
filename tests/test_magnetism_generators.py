@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from ase import Atoms
 from ase.build import bulk
 
 from matsim_agents.science.magnetism import generators as gen
@@ -151,6 +152,36 @@ def test_bounded_collinear_enumeration_reports_completeness():
     )
     assert not complete
     assert len(limited) == 1
+
+
+def test_bounded_enumeration_keeps_single_magnetic_site():
+    atoms = _cell("Fe", 1)
+    atoms.set_chemical_symbols(["Fe", "W"])
+
+    states, complete = gen.enumerate_bounded_collinear_states(
+        atoms,
+        "single-site",
+        {"Fe": 2.0},
+        limit=1,
+    )
+
+    assert complete and len(states) == 1
+    assert states[0].mode == "custom_collinear"
+    assert states[0].initial_moments_muB == (2.0, 0.0)
+
+
+def test_bounded_enumeration_stops_at_limit_for_large_cells():
+    atoms = Atoms("Fe1000", positions=np.zeros((1000, 3)))
+    atoms.set_array("atom_id", np.arange(len(atoms), dtype=np.int64))
+
+    states, complete = gen.enumerate_bounded_collinear_states(
+        atoms,
+        "large-cell",
+        {"Fe": 2.0},
+        limit=1,
+    )
+
+    assert not complete and len(states) == 1
 
 
 def test_bipartite_sublattices_match_bcc_parity_and_reject_close_packed():

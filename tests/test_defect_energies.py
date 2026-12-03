@@ -7,6 +7,7 @@ from matsim_agents.science.defects.charged import (
 )
 from matsim_agents.science.defects.classification import classify_defect_outcome
 from matsim_agents.science.defects.energies import classified_defect_formation_energy
+from matsim_agents.science.defects.finite_size import FiniteSizeExtrapolation
 from matsim_agents.science.defects.point_defects import generate_vacancy
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
 
@@ -110,13 +111,13 @@ def test_explicit_defect_corrections_are_applied_and_reported():
 def test_finite_size_extrapolation_is_consistent_with_scalar_correction():
     relaxed, config = generate_vacancy(PARENT, "p", 10)
     outcome = _prepare(relaxed, config)
-    extrapolation = {
-        "supercell_lengths_A": [10.0, 20.0, 30.0],
-        "formation_energies_eV": [1.3, 1.15, 1.10],
-        "corrected_formation_energy_eV": 1.0,
-        "slope_eV_A": 3.0,
-        "rms_residual_eV": 0.04,
-    }
+    base = _energy(relaxed, config, outcome)
+    evaluated_energy = dict(base.formation_energy_eV_by_vertex)["v1"]
+    length = PARENT.get_volume() ** (1.0 / 3.0)
+    extrapolation = FiniteSizeExtrapolation.fit(
+        (length, 2.0 * length, 3.0 * length),
+        (evaluated_energy, evaluated_energy - 0.15, evaluated_energy - 0.2),
+    ).model_dump(mode="json")
     result = _energy(
         relaxed,
         config,
@@ -124,7 +125,7 @@ def test_finite_size_extrapolation_is_consistent_with_scalar_correction():
         finite_size_extrapolation=extrapolation,
     )
     assert result.finite_size_extrapolation is not None
-    assert result.finite_size_correction_eV == pytest.approx(-0.10)
+    assert result.finite_size_correction_eV == pytest.approx(-0.3)
 
     with pytest.raises(ValueError, match="disagrees"):
         _energy(
@@ -134,6 +135,13 @@ def test_finite_size_extrapolation_is_consistent_with_scalar_correction():
             finite_size_correction_eV=-0.2,
             finite_size_extrapolation=extrapolation,
         )
+
+    unrelated = FiniteSizeExtrapolation.fit(
+        (length, 2.0 * length, 3.0 * length),
+        (evaluated_energy + 5.0, evaluated_energy + 2.5, evaluated_energy + 5.0 / 3.0),
+    )
+    with pytest.raises(ValueError, match="sample energy does not match"):
+        _energy(relaxed, config, outcome, finite_size_extrapolation=unrelated)
 
 
 def test_explicit_vibrational_free_energies_and_reservoir_terms_are_added():
@@ -227,7 +235,7 @@ def test_charged_evidence_can_be_built_from_potential_profiles():
     )
     assert alignment == pytest.approx(0.2)
     assert evidence.potential_alignment_eV == pytest.approx(0.2)
-    assert evidence.makov_payne_correction_eV() < 0
+    assert evidence.makov_payne_correction_eV() > 0
 
 
 def test_charged_and_incomplete_vibrational_evidence_are_rejected():
@@ -235,8 +243,46 @@ def test_charged_and_incomplete_vibrational_evidence_are_rejected():
     outcome = _prepare(relaxed, config)
     with pytest.raises(ValueError, match="charged defects"):
         _energy(relaxed, config, outcome, charge=1)
-    with pytest.raises(ValueError, match="species-resolved reservoir vibrational free energies"):
+    with pytest.raises(ValueError, match="temperature_K requires complete host and defect"):
         _energy(relaxed, config, outcome, temperature_K=300.0)
+
+
+def test_thermal_free_energy_inputs_require_complete_finite_evidence():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    species = PARENT.symbols[10]
+    common = {
+        "temperature_K": 300.0,
+        "reservoir_vibrational_free_energy_eV_by_species": {species: -0.1},
+    }
+    with pytest.raises(ValueError, match="finite number"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            **common,
+            host_vibrational_free_energy_eV=float("nan"),
+            defect_vibrational_free_energy_eV=-9.5,
+        )
+    with pytest.raises(ValueError, match="nonnegative"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            **{**common, "temperature_K": -1.0},
+            host_vibrational_free_energy_eV=-10.0,
+            defect_vibrational_free_energy_eV=-9.5,
+        )
+    with pytest.raises(ValueError, match="host and defect vibrational entropies"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            **common,
+            host_vibrational_free_energy_eV=-10.0,
+            defect_vibrational_free_energy_eV=-9.5,
+            host_vibrational_entropy_eV_K=0.01,
+        )
 
 
 def test_frenkel_pair_is_stoichiometry_conserving_and_vertex_independent():

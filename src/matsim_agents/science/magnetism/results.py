@@ -202,6 +202,8 @@ def result_from_vectors(
     """Wrap externally analyzed 3-component moments without inventing scalar moments."""
     if len(vectors_muB) != len(atom_ids):
         raise ValueError("vectors and atom_ids must have the same length")
+    if any(len(vector) != 3 for vector in vectors_muB):
+        raise ValueError("each magnetic vector must have exactly three components")
     vectors = tuple(
         (float(vector[0]), float(vector[1]), float(vector[2])) for vector in vectors_muB
     )

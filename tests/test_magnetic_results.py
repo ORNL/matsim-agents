@@ -95,6 +95,9 @@ def test_vector_magnetic_results_are_validated_and_keep_atoms_explicit():
 
     with pytest.raises(ValueError, match="same length"):
         validate_magnetic_result(result_from_vectors(((1.0, 0.0, 0.0),), (0, 1)))
+    for malformed in ((1.0, 0.0), (1.0, 0.0, 0.0, 0.0)):
+        with pytest.raises(ValueError, match="exactly three components"):
+            result_from_vectors((malformed,), (0,))
 
 
 def test_not_converged_and_missing_sites():

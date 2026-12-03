@@ -22,6 +22,7 @@ class FiniteTemperatureEntry(BaseModel):
     temperature_K: float = Field(ge=0.0, allow_inf_nan=False)
     static_energy_eV_per_atom: float = Field(allow_inf_nan=False)
     n_atoms: int = Field(default=1, gt=0)
+    temperature_sampled: bool = False
     vibrational_frequencies_hz: tuple[float, ...] = ()
     configurational_entropy_eV_per_atom_K: float = Field(default=0.0, allow_inf_nan=False)
     magnetic_free_energy_eV_per_atom: float = Field(default=0.0, allow_inf_nan=False)
@@ -100,6 +101,21 @@ class FiniteTemperatureRanking(BaseModel):
     )
 
 
+def _same_fractional_composition(left, right) -> bool:
+    left_fractions = left.fractional_composition.get_el_amt_dict()
+    right_fractions = right.fractional_composition.get_el_amt_dict()
+    elements = set(left_fractions) | set(right_fractions)
+    return all(
+        math.isclose(
+            float(left_fractions.get(element, 0.0)),
+            float(right_fractions.get(element, 0.0)),
+            rel_tol=1e-8,
+            abs_tol=1e-8,
+        )
+        for element in elements
+    )
+
+
 def rank_finite_temperature_phases(
     entries: Sequence[FiniteTemperatureEntry],
     temperatures_K: Sequence[float],
@@ -123,9 +139,7 @@ def rank_finite_temperature_phases(
     ground: list[tuple[float, str, float]] = []
     free_energy_table: list[tuple[float, tuple[tuple[str, float], ...]]] = []
     for temperature in temperatures:
-        at_temperature = [
-            entry.model_copy(update={"temperature_K": temperature}) for entry in entries
-        ]
+        at_temperature = _entries_at_temperature(entries, temperature)
         ordered = tuple(
             sorted(
                 ((entry.phase_id, entry.free_energy_eV_per_atom) for entry in at_temperature),
@@ -173,9 +187,7 @@ def finite_temperature_hull(
 
     points: list[FiniteTemperatureHullPoint] = []
     for temperature in temperatures:
-        at_temperature = [
-            entry.model_copy(update={"temperature_K": temperature}) for entry in entries
-        ]
+        at_temperature = _entries_at_temperature(entries, temperature)
         hull_entries = []
         target_free = None
         for entry in at_temperature:
@@ -184,7 +196,7 @@ def finite_temperature_hull(
             hull_entries.append(
                 ComputedEntry(composition, free_eV * composition.num_atoms, entry_id=entry.phase_id)
             )
-            if composition.reduced_composition == target.reduced_composition:
+            if _same_fractional_composition(composition, target):
                 target_free = min(
                     target_free if target_free is not None else free_eV,
                     free_eV,
@@ -236,6 +248,35 @@ def finite_temperature_hull(
     )
 
 
+def _entries_at_temperature(
+    entries: Sequence[FiniteTemperatureEntry], temperature_K: float
+) -> list[FiniteTemperatureEntry]:
+    sampled_ids = {entry.phase_id for entry in entries if entry.temperature_sampled}
+    selected: list[FiniteTemperatureEntry] = []
+    for phase_id in sampled_ids:
+        matching = [
+            entry
+            for entry in entries
+            if entry.temperature_sampled
+            and entry.phase_id == phase_id
+            and math.isclose(entry.temperature_K, temperature_K, rel_tol=1e-9, abs_tol=1e-8)
+        ]
+        if len(matching) != 1:
+            raise ValueError(
+                f"expected one Monte Carlo sample for phase {phase_id} at {temperature_K:g} K"
+            )
+        selected.extend(matching)
+    selected.extend(
+        entry.model_copy(update={"temperature_K": temperature_K})
+        for entry in entries
+        if not entry.temperature_sampled
+    )
+    phase_ids = [entry.phase_id for entry in selected]
+    if len(set(phase_ids)) != len(phase_ids):
+        raise ValueError(f"duplicate phase IDs at {temperature_K:g} K")
+    return selected
+
+
 def ideal_solution_configurational_entropy_eV_per_atom_K(
     composition: Mapping[str, float],
 ) -> float:
@@ -255,8 +296,8 @@ def finite_temperature_entries_from_mc(
     mc_result: object,
     *,
     phase_id: str,
-    formula: str,
     method_signature: str,
+    formula: str | None = None,
 ) -> tuple[FiniteTemperatureEntry, ...]:
     """Package lattice-MC outputs as auditable finite-temperature phase entries."""
     temperatures = getattr(mc_result, "temperatures", None)
@@ -267,15 +308,33 @@ def finite_temperature_entries_from_mc(
     for temperature in temperatures:
         composition = dict(temperature.composition)
         entropy = ideal_solution_configurational_entropy_eV_per_atom_K(composition)
+        from pymatgen.core import Composition
+
+        measured_composition = Composition(composition)
+        if formula is not None:
+            expected_composition = Composition(formula).fractional_composition
+            measured_fractions = measured_composition.fractional_composition
+            symbols = set(expected_composition) | set(measured_fractions)
+            if any(
+                not math.isclose(
+                    float(expected_composition.get(symbol, 0.0)),
+                    float(measured_fractions.get(symbol, 0.0)),
+                    rel_tol=1e-6,
+                    abs_tol=1e-6,
+                )
+                for symbol in symbols
+            ):
+                raise ValueError("supplied formula does not match the measured MC composition")
         entries.append(
             FiniteTemperatureEntry(
                 phase_id=phase_id,
-                formula=formula,
+                formula=measured_composition.reduced_formula,
                 method_signature=method_signature,
                 temperature_K=float(temperature.temperature_K),
                 static_energy_eV_per_atom=float(temperature.energy_mean_eV_atom),
                 n_atoms=1,
                 configurational_entropy_eV_per_atom_K=entropy,
+                temperature_sampled=True,
             )
         )
     return tuple(entries)

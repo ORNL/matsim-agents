@@ -73,6 +73,7 @@ def _gas_numerical_status(
     settings: Mapping[str, Any],
     composition: Mapping[str, int],
     pseudopotential_hashes: Mapping[str, str],
+    pseudopotentials: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     report_path = cfg.numerical_qualification.convergence_report
     if not report_path:
@@ -94,7 +95,7 @@ def _gas_numerical_status(
         {
             "backend": "qe",
             "functional": cfg.qe.functional,
-            "pseudopotentials": dict(cfg.qe.pseudopotentials),
+            "pseudopotentials": dict(pseudopotentials or cfg.qe.pseudopotentials),
             "pseudo_manifest": cfg.qe.pseudo_manifest,
             "hubbard_u_eV": dict(cfg.qe.hubbard_u_eV),
             "hubbard_manifold": dict(cfg.qe.hubbard_manifold),
@@ -114,6 +115,17 @@ def _gas_numerical_status(
             "reason": "cutoff and k-point scans must be qualified",
             "report_sha256": _sha256(path),
         }
+    scans = {
+        item.get("parameter"): item for item in report.get("scans", []) if isinstance(item, Mapping)
+    }
+    if any(
+        scans.get(parameter, {}).get("status") != "qualified" for parameter in ("cutoff", "kpoints")
+    ):
+        return {
+            "status": "not_converged",
+            "reason": "both cutoff and k-point scans must be present and qualified",
+            "report_sha256": _sha256(path),
+        }
     report_cases = report.get("case_structure_sha256", {})
     case_name = next(
         (name for name, digest in report_cases.items() if digest == structure_hash),
@@ -126,7 +138,7 @@ def _gas_numerical_status(
             "report_sha256": _sha256(path),
         }
     magnetic = report.get("case_magnetic_treatment", {}).get(case_name)
-    if magnetic is not None and magnetic.get("spin_polarized") is not False:
+    if not isinstance(magnetic, Mapping) or magnetic.get("spin_polarized") is not False:
         return {
             "status": "incomplete",
             "reason": "gas convergence case is not explicitly non-spin-polarized",
@@ -384,6 +396,7 @@ def prepare_gas_campaign(
     resource_blockers = resource_problems(request, limits)
     settings = {
         "calculation": "scf",
+        "functional": cfg.qe.functional,
         "ecutwfc_ry": cfg.qe.ecutwfc_ry,
         "ecutrho_ry": cfg.qe.ecutrho_ry,
         "occupations": "smearing",
@@ -457,6 +470,7 @@ def prepare_gas_campaign(
             entry["settings"],
             composition,
             entry["pseudopotential_sha256"],
+            files,
         )
         entry["numerical_qualification"] = numerical["status"]
         entry["numerical_note"] = numerical.get("reason", NUMERICAL_NOTE)
@@ -473,6 +487,7 @@ def prepare_gas_campaign(
         qs = QESettings(
             pseudo_dir=cfg.qe.pseudo_dir,
             calculation="scf",
+            functional=cfg.qe.functional,
             ecutwfc_ry=cfg.qe.ecutwfc_ry,
             ecutrho_ry=cfg.qe.ecutrho_ry,
             occupations="smearing",

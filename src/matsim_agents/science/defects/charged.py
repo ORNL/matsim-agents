@@ -97,7 +97,7 @@ class ChargedDefectEvidence(BaseModel):
         """Signed isotropic first-order Makov-Payne image correction added to formation energy."""
         length = self.supercell_length_resolved_A
         image = (
-            -(self.charge**2)
+            self.charge**2
             * self.madelung_constant
             * COULOMB_CONSTANT_EV_A
             / (2.0 * self.dielectric_constant * length)

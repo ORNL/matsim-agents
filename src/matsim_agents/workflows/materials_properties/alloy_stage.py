@@ -113,19 +113,15 @@ def run_alloy(
             "mc_settings": mc.settings.model_dump(mode="json"),
         }
     )
-    formula = "".join(
-        f"{symbol}{fraction:g}"
-        for symbol, fraction in zip(species, stage.mc_composition, strict=True)
-    )
     finite_entries = finite_temperature_entries_from_mc(
         mc,
         phase_id=f"{material.symbol}-alloy",
-        formula=formula,
         method_signature=signature,
     )
     finite_temperature = [entry.model_dump(mode="json") for entry in finite_entries]
+    finite_temperature_limitations: list[str] = []
     if finite_temperature:
-        problems.append(
+        finite_temperature_limitations.append(
             "configurational entropy is the ideal-solution value derived from MC composition; "
             "absolute excess entropy requires thermodynamic integration"
         )
@@ -138,7 +134,7 @@ def run_alloy(
         "final_configuration_check": check,
         "converged": fit.converged and mc.converged and not problems,
         "problems": problems,
-        "limitations": [*fit.limitations, *mc.limitations],
+        "limitations": [*fit.limitations, *mc.limitations, *finite_temperature_limitations],
         "finite_temperature_entries": finite_temperature,
     }
 

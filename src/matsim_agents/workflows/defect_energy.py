@@ -106,6 +106,10 @@ def evaluate_defect_energy_bundle(
         "relaxed_structure_sha256": sha256_file(relaxed_path),
         "result": asdict(result),
     }
+    if result.finite_size_extrapolation is not None:
+        report["result"]["finite_size_extrapolation"] = result.finite_size_extrapolation.model_dump(
+            mode="json"
+        )
     destination = (
         Path(output_path)
         if output_path is not None

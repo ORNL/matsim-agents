@@ -265,23 +265,6 @@ def classified_defect_formation_energy(
         finite_size_extrapolation = FiniteSizeExtrapolation.model_validate(
             finite_size_extrapolation
         )
-    if finite_size_extrapolation is not None:
-        longest_index = max(
-            range(len(finite_size_extrapolation.supercell_lengths_A)),
-            key=lambda index: finite_size_extrapolation.supercell_lengths_A[index],
-        )
-        extrapolated_correction = (
-            finite_size_extrapolation.corrected_formation_energy_eV
-            - finite_size_extrapolation.formation_energies_eV[longest_index]
-        )
-        if finite_size_correction != 0 and not math.isclose(
-            finite_size_correction,
-            extrapolated_correction,
-            rel_tol=1e-6,
-            abs_tol=1e-8,
-        ):
-            raise ValueError("finite_size_correction_eV disagrees with finite_size_extrapolation")
-        finite_size_correction = extrapolated_correction
     smearing_correction = _finite(
         "electronic_smearing_correction_eV", electronic_smearing_correction_eV
     )
@@ -332,15 +315,28 @@ def classified_defect_formation_energy(
     elif host_magnetic is not None or defect_magnetic is not None:
         raise ValueError("host_magnetic and defect_magnetic must be given together")
 
+    if temperature_K is not None:
+        temperature_K = _finite("temperature_K", temperature_K)
+        if temperature_K < 0:
+            raise ValueError("temperature_K must be nonnegative")
+
     full_free_energies_supplied = (
         host_vibrational_free_energy_eV is not None or defect_vibrational_free_energy_eV is not None
     )
     frequency_lists_supplied = (
         host_vibrational_frequencies_hz is not None or defect_vibrational_frequencies_hz is not None
     )
-    correction_requested = (
-        full_free_energies_supplied or frequency_lists_supplied or temperature_K is not None
+    correction_requested = full_free_energies_supplied or frequency_lists_supplied
+    reservoir_thermal_supplied = (
+        reservoir_vibrational_free_energy_eV_by_species is not None
+        or reservoir_vibrational_entropy_eV_K_by_species is not None
     )
+    if reservoir_thermal_supplied and not correction_requested:
+        raise ValueError(
+            "reservoir thermal evidence requires complete host/defect thermal evidence"
+        )
+    if full_free_energies_supplied and frequency_lists_supplied:
+        raise ValueError("supply either full vibrational free energies or spectra, not both")
     if full_free_energies_supplied and (
         host_vibrational_free_energy_eV is None
         or defect_vibrational_free_energy_eV is None
@@ -357,6 +353,45 @@ def classified_defect_formation_energy(
         raise ValueError(
             "frequency corrections require temperature_K and both complete host/defect spectra"
         )
+    if temperature_K is not None and not correction_requested:
+        raise ValueError("temperature_K requires complete host and defect thermal evidence")
+
+    host_entropy_supplied = host_vibrational_entropy_eV_K is not None
+    defect_entropy_supplied = defect_vibrational_entropy_eV_K is not None
+    if host_entropy_supplied != defect_entropy_supplied:
+        raise ValueError("host and defect vibrational entropies must be supplied together")
+    if (host_entropy_supplied or defect_entropy_supplied) and not full_free_energies_supplied:
+        raise ValueError(
+            "explicit vibrational entropies require explicit host/defect free energies"
+        )
+    if reservoir_vibrational_entropy_eV_K_by_species is not None and not host_entropy_supplied:
+        raise ValueError("reservoir vibrational entropy requires host and defect entropies")
+
+    if full_free_energies_supplied:
+        host_vibrational_free_energy_eV = _finite(
+            "host_vibrational_free_energy_eV", host_vibrational_free_energy_eV
+        )
+        defect_vibrational_free_energy_eV = _finite(
+            "defect_vibrational_free_energy_eV", defect_vibrational_free_energy_eV
+        )
+    if host_entropy_supplied:
+        host_vibrational_entropy_eV_K = _finite(
+            "host_vibrational_entropy_eV_K", host_vibrational_entropy_eV_K
+        )
+        defect_vibrational_entropy_eV_K = _finite(
+            "defect_vibrational_entropy_eV_K", defect_vibrational_entropy_eV_K
+        )
+
+    if reservoir_vibrational_free_energy_eV_by_species is not None:
+        reservoir_vibrational_free_energy_eV_by_species = {
+            species: _finite(f"reservoir vibrational free energy for {species}", value)
+            for species, value in reservoir_vibrational_free_energy_eV_by_species.items()
+        }
+    if reservoir_vibrational_entropy_eV_K_by_species is not None:
+        reservoir_vibrational_entropy_eV_K_by_species = {
+            species: _finite(f"reservoir vibrational entropy for {species}", value)
+            for species, value in reservoir_vibrational_entropy_eV_K_by_species.items()
+        }
 
     vibrational_correction = 0.0
     vibrational_entropy = 0.0
@@ -365,19 +400,15 @@ def classified_defect_formation_energy(
         assert defect_vibrational_free_energy_eV is not None
         assert temperature_K is not None
         vibrational_correction = defect_vibrational_free_energy_eV - host_vibrational_free_energy_eV
-        if host_vibrational_entropy_eV_K is not None:
-            vibrational_entropy = host_vibrational_entropy_eV_K
-        if defect_vibrational_entropy_eV_K is not None:
-            if host_vibrational_entropy_eV_K is None:
-                raise ValueError("full defect entropy requires host_vibrational_entropy_eV_K")
+        if host_entropy_supplied:
+            assert host_vibrational_entropy_eV_K is not None
+            assert defect_vibrational_entropy_eV_K is not None
             vibrational_entropy = defect_vibrational_entropy_eV_K - host_vibrational_entropy_eV_K
 
     if frequency_lists_supplied:
         assert host_vibrational_frequencies_hz is not None
         assert defect_vibrational_frequencies_hz is not None
         assert temperature_K is not None
-        if not math.isfinite(temperature_K) or temperature_K < 0:
-            raise ValueError("temperature_K must be finite and nonnegative")
         expected_host_modes = 3 * len(parent) - 3
         expected_defect_modes = 3 * len(relaxed) - 3
         if len(host_vibrational_frequencies_hz) != expected_host_modes:
@@ -390,6 +421,14 @@ def classified_defect_formation_energy(
                 f"defect spectrum has {len(defect_vibrational_frequencies_hz)} modes; "
                 f"expected {expected_defect_modes} real 3D bulk modes"
             )
+        host_vibrational_frequencies_hz = tuple(
+            _finite("host vibrational frequency", value)
+            for value in host_vibrational_frequencies_hz
+        )
+        defect_vibrational_frequencies_hz = tuple(
+            _finite("defect vibrational frequency", value)
+            for value in defect_vibrational_frequencies_hz
+        )
         if any(value <= 0 for value in host_vibrational_frequencies_hz) or any(
             value <= 0 for value in defect_vibrational_frequencies_hz
         ):
@@ -434,6 +473,46 @@ def classified_defect_formation_energy(
         defect_energy,
         {vertex: dict(mu) for vertex, mu in chemical_potentials.items()},
     )
+    if any(not math.isfinite(value) for value in energies.values()):
+        raise ValueError("formation energies must be finite")
+    if finite_size_extrapolation is not None:
+        volume_A3 = float(parent.get_volume())
+        if not math.isfinite(volume_A3) or volume_A3 <= 0:
+            raise ValueError("finite-size evidence requires a parent with positive 3D cell volume")
+        evaluated_length_A = volume_A3 ** (1.0 / 3.0)
+        matching_lengths = [
+            index
+            for index, length in enumerate(finite_size_extrapolation.supercell_lengths_A)
+            if math.isclose(length, evaluated_length_A, rel_tol=1e-3, abs_tol=1e-3)
+        ]
+        if len(matching_lengths) != 1:
+            raise ValueError(
+                "finite_size_extrapolation must contain exactly one sample matching the "
+                "evaluated parent supercell length"
+            )
+        sample_index = matching_lengths[0]
+        sample_energy = finite_size_extrapolation.formation_energies_eV[sample_index]
+        if not any(
+            math.isclose(sample_energy, value, rel_tol=1e-6, abs_tol=1e-8)
+            for value in energies.values()
+        ):
+            raise ValueError(
+                "finite_size_extrapolation sample energy does not match an evaluated "
+                "formation-energy vertex"
+            )
+        extrapolated_correction = (
+            finite_size_extrapolation.corrected_formation_energy_eV - sample_energy
+        )
+        if finite_size_correction != 0 and not math.isclose(
+            finite_size_correction,
+            extrapolated_correction,
+            rel_tol=1e-6,
+            abs_tol=1e-8,
+        ):
+            raise ValueError("finite_size_correction_eV disagrees with finite_size_extrapolation")
+        finite_size_correction = _finite("inferred finite-size correction", extrapolated_correction)
+    if not math.isfinite(vibrational_correction) or not math.isfinite(vibrational_entropy):
+        raise ValueError("vibrational corrections must be finite")
     charged_correction = (
         0.0 if charged_evidence_typed is None else charged_evidence_typed.formation_correction_eV()
     )
@@ -441,6 +520,10 @@ def classified_defect_formation_energy(
         finite_size_correction + smearing_correction + vibrational_correction + charged_correction
     )
     free_energies = {vertex: value + correction for vertex, value in energies.items()}
+    if not math.isfinite(correction) or any(
+        not math.isfinite(value) for value in free_energies.values()
+    ):
+        raise ValueError("formation free energies and combined corrections must be finite")
     limitations: list[str] = []
     if magnetic_verdict == "consistent":
         limitations.append(CONSISTENT_MAGNETISM_LIMITATION)

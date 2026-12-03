@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from matsim_agents.backends.dft.pseudo_validation import PseudopotentialError
+from matsim_agents.core.methods import method_signature
 from matsim_agents.execution.budget import BudgetLedger
 from matsim_agents.workflows import full_supercell_campaign as fsc
 from matsim_agents.workflows.hierarchy.qe_plan import ResourceLimits, ResourceRequest
@@ -95,10 +96,23 @@ def test_gas_numerical_status_accepts_only_matching_production_evidence(cfg, tmp
         "hubbard_projector": cfg.qe.hubbard_projector,
         "pseudopotential_sha256": {"W": "hash-w"},
     }
+    effective_pseudos = {**cfg.qe.pseudopotentials, "Re": EXTRA["Re"]}
+    signature = method_signature(
+        {
+            "backend": "qe",
+            "functional": cfg.qe.functional,
+            "pseudopotentials": effective_pseudos,
+            "pseudo_manifest": cfg.qe.pseudo_manifest,
+            "hubbard_u_eV": dict(cfg.qe.hubbard_u_eV),
+            "hubbard_manifold": dict(cfg.qe.hubbard_manifold),
+            "hubbard_projector": cfg.qe.hubbard_projector,
+        }
+    )
     report_path.write_text(
         json.dumps(
             {
                 "status": "qualified",
+                "method_signature": signature,
                 "scans": [
                     {"parameter": "cutoff", "status": "qualified"},
                     {"parameter": "kpoints", "status": "qualified"},
@@ -127,8 +141,47 @@ def test_gas_numerical_status_accepts_only_matching_production_evidence(cfg, tmp
         campaign_settings,
         {"W": 1},
         {"W": "hash-w"},
+        pseudopotentials=effective_pseudos,
     )
     assert status["status"] == "qualified"
+
+    wrong_pseudos = dict(cfg.qe.pseudopotentials)
+    wrong_method = gq._gas_numerical_status(
+        campaign,
+        "gas-structure-hash",
+        campaign_settings,
+        {"W": 1},
+        {"W": "hash-w"},
+        pseudopotentials=wrong_pseudos,
+    )
+    assert wrong_method["status"] == "incomplete"
+    assert "method_signature" in wrong_method["reason"]
+
+    report = json.loads(report_path.read_text())
+    report["scans"] = [{"parameter": "cutoff", "status": "qualified"}]
+    report_path.write_text(json.dumps(report))
+    missing_scan = gq._gas_numerical_status(
+        campaign,
+        "gas-structure-hash",
+        campaign_settings,
+        {"W": 1},
+        {"W": "hash-w"},
+        pseudopotentials=effective_pseudos,
+    )
+    assert missing_scan["status"] == "not_converged"
+    report["scans"].append({"parameter": "kpoints", "status": "qualified"})
+    report.pop("case_magnetic_treatment")
+    report_path.write_text(json.dumps(report))
+    missing_magnetism = gq._gas_numerical_status(
+        campaign,
+        "gas-structure-hash",
+        campaign_settings,
+        {"W": 1},
+        {"W": "hash-w"},
+        pseudopotentials=effective_pseudos,
+    )
+    assert missing_magnetism["status"] == "incomplete"
+    assert "non-spin-polarized" in missing_magnetism["reason"]
 
     report = json.loads(report_path.read_text())
     report["label"] = "software verification only"
@@ -147,6 +200,7 @@ def test_missing_gas_and_transmutation_pseudos_block_input(cfg, examples, tmp_pa
     entries = gq.prepare_gas_campaign(
         cfg, tmp_path, git_revision="x", request=REQUEST, limits=LIMITS_OK, examples=examples
     )
+    assert all(entry["settings"]["functional"] == cfg.qe.functional for entry in entries)
     status = {e["calc_id"]: e["status"] for e in entries}
     assert status["V1"] == "READY"
     for name in ("He1", "H1", "V1He1", "V1H1", "V2He2", "V1He2H1", "Re5", "Re3Os2"):

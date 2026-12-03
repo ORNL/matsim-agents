@@ -6,7 +6,6 @@ Sublattices are never inferred from ASE atom order. For BCC they are derived fro
 
 from __future__ import annotations
 
-import itertools
 import math
 from collections.abc import Mapping, Sequence
 
@@ -335,25 +334,18 @@ def enumerate_bounded_collinear_states(
         for atom_id, symbol in zip(ids, symbols, strict=True)
         if magnitudes.get(symbol, 0.0) > 0
     ]
-    if len(magnetic) < 2:
+    if not magnetic:
         return ([nonmagnetic(atoms, structure_id)], True)
 
     sym_of = dict(zip(ids, symbols, strict=True))
-    candidates: list[tuple[int, ...]] = []
-    seen: set[tuple[int, ...]] = set()
-    for signs in itertools.product((-1, 1), repeat=len(magnetic)):
-        canonical = signs
-        if canonical[0] == -1:
-            canonical = tuple(-sign for sign in canonical)
-        if canonical in seen:
-            continue
-        seen.add(canonical)
-        candidates.append(canonical)
-
-    complete = len(candidates) <= limit
-    selected = candidates[:limit]
+    n_distinct = 1 << (len(magnetic) - 1)
+    n_selected = min(limit, n_distinct)
+    complete = n_distinct <= limit
     out: list[MagneticConfiguration] = []
-    for signs in selected:
+    for assignment in range(n_selected):
+        signs = (1,) + tuple(
+            -1 if assignment & (1 << bit) else 1 for bit in range(len(magnetic) - 1)
+        )
         moments = {
             atom_id: sign * float(magnitudes[sym_of[atom_id]])
             for atom_id, sign in zip(magnetic, signs, strict=True)

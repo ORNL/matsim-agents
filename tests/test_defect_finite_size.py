@@ -29,3 +29,11 @@ def test_finite_size_fit_rejects_nonfinite_or_nonpositive_lengths():
         FiniteSizeExtrapolation.fit((10.0, 0.0), (1.0, 1.1))
     with pytest.raises(ValueError, match="finite"):
         FiniteSizeExtrapolation.fit((10.0, 20.0), (1.0, float("inf")))
+
+
+def test_supplied_fit_statistics_must_match_samples():
+    fit = FiniteSizeExtrapolation.fit((10.0, 20.0, 30.0), (1.3, 1.15, 1.1))
+    evidence = fit.model_dump(mode="json")
+    evidence["corrected_formation_energy_eV"] = 100.0
+    with pytest.raises(ValueError, match="statistics do not match"):
+        FiniteSizeExtrapolation.model_validate(evidence)

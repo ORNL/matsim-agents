@@ -29,7 +29,35 @@ class FiniteSizeExtrapolation(BaseModel):
             raise ValueError("supercell lengths must be finite and positive")
         if any(not math.isfinite(value) for value in self.formation_energies_eV):
             raise ValueError("formation energies must be finite")
+        intercept, slope, rms = self._fit_statistics(
+            self.supercell_lengths_A,
+            self.formation_energies_eV,
+        )
+        supplied = (
+            self.corrected_formation_energy_eV,
+            self.slope_eV_A,
+            self.rms_residual_eV,
+        )
+        expected = (intercept, slope, rms)
+        if any(
+            not math.isclose(actual, calculated, rel_tol=1e-8, abs_tol=1e-10)
+            for actual, calculated in zip(supplied, expected, strict=True)
+        ):
+            raise ValueError("extrapolation statistics do not match the supplied samples")
         return self
+
+    @staticmethod
+    def _fit_statistics(
+        supercell_lengths_A: tuple[float, ...],
+        formation_energies_eV: tuple[float, ...],
+    ) -> tuple[float, float, float]:
+        inverse_length = np.asarray([1.0 / length for length in supercell_lengths_A], dtype=float)
+        values = np.asarray(formation_energies_eV, dtype=float)
+        design = np.column_stack((inverse_length, np.ones(len(supercell_lengths_A))))
+        slope, intercept = np.linalg.lstsq(design, values, rcond=None)[0]
+        fitted = slope * inverse_length + intercept
+        rms = float(np.sqrt(np.mean((values - fitted) ** 2)))
+        return float(intercept), float(slope), rms
 
     @classmethod
     def fit(
@@ -51,17 +79,12 @@ class FiniteSizeExtrapolation(BaseModel):
         if any(not math.isfinite(value) for value in energies):
             raise ValueError("formation energies must be finite")
 
-        inverse_length = np.asarray([1.0 / length for length in lengths], dtype=float)
-        values = np.asarray(energies, dtype=float)
-        design = np.column_stack((inverse_length, np.ones(len(lengths))))
-        slope, intercept = np.linalg.lstsq(design, values, rcond=None)[0]
-        fitted = slope * inverse_length + intercept
-        rms = float(np.sqrt(np.mean((values - fitted) ** 2)))
+        intercept, slope, rms = cls._fit_statistics(lengths, energies)
         return cls(
             supercell_lengths_A=lengths,
             formation_energies_eV=energies,
-            corrected_formation_energy_eV=float(intercept),
-            slope_eV_A=float(slope),
+            corrected_formation_energy_eV=intercept,
+            slope_eV_A=slope,
             rms_residual_eV=rms,
         )
 
