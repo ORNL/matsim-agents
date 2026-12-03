@@ -247,6 +247,10 @@ def test_vasp_nonmagnetic_result_returns_zero_moments(tmp_path):
         ("LSORBIT = T ! SOC\n", {}),
         ("ISPIN = 1\n", {"lsorbit": ".TRUE."}),
         ("ENCUT = 520; LNONCOLLINEAR = .TRUE.\n", {"ISPIN": 1}),
+        ("ISPIN = 1\nLSORBIT = \\\n  .TRUE.\n", {}),
+        ("ISPIN = 1\nLNONCOLLINEAR = \\\n  .TRUE.\n", {}),
+        ("ISPIN = 1; LSORBIT = \\ ! continued\n\\\n  T; ENCUT = 520\n", {}),
+        ("LNONCOLLINEAR = \\\n.TRUE.", {}),
     ],
 )
 def test_vasp_spinor_result_never_reports_zero_moments(tmp_path, template_text, extra):
@@ -254,6 +258,21 @@ def test_vasp_spinor_result_never_reports_zero_moments(tmp_path, template_text, 
     template.write_text(template_text)
     assert vasp_result_magmoms(template, extra, 3, None) is None
     assert vasp_result_magmoms(template, extra, 3, np.zeros(3)) is None
+
+
+@pytest.mark.parametrize("flag", ["LSORBIT", "LNONCOLLINEAR"])
+def test_vasp_collinear_guard_sees_continued_spinor_flag(tmp_path, flag):
+    template = tmp_path / "INCAR"
+    template.write_text(f"ISPIN = 2\n{flag} = \\\n  .TRUE.\nLORBIT = 11\n")
+    with pytest.raises(NotImplementedError, match=flag):
+        _validate_effective_vasp_incar(template, {})
+
+
+def test_parse_incar_assignments_joins_continued_values():
+    from matsim_agents.backends.dft.vasp_io import parse_incar_assignments
+
+    text = "MAGMOM = 1 \\\n  -1 \\ # two lines\n  2; ENCUT = 520\nLSORBIT = \\\n"
+    assert parse_incar_assignments(text) == {"MAGMOM": "1 -1 2", "ENCUT": "520", "LSORBIT": ""}
 
 
 def test_vasp_spinor_flag_switched_off_keeps_nonmagnetic_zeros(tmp_path):
@@ -281,7 +300,7 @@ def test_write_incar_keeps_assignments_after_dropped_continuation(tmp_path):
         "ENCUT": "520",
         "NSW": "0",
         "LORBIT": "0",
-        "SYSTEM": "a \\",
+        "SYSTEM": "a b",
         "MAGMOM": "2 -2",
         "ISPIN": "2",
     }
