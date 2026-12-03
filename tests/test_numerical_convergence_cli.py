@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from click import unstyle
 from typer.testing import CliRunner
 
 from matsim_agents.cli import app
@@ -47,4 +48,5 @@ def test_convergence_cli_requires_manifest_for_scheduler_stages(tmp_path):
         ["numerical-convergence", "run", str(config), "--stage", "submit"],
     )
     assert result.exit_code != 0
-    assert "job-manifest" in result.output
+    # Rich colours each hyphenated part of the option separately under CI (GITHUB_ACTIONS).
+    assert "job-manifest" in unstyle(result.output)
