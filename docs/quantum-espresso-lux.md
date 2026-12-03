@@ -60,7 +60,9 @@ frequencies, and Hubbard parameters agree with a CPU build of the same source
   core, and the `ph_base` silicon phonon at X 22 s and 1.4 s; `hp.x` for
   LiCoO₂ (QE `hp_insulator_us`) takes 40 s on one GPU, 11 s on one CPU core,
   and 5 s on four CPU ranks; QE's `neb1` example takes 23 s on one GPU and
-  7 s on one CPU core. Larger systems were not benchmarked.
+  7 s on one CPU core. The 64 `pw.x` feature inputs that run without a
+  preceding SCF take 829 s in total on one GPU and 382 s on one CPU core
+  (elapsed time of the job steps). Larger systems were not benchmarked.
 - GPU-aware MPI and batched FFTs are disabled. Spread work over GPUs with
   k-point pools or NEB images (see [Run](#run)).
 - There is no matsim-agents runtime integration (active-learning DFT step) for
@@ -142,7 +144,10 @@ external/quantum-espresso/lux/
 ├── qe-build-record.txt       # commit, patch hashes, modules, executable hashes
 ├── build-cpu/                # CPU build tree (build-qe-cpu-lux.sh)
 ├── install-cpu/bin/          # the eight above plus q2r.x matdyn.x dynmat.x epw.x
-└── qe-build-record-cpu.txt
+├── qe-build-record-cpu.txt
+└── modulefiles/quantum-espresso/
+    ├── develop_omp5-gpu.lua  # written by the GPU build
+    └── develop_omp5-cpu.lua  # written by the CPU build
 ```
 
 Useful overrides:
@@ -269,6 +274,44 @@ srun -n 4 "$CPU_BIN/epw.x" -nk 4 -in epw.in
 
 `epw.x` reads the `pw.x` and `ph.x` results of either build; give it as many
 k-point pools as MPI ranks.
+
+### Environment module
+
+Each build script also writes an Lmod modulefile, so that the executables can
+be run without the launcher and by other users:
+
+```bash
+module use /path/to/matsim-agents/external/quantum-espresso/lux/modulefiles
+module load quantum-espresso/develop_omp5-gpu      # or develop_omp5-cpu
+srun -n 1 --gpus-per-task=1 pw.x -in pw.in
+```
+
+The module loads the toolchain modules the build used, puts the build's `bin`
+directory on `PATH`, and sets `QE_ROOT`. The GPU module also sets
+`OMP_NUM_THREADS=1` and `OMP_TARGET_OFFLOAD=MANDATORY`, the settings the build
+was validated with. The two modules replace each other, because both builds
+provide `pw.x`: to run `epw.x` on GPU `pw.x` and `ph.x` results, load the CPU
+module for that step. The GPU checks of the launcher
+([Verifying GPU execution](#verifying-gpu-execution)) are not available this
+way.
+
+To share a build:
+
+- Build into a location the other users can read, with `QE_PREFIX`; the
+  default is inside the matsim-agents checkout. Every directory on the path
+  needs read and search permission for them.
+- Each user runs the `module use` line once per shell, or adds it to a shell
+  startup file. `MODULEFILE_DIR` writes the modulefile into another module
+  tree instead, for example one a project already uses.
+- A module that everyone sees without `module use` has to be installed in the
+  system module tree by OLCF.
+- The modulefile holds the absolute install path and the names of the
+  toolchain modules. Rebuild if the prefix moves or those modules are
+  retired.
+
+Both generated modulefiles were checked on a compute node (job 457931): the
+silicon SCF through the GPU module dispatched 2,134 GPU kernels and gave the
+same energy as through the CPU module after swapping.
 
 Distribute work over GPUs with k-point pools (`-nk <ranks>`, at most the number
 of k-points) or NEB images (`-ni <ranks>`). Without them, ranks share the

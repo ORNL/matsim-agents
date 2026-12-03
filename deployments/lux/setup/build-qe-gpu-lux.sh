@@ -8,6 +8,9 @@
 #
 #   PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh   # login node
 #   bash deployments/lux/setup/build-qe-gpu-lux.sh                  # login or compute node
+#
+# Output: external/quantum-espresso/lux/install-gpu/bin, qe-build-record.txt, and the
+# modulefile modulefiles/quantum-espresso/develop_omp5-gpu.lua.
 
 set -euo pipefail
 
@@ -33,6 +36,8 @@ QE_PREFIX="${QE_PREFIX:-${REPO}/external/quantum-espresso/lux}"
 SRC_DIR="${SRC_DIR:-${QE_PREFIX}/src}"
 BUILD_DIR="${BUILD_DIR:-${QE_PREFIX}/build-${QE_FLAVOR}}"
 INSTALL_DIR="${INSTALL_DIR:-${QE_PREFIX}/install-${QE_FLAVOR}}"
+# "module use ${MODULEFILE_DIR}" makes the build loadable as quantum-espresso/<branch>-<flavor>.
+MODULEFILE_DIR="${MODULEFILE_DIR:-${QE_PREFIX}/modulefiles}"
 PREPARE_ONLY="${PREPARE_ONLY:-0}"
 CLEAN_BUILD="${CLEAN_BUILD:-1}"
 NCORES="${NCORES:-${SLURM_CPUS_ON_NODE:-8}}"
@@ -207,4 +212,37 @@ done
     (cd "${INSTALL_DIR}/bin" && sha256sum "${QE_EXECUTABLES[@]}")
 } > "${BUILD_RECORD}"
 
+# --- Modulefile (Lmod) for running this build without the launcher ---
+MODULE_NAME="quantum-espresso/${QE_VERSION}-${QE_FLAVOR}"
+MODULEFILE="${MODULEFILE_DIR}/${MODULE_NAME}.lua"
+MODULE_SETTINGS=""
+if [[ "${QE_FLAVOR}" == gpu ]]; then
+    MODULE_SETTINGS='-- Settings the build was validated with.
+setenv("OMP_NUM_THREADS", "1")
+setenv("OMP_TARGET_OFFLOAD", "MANDATORY")'
+fi
+mkdir -p "$(dirname "${MODULEFILE}")"
+cat > "${MODULEFILE}" <<EOF
+help([[
+Quantum ESPRESSO ${QE_VERSION} (commit $(git -C "${SRC_DIR}" rev-parse --short=8 HEAD)) for Lux, ${QE_FLAVOR} build.
+Executables: ${QE_EXECUTABLES[*]}
+Guide: docs/quantum-espresso-lux.md in ORNL/matsim-agents.
+]])
+whatis("Name: quantum-espresso")
+whatis("Version: ${QE_VERSION}-${QE_FLAVOR}")
+whatis("Description: Quantum ESPRESSO ${QE_FLAVOR} build for Lux")
+
+-- The toolchain the executables were built with, in load order.
+$(printf 'depends_on("%s")\n' "${ROCM_MODULE}" "${AMD_LLVM_MODULE}" "${MPI_MODULE}" \
+    "${FFTW_MODULE}" "${AMDBLIS_MODULE}" "${AMDLIBFLAME_MODULE}")
+
+-- One QE flavor at a time: the GPU and CPU builds both provide pw.x.
+family("quantum_espresso")
+
+prepend_path("PATH", "$(realpath "${INSTALL_DIR}")/bin")
+setenv("QE_ROOT", "$(realpath "${INSTALL_DIR}")")
+${MODULE_SETTINGS}
+EOF
+
 echo "Build complete: ${QE_EXECUTABLES[*]} in ${INSTALL_DIR}/bin"
+echo "To use it: module use $(realpath "${MODULEFILE_DIR}") && module load ${MODULE_NAME}"

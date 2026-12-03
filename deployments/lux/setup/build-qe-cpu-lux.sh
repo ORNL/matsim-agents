@@ -7,7 +7,8 @@
 #
 #   bash deployments/lux/setup/build-qe-cpu-lux.sh
 #
-# Output: external/quantum-espresso/lux/install-cpu/bin and qe-build-record-cpu.txt.
+# Output: external/quantum-espresso/lux/install-cpu/bin, qe-build-record-cpu.txt, and the
+# modulefile modulefiles/quantum-espresso/develop_omp5-cpu.lua.
 
 set -euo pipefail
 
