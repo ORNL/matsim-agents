@@ -129,10 +129,16 @@ The two builds share `src/` and are otherwise independent; the CPU script
 takes the same overrides as the GPU script.
 
 Compilation cross-targets the GPU and does not need a GPU allocation. A clean
-GPU build of `pw.x`, `neb.x`, and `ph.x` took about seven minutes with 16
-processes and reproduced the validated executables bit for bit (job 456781);
-a later clean build with the five added executables left those three
-unchanged.
+GPU build takes about 15 minutes with 8 processes.
+
+Rebuilding from the same source directory reproduces the GPU executables bit
+for bit (job 456781, and again after the five other executables were added).
+A build in another directory does not: the executables embed the absolute
+path of the source directory (1,550 times in `pw.x`), so their hashes differ.
+A build from a fresh clone of this repository, made with the commands above,
+was therefore checked by its results: the `hp.x`, post-processing, and
+`q2r.x`/`matdyn.x`/`dynmat.x` chains of the [Validation](#validation) section
+all pass with it (job 457942).
 
 ### Layout (defaults)
 
@@ -441,10 +447,10 @@ CPU build (job 457692):
 
 The other nine EPW suites (`epw_2D`, `epw_hall`, `epw_mob_ibte`,
 `epw_mob_ibte_sym`, `epw_mob_polar`, `epw_plrn`, `epw_qdpt`, `epw_super`,
-`epw_wfpt`) were not run. Unlike the GPU build, the CPU build is not
-reproducible bit for bit: two clean builds differed in 39 of 1,136 object
-files (in the one inspected, by a swapped pair of registers), and `epw.x`
-from the second gave the same `epw_base` results.
+`epw_wfpt`) were not run. The CPU build is not reproducible bit for bit even
+from the same source directory: two clean builds differed in 39 of 1,136
+object files (in the one inspected, by a swapped pair of registers), and
+`epw.x` from the second gave the same `epw_base` results.
 
 ## Module-stack isolation from matsim-agents Python
 
