@@ -512,10 +512,15 @@ rather than a fresh installation of the recipe. The results are as above: the
 build to the printed digits except two force components and one Hubbard energy
 that differ by 1e-8, and the Fe SCF again took 27 iterations. The run
 time of the 34 `hp.x` and `ph.x` chain steps did not increase (2071 s, against
-2203 s for a build with the six-row check run the same way in job 458086). No
-input was found for which the six-row check missed a change: a single-k-point
-cell with its shortest reciprocal vectors along one axis, relaxed
-perpendicular to it, did not trigger it (job 458142).
+2203 s for a build with the six-row check run the same way in job 458086). The
+six-row check did miss changes when the projectors carry no overlap with
+neighboring atoms: for Fe and H with norm-conserving pseudopotentials in a
+5.5 × 5.5 × 79.75 bohr cell with one k-point, relaxed in the plane, the build
+with that check gave a second SCF energy 2.5e-4 Ry from the CPU build and
+stopped after three ionic steps at a different structure (job 458154). With
+the current check the four energies and total forces equal the CPU build to
+the printed digits (jobs 458163, 458164). The same cell with ultrasoft Fe and
+O did not trigger it (job 458142).
 
 With the Hubbard stress and the response terms on the GPU as well (patch
 `6cdf41fb…`), the same 17 `pw_lda+U` inputs, 24 `hp.x` steps, and 10
