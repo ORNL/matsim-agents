@@ -143,10 +143,14 @@ translating them into collinear inputs.
   whose z axis is the rotation axis. VASP prints site moments in the frame rotating with
   the spiral; the evidence reports them as printed and turned back to the moment at each
   atom. Spin-orbit coupling is refused.
-- DLM: an ensemble of collinear runs with seeded up/down patterns balanced per species. The
-  reported free energy is the ensemble mean energy minus `T` times the ideal mixing entropy
+- DLM: an ensemble of collinear runs with seeded up/down patterns balanced per species. A
+  run whose converged moments no longer carry the sampled signs (up to a global flip) is
+  refused, because `MAGMOM` only starts the spins. The reported free energy is the ensemble mean energy minus `T` times the ideal mixing entropy
   `k_B ln 2` per moment. It is an Ising-like estimate from a finite sample, not a
   coherent-potential DLM calculation.
+
+Each request runs in its own directory under the backend's work root, named by a digest of
+the request, so a second structure, q-vector or seed never overwrites earlier evidence.
 
 VASP executes validated `MagneticConfiguration` objects; they require matching `atom_id` and
 species identities. A collinear configuration sets `ISPIN` and per-atom `MAGMOM`. A

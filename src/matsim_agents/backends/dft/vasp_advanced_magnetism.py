@@ -15,7 +15,9 @@ back by ``2*pi*q.tau_i`` to the moment at the atom. Checked against VASP 6.6.1: 
 converges to the energy of the explicit supercell, a start without the phase does not.
 
 DLM: an ensemble of collinear runs with seeded random up/down moment patterns that are
-balanced per species. The returned free energy is the ensemble mean energy minus ``T`` times
+balanced per species (an odd group's majority sign is drawn too). ``MAGMOM`` only starts the
+spins, so a configuration whose converged moments no longer carry the sampled signs (up to a
+global flip) is refused. The returned free energy is the ensemble mean energy minus ``T`` times
 the ideal mixing entropy ``k_B ln 2`` per moment; it is an Ising-like estimate from a finite
 sample, not a coherent-potential DLM calculation.
 """
@@ -34,6 +36,8 @@ from ase.units import kB
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
 from matsim_agents.backends.dft.config import VASPConfig
 from matsim_agents.backends.dft.vasp import VASPBackend, vasp_magnetic_incar
+from matsim_agents.core.hashing import sha256_json
+from matsim_agents.core.seeding import numpy_rng
 from matsim_agents.execution.placement import ProcessLaunch
 
 
@@ -70,6 +74,13 @@ def _require_finished(result: DFTResult, what: str) -> None:
         raise RuntimeError(
             f"{what} did not converge (return code {result.return_code}); see {result.work_dir}"
         )
+
+
+def _request_directory(kind: str, request: Any, fields: tuple[str, ...]) -> str:
+    """Directory name of one request: ``kind`` and a digest of everything that defines it."""
+    identity = {name: getattr(request, name) for name in ("structure_id", "method_signature")}
+    identity.update({name: getattr(request, name) for name in fields})
+    return f"{kind}-{sha256_json(identity)[:16]}"
 
 
 def _spiral_angles(atoms: Any, request: Any) -> list[float]:
@@ -110,7 +121,7 @@ def dlm_sign_patterns(request: Any) -> list[tuple[int, ...]]:
 
     A pattern and its global spin flip are the same collinear state and count once.
     """
-    rng = np.random.default_rng(request.seed)
+    rng = numpy_rng(request.seed, "dlm_sign_patterns")
     sites: dict[str, list[int]] = {}
     for index, symbol in enumerate(request.species):
         sites.setdefault(symbol, []).append(index)
@@ -126,8 +137,9 @@ def dlm_sign_patterns(request: Any) -> list[tuple[int, ...]]:
             )
         signs = np.empty(len(request.atom_ids), dtype=int)
         for indices in sites.values():
-            group = np.array([1] * (len(indices) // 2) + [-1] * (len(indices) - len(indices) // 2))
-            signs[indices] = rng.permutation(group)
+            half, odd = divmod(len(indices), 2)
+            majority = [int(rng.choice((1, -1)))] * odd
+            signs[indices] = rng.permutation(np.array([1] * half + [-1] * half + majority))
         pattern = tuple(int(sign) for sign in signs)
         if pattern in seen:
             continue
@@ -155,11 +167,11 @@ class VASPAdvancedMagnetismBackend:
         self.launch = launch
         self._run_job = run_job or VASPBackend(cfg).run_magnetic
 
-    def _spec(self, name: str, atoms: Any, config: _SiteMoments) -> DFTJobSpec:
+    def _spec(self, directory: str, name: str, atoms: Any, config: _SiteMoments) -> DFTJobSpec:
         return DFTJobSpec(
             job_id=name,
             atoms=atoms,
-            work_dir=os.path.join(self.work_root, name),
+            work_dir=os.path.join(self.work_root, directory, name),
             launch=self.launch,
             magnetic_config=config,
         )
@@ -181,7 +193,18 @@ class VASPAdvancedMagnetismBackend:
             "LZEROZ": ".TRUE.",
             "ISYM": -1,
         }
-        result = self._run_job(self._spec("spin_spiral", atoms, config), incar)
+        directory = _request_directory(
+            "spin_spiral",
+            request,
+            (
+                "atom_ids",
+                "moment_magnitudes_muB",
+                "q_vector_reciprocal_lattice",
+                "rotation_axis",
+                "phase_origin_rad",
+            ),
+        )
+        result = self._run_job(self._spec(directory, "run", atoms, config), incar)
         _require_finished(result, "VASP spin-spiral run")
         if result.magmom_vectors_muB is None:
             raise RuntimeError(f"VASP spin-spiral run printed no site moments: {result.work_dir}")
@@ -223,6 +246,18 @@ class VASPAdvancedMagnetismBackend:
             raise ValueError("DLM request species do not match the structure")
         magnitudes = np.asarray(request.moment_magnitudes_muB, dtype=float)
         input_ids = [int(i) for i in atoms.arrays["atom_id"]]
+        directory = _request_directory(
+            "dlm",
+            request,
+            (
+                "atom_ids",
+                "species",
+                "moment_magnitudes_muB",
+                "temperature_K",
+                "n_configurations",
+                "seed",
+            ),
+        )
         configurations = []
         for index, pattern in enumerate(dlm_sign_patterns(request)):
             config = _SiteMoments(
@@ -233,7 +268,7 @@ class VASPAdvancedMagnetismBackend:
             )
             name = f"dlm_{index:04d}"
             result = self._run_job(
-                self._spec(name, atoms, config), vasp_magnetic_incar(config, atoms)
+                self._spec(directory, name, atoms, config), vasp_magnetic_incar(config, atoms)
             )
             _require_finished(result, f"VASP DLM configuration {name}")
             if result.magmoms_muB is None:
@@ -241,12 +276,20 @@ class VASPAdvancedMagnetismBackend:
             by_id = dict(
                 zip(input_ids, np.asarray(result.magmoms_muB, dtype=float).tolist(), strict=True)
             )
+            moments = [by_id[atom_id] for atom_id in request.atom_ids]
+            signs = tuple(int(np.sign(moment)) for moment in moments)
+            if signs not in (pattern, tuple(-sign for sign in pattern)):
+                raise RuntimeError(
+                    f"VASP DLM configuration {name} left its sampled moment pattern "
+                    f"(sampled signs {list(pattern)}, converged moments {moments}); "
+                    f"see {result.work_dir}"
+                )
             configurations.append(
                 {
                     "work_dir": result.work_dir,
                     "initial_signs": list(pattern),
                     "energy_eV": float(result.energy_eV),
-                    "site_moments_muB": [by_id[atom_id] for atom_id in request.atom_ids],
+                    "site_moments_muB": moments,
                 }
             )
         energies = np.asarray([entry["energy_eV"] for entry in configurations])

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -117,10 +118,17 @@ def test_spin_spiral_runs_one_generalized_bloch_job(tmp_path):
         return _result(spec, energy=-41.5, vectors=returned)
 
     request = _spiral()
-    evidence = execute_spin_spiral(request, _backend(tmp_path, run_job))
+    backend = _backend(tmp_path, run_job)
+    evidence = execute_spin_spiral(request, backend)
 
     ((spec, incar),) = calls
-    assert spec.work_dir == str(tmp_path / "runs" / "spin_spiral")
+    directory = Path(spec.work_dir)
+    assert directory.name == "run" and directory.parent.parent == tmp_path / "runs"
+    assert directory.parent.name.startswith("spin_spiral-")
+    # Another request never reuses the directory of this one.
+    backend.execute_spin_spiral(_spiral(q_vector_reciprocal_lattice=(0.0, 0.5, 0.0)))
+    assert calls[-1][0].work_dir != spec.work_dir
+    del calls[-1]
     assert spec.magnetic_config.magnetism_model == "noncollinear"
     assert (incar["LSPIRAL"], incar["LNONCOLLINEAR"], incar["LSORBIT"]) == (
         ".TRUE.",
@@ -189,11 +197,19 @@ def test_dlm_sign_patterns_are_seeded_balanced_and_distinct():
     assert len(patterns) == 3
     for pattern in patterns:
         assert sum(pattern[:4]) == 0  # two up, two down on the Fe sublattice
-        assert pattern[4] == -1  # a single atom of a species has no pair to balance
+        assert pattern[4] in (1, -1)  # the unpaired atom of a species takes a drawn sign
     distinct = {pattern for pattern in patterns} | {tuple(-s for s in p) for p in patterns}
     assert len(distinct) == 6
     with pytest.raises(ValueError, match="distinct balanced DLM patterns"):
         dlm_sign_patterns(_dlm(n_configurations=50))
+
+
+def test_dlm_sign_patterns_draw_the_majority_sign_of_odd_groups():
+    """One atom of each of two species: parallel and antiparallel are both sampled."""
+    request = _dlm(
+        atom_ids=(1, 2), species=("Fe", "Co"), moment_magnitudes_muB=(2.0, 1.5), n_configurations=2
+    )
+    assert {pattern[0] * pattern[1] for pattern in dlm_sign_patterns(request)} == {1, -1}
 
 
 def test_dlm_runs_the_ensemble_and_reports_a_free_energy(tmp_path):
@@ -218,6 +234,9 @@ def test_dlm_runs_the_ensemble_and_reports_a_free_energy(tmp_path):
 
     patterns = dlm_sign_patterns(request)
     assert [spec.job_id for spec, _ in calls] == ["dlm_0000", "dlm_0001", "dlm_0002"]
+    parents = {Path(spec.work_dir).parent for spec, _ in calls}
+    assert len(parents) == 1 and parents.pop().name.startswith("dlm-")
+    assert [Path(spec.work_dir).name for spec, _ in calls] == ["dlm_0000", "dlm_0001", "dlm_0002"]
     for (spec, incar), pattern, entry in zip(
         calls, patterns, evidence["configurations"], strict=True
     ):
@@ -240,3 +259,25 @@ def test_dlm_refuses_a_configuration_that_did_not_converge(tmp_path):
     backend = _backend(tmp_path, lambda spec, incar: _result(spec, converged=False))
     with pytest.raises(RuntimeError, match="dlm_0000 did not converge"):
         execute_dlm(_dlm(), backend)
+
+
+@pytest.mark.parametrize("collapsed", [(1.0, 1.0, 1.0, 1.0, 1.0), (0.0,) * 5])
+def test_dlm_refuses_a_configuration_that_left_its_sampled_pattern(tmp_path, collapsed):
+    """MAGMOM only starts the spins; a ferromagnetic or nonmagnetic collapse is not a sample."""
+    backend = _backend(tmp_path, lambda spec, incar: _result(spec, magmoms=np.asarray(collapsed)))
+    with pytest.raises(RuntimeError, match="dlm_0000 left its sampled moment pattern"):
+        execute_dlm(_dlm(), backend)
+
+
+def test_dlm_accepts_a_globally_flipped_configuration(tmp_path):
+    def run_job(spec, incar):
+        by_id = dict(
+            zip(
+                spec.magnetic_config.atom_ids,
+                spec.magnetic_config.initial_moments_muB,
+                strict=True,
+            )
+        )
+        return _result(spec, magmoms=np.asarray([-by_id[i] for i in (50, 10, 20, 30, 40)]))
+
+    assert len(execute_dlm(_dlm(), _backend(tmp_path, run_job))["configurations"]) == 3
