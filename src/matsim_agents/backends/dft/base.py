@@ -47,6 +47,9 @@ class DFTResult:
     # backend that does not parse them). A magnetic MLIP refuses frames without them.
     magmoms_muB: Any | None
     notes: str | None = None
+    # Per-atom moment vectors (muB, numpy (N, 3), Cartesian) in input order for a noncollinear or
+    # spin-orbit run; ``None`` for collinear runs and when the run printed none.
+    magmom_vectors_muB: Any | None = None
 
 
 @dataclass

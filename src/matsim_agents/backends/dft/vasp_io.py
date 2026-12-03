@@ -301,6 +301,54 @@ def prepare_vasp_workdir(
 _OSZICAR_E_RE = re.compile(r"E0\s*=\s*([-+]?\d*\.\d+(?:E[-+]?\d+)?)")
 
 
+_RE_SITE_MAGNETIZATION = re.compile(r"^\s*magnetization \(([xyz])\)\s*$")
+
+
+def parse_outcar_site_magnetization(text: str) -> dict[str, list[float]]:
+    """Last per-ion ``magnetization (x|y|z)`` table of each axis in OUTCAR text.
+
+    Returns ``{axis: [total moment of ion 1, ion 2, ...]}`` in POSCAR order, taking the ``tot``
+    column. A collinear run prints only ``x``; a spinor run prints all three. An axis whose
+    last table is incomplete is left out.
+    """
+    lines = text.splitlines()
+    tables: dict[str, list[float]] = {}
+    for start, line in enumerate(lines):
+        match = _RE_SITE_MAGNETIZATION.match(line)
+        if match is None:
+            continue
+        rows: list[float] = []
+        in_table = False
+        complete = False
+        for row in lines[start + 1 :]:
+            words = row.split()
+            if not in_table:
+                if row.lstrip().startswith("# of ion"):
+                    in_table = True
+                elif words:
+                    break  # another section started before the table header
+                continue
+            if not words or set(row.strip()) == {"-"}:
+                if rows:
+                    complete = True
+                    break
+                continue
+            try:
+                if int(words[0]) != len(rows) + 1:
+                    break
+                rows.append(float(words[-1]))
+            except ValueError:
+                complete = bool(rows) and words[0] == "tot"
+                break
+        else:
+            complete = bool(rows)
+        if complete:
+            tables[match.group(1)] = rows
+        else:
+            tables.pop(match.group(1), None)
+    return tables
+
+
 def _parse_walltime_outcar(outcar_path: str) -> float | None:
     """Best-effort wall-time extraction from OUTCAR's ``Total CPU time used``."""
     try:

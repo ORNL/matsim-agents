@@ -16,12 +16,17 @@ from typing import TYPE_CHECKING, Any
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
 from matsim_agents.backends.dft.vasp_io import (
     parse_incar_assignments,
+    parse_outcar_site_magnetization,
     parse_vasp_workdir,
     prepare_vasp_workdir,
 )
 
 if TYPE_CHECKING:
     from matsim_agents.backends.dft.config import VASPConfig
+
+# Magnetism models run with spinor wavefunctions, and the INCAR flag that selects each.
+SPINOR_MODEL_FLAGS = {"noncollinear": "LNONCOLLINEAR", "spin_orbit": "LSORBIT"}
+SPINOR_FLAGS = ("LSORBIT", "LNONCOLLINEAR")
 
 
 def _vasp_poscar_indices(atoms: Any) -> Any:
@@ -51,19 +56,61 @@ def _validate_magnetic_config_against_atoms(config: Any, atoms: Any) -> None:
                 raise ValueError(f"species mismatch for atom_id {atom_id}")
 
 
+def _poscar_ordered(config: Any, atoms: Any | None, values: Any) -> tuple[Any, ...]:
+    """Per-atom ``values`` (aligned with ``config.atom_ids``) in the order of the POSCAR."""
+    atom_ids = tuple(getattr(config, "atom_ids", ()))
+    if len(values) != len(atom_ids):
+        raise ValueError("VASP magnetic config needs one initial moment per atom")
+    by_id = dict(zip(atom_ids, values, strict=True))
+    if atoms is None:
+        return tuple(by_id[atom_id] for atom_id in atom_ids)
+    if "atom_id" not in getattr(atoms, "arrays", {}):
+        raise ValueError("VASP magnetic config requires atom_id arrays in the input atoms")
+    input_ids = tuple(int(value) for value in atoms.arrays["atom_id"])
+    if set(input_ids) != set(atom_ids) or len(input_ids) != len(atom_ids):
+        raise ValueError("VASP magnetic atom_ids do not match the input atoms")
+    return tuple(by_id[input_ids[index]] for index in _vasp_poscar_indices(atoms))
+
+
+def vasp_magnetism_model(config: Any | None) -> str:
+    return "collinear" if config is None else getattr(config, "magnetism_model", "collinear")
+
+
 def vasp_magnetic_incar(config: Any | None, atoms: Any | None = None) -> dict[str, object]:
-    """Map a validated collinear magnetic configuration to VASP INCAR overrides."""
+    """Map a validated magnetic configuration to VASP INCAR overrides.
+
+    Collinear: ``ISPIN`` and one ``MAGMOM`` value per atom. Noncollinear and spin-orbit: the
+    spinor flags and three Cartesian ``MAGMOM`` components per atom, with ``SAXIS`` pinned to
+    ``0 0 1`` so that the spinor basis of ``MAGMOM`` and of the printed moments is Cartesian.
+    Values follow the atom order of the POSCAR.
+    """
     if config is None:
         return {}
-    if getattr(config, "magnetism_model", "collinear") != "collinear":
-        raise NotImplementedError(
-            f"VASP backend does not execute {config.magnetism_model}; use QE or explicit INCAR"
-        )
-    if getattr(config, "initial_moment_vectors_muB", None) is not None:
-        raise NotImplementedError("VASP dispatch rejects vector magnetic moments")
+    model = vasp_magnetism_model(config)
+    if model not in ("collinear", *SPINOR_MODEL_FLAGS):
+        raise NotImplementedError(f"VASP backend does not execute {model} magnetism")
     if atoms is not None:
         _validate_magnetic_config_against_atoms(config, atoms)
 
+    if model in SPINOR_MODEL_FLAGS:
+        vectors = getattr(config, "initial_moment_vectors_muB", None)
+        if vectors is None:
+            raise ValueError(f"{model} VASP magnetic config requires initial_moment_vectors_muB")
+        ordered_vectors = _poscar_ordered(config, atoms, vectors)
+        if any(len(vector) != 3 for vector in ordered_vectors):
+            raise ValueError("VASP moment vectors need three Cartesian components per atom")
+        return {
+            "LNONCOLLINEAR": ".TRUE.",
+            "LSORBIT": ".TRUE." if model == "spin_orbit" else ".FALSE.",
+            "LSPIRAL": ".FALSE.",
+            "SAXIS": "0 0 1",
+            "MAGMOM": "  ".join(
+                " ".join(f"{float(value):.12g}" for value in vector) for vector in ordered_vectors
+            ),
+        }
+
+    if getattr(config, "initial_moment_vectors_muB", None) is not None:
+        raise NotImplementedError("collinear VASP dispatch rejects vector magnetic moments")
     atom_count = len(getattr(config, "atom_ids", ()))
     if not getattr(config, "spin_polarized", False):
         return {"ISPIN": 1, "MAGMOM": " ".join("0" for _ in range(atom_count))}
@@ -74,21 +121,7 @@ def vasp_magnetic_incar(config: Any | None, atoms: Any | None = None) -> dict[st
             "collinear VASP magnetic config requires explicit initial_moments_muB; "
             "qe_starting_magnetization is a QE polarization fraction"
         )
-    if len(moments) != atom_count:
-        raise ValueError("collinear VASP magnetic config needs one initial moment per atom")
-
-    atom_ids = tuple(getattr(config, "atom_ids", ()))
-    by_id = dict(zip(atom_ids, moments, strict=True))
-    if atoms is None:
-        ordered_moments = tuple(by_id[atom_id] for atom_id in atom_ids)
-    else:
-        if "atom_id" not in getattr(atoms, "arrays", {}):
-            raise ValueError("VASP magnetic config requires atom_id arrays in the input atoms")
-        input_ids = tuple(int(value) for value in atoms.arrays["atom_id"])
-        if set(input_ids) != set(atom_ids) or len(input_ids) != len(atom_ids):
-            raise ValueError("VASP magnetic atom_ids do not match the input atoms")
-        poscar_indices = _vasp_poscar_indices(atoms)
-        ordered_moments = tuple(by_id[input_ids[index]] for index in poscar_indices)
+    ordered_moments = _poscar_ordered(config, atoms, moments)
     return {"ISPIN": 2, "MAGMOM": " ".join(f"{float(value):.12g}" for value in ordered_moments)}
 
 
@@ -123,7 +156,7 @@ def _restore_vasp_input_order(
     restored_magmoms = None
     if parsed_magmoms is not None:
         moments = np.asarray(parsed_magmoms, dtype=float)
-        if moments.shape == (len(input_atoms),):
+        if moments.shape in ((len(input_atoms),), (len(input_atoms), 3)):
             restored_magmoms = moments[inverse]
 
     restored_stress = parsed_stress
@@ -152,7 +185,8 @@ def vasp_job_incar(
 
     A spin-polarized magnetic state needs per-site moments in the output, so ``LORBIT = 11`` is
     requested unless the configuration or the job sets ``LORBIT`` itself (a value below 10 is
-    then refused by the INCAR guard rather than replaced).
+    then refused by the INCAR guard rather than replaced). A spin-orbit state gets ``ISYM = -1``
+    unless ``ISYM`` is set, and a spin spiral always runs with ``ISYM = -1``.
     """
     magnetic = {str(key).strip().upper(): value for key, value in magnetic_incar.items()}
     layers: list[dict[str, object]] = [config_extra or {}, job_extra or {}]
@@ -160,8 +194,11 @@ def vasp_job_incar(
     for layer in layers:
         for key, value in layer.items():
             merged[str(key).strip().upper()] = value
-    if magnetic.get("ISPIN") == 2:
+    spinor = _vasp_flag_is_true(str(magnetic.get("LNONCOLLINEAR", "")))
+    if magnetic.get("ISPIN") == 2 or spinor:
         merged.setdefault("LORBIT", 11)
+    if _vasp_flag_is_true(str(magnetic.get("LSORBIT", ""))):
+        merged.setdefault("ISYM", -1)
     merged.update(magnetic)
     return merged
 
@@ -171,28 +208,48 @@ def _vasp_flag_is_true(raw: str | None) -> bool:
     return bool(words) and words[0].upper() in {".TRUE.", "T", "TRUE", "1"}
 
 
-def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
-    values = vasp_effective_incar(template, extra)
-    for key in ("LSORBIT", "LNONCOLLINEAR"):
-        if _vasp_flag_is_true(values.get(key)):
-            raise NotImplementedError(
-                f"VASP collinear dispatch rejects {key}=.TRUE. noncollinear spin settings"
-            )
-
-    ispin = values.get("ISPIN", "1")
+def _incar_int(values: dict[str, str], key: str, default: int) -> int:
     try:
-        ispin_value = int(ispin.split()[0].strip())
-    except (TypeError, ValueError):
-        ispin_value = 1
-    if ispin_value == 2:
-        lorbit = values.get("LORBIT", "0")
-        try:
-            lorbit_value = int(lorbit.split()[0].strip())
-        except (TypeError, ValueError):
-            lorbit_value = 0
-        if lorbit_value < 10:
+        return int(values[key].split()[0].strip())
+    except (KeyError, IndexError, ValueError):
+        return default
+
+
+def vasp_incar_is_spinor(values: dict[str, str]) -> bool:
+    return any(_vasp_flag_is_true(values.get(key)) for key in SPINOR_FLAGS)
+
+
+def _validate_effective_vasp_incar(template: Any, extra: Any, model: str = "collinear") -> None:
+    """Refuse a rendered INCAR that does not run the requested magnetism model."""
+    values = vasp_effective_incar(template, extra)
+    if model == "collinear":
+        for key in SPINOR_FLAGS:
+            if _vasp_flag_is_true(values.get(key)):
+                raise NotImplementedError(
+                    f"VASP collinear dispatch rejects {key}=.TRUE. noncollinear spin settings"
+                )
+        if _incar_int(values, "ISPIN", 1) == 2 and _incar_int(values, "LORBIT", 0) < 10:
             raise NotImplementedError(
                 "VASP spin-polarized dispatch requires LORBIT >= 10 for per-site moments"
+            )
+        return
+
+    if not _vasp_flag_is_true(values.get("LNONCOLLINEAR")):
+        raise ValueError(f"VASP {model} dispatch requires LNONCOLLINEAR=.TRUE.")
+    if _vasp_flag_is_true(values.get("LSORBIT")) != (model == "spin_orbit"):
+        raise ValueError(f"VASP {model} dispatch got a contradicting LSORBIT setting")
+    if _incar_int(values, "LORBIT", 0) < 10:
+        raise NotImplementedError("VASP spinor dispatch requires LORBIT >= 10 for site moments")
+    if values.get("SAXIS", "0 0 1").split() != ["0", "0", "1"]:
+        raise ValueError("VASP spinor dispatch requires SAXIS = 0 0 1 (Cartesian moments)")
+    if _vasp_flag_is_true(values.get("LSPIRAL")):
+        if model == "spin_orbit":
+            raise ValueError("a VASP spin spiral cannot be combined with spin-orbit coupling")
+        if _incar_int(values, "ISYM", 1) != -1:
+            raise ValueError("a VASP spin spiral requires ISYM = -1")
+        if "ENINI" not in values:
+            raise ValueError(
+                "a VASP spin spiral requires ENINI in the INCAR (with ENMAX/ENCUT above it)"
             )
 
 
@@ -206,16 +263,52 @@ def vasp_result_magmoms(
     import numpy as np
 
     values = vasp_effective_incar(template, extra_incar)
-    if any(_vasp_flag_is_true(values.get(key)) for key in ("LSORBIT", "LNONCOLLINEAR")):
+    if vasp_incar_is_spinor(values):
         return None  # spinor run: ISPIN says nothing about the moments, and none are collinear
-    raw = values.get("ISPIN", "1")
-    try:
-        ispin = int(raw.split()[0].strip())
-    except (TypeError, ValueError):
-        ispin = 1
-    if ispin == 1 and n_atoms is not None:
+    if _incar_int(values, "ISPIN", 1) == 1 and n_atoms is not None:
         return np.zeros(n_atoms, dtype=float)
     return parsed_magmoms
+
+
+def read_vasp_outcar_moment_vectors(work_dir: str, n_atoms: int) -> Any | None:
+    """Per-ion moment vectors, shape (N, 3) in POSCAR order, from a spinor run's OUTCAR."""
+    import numpy as np
+
+    try:
+        with open(os.path.join(work_dir, "OUTCAR"), encoding="utf-8", errors="replace") as handle:
+            tables = parse_outcar_site_magnetization(handle.read())
+    except OSError:
+        return None
+    if any(len(tables.get(axis, ())) != n_atoms for axis in "xyz"):
+        return None
+    return np.column_stack([tables[axis] for axis in "xyz"]).astype(float)
+
+
+def vasp_outcar_site_moments(work_dir: Any, input_atoms: Any, *, spinor: bool) -> Any | None:
+    """Site moments of the last OUTCAR table in the order of ``input_atoms``.
+
+    Shape (N,) for a collinear run and (N, 3) for a spinor run; ``None`` when not printed.
+    """
+    import numpy as np
+
+    n_atoms = len(input_atoms)
+    if spinor:
+        moments = read_vasp_outcar_moment_vectors(os.fspath(work_dir), n_atoms)
+    else:
+        try:
+            with open(
+                os.path.join(os.fspath(work_dir), "OUTCAR"), encoding="utf-8", errors="replace"
+            ) as handle:
+                table = parse_outcar_site_magnetization(handle.read()).get("x", ())
+        except OSError:
+            return None
+        moments = np.asarray(table, dtype=float) if len(table) == n_atoms else None
+    if moments is None:
+        return None
+    poscar_indices = _vasp_poscar_indices(input_atoms)
+    inverse = np.empty(n_atoms, dtype=int)
+    inverse[poscar_indices] = np.arange(n_atoms)
+    return moments[inverse]
 
 
 def _read_vasp_outcar_magmoms(work_dir: str, input_atoms: Any) -> Any | None:
@@ -266,13 +359,24 @@ class VASPBackend:
         self.timeout_sec = cfg.timeout_sec
 
     def run_one(self, spec: DFTJobSpec) -> DFTResult:
+        return self.run_magnetic(spec, vasp_magnetic_incar(spec.magnetic_config, spec.atoms))
+
+    def run_magnetic(self, spec: DFTJobSpec, magnetic_incar: dict[str, object]) -> DFTResult:
+        """Run ``spec`` with ``magnetic_incar`` as the magnetic INCAR layer (wins over the rest)."""
         cfg = self.cfg
-        magnetic_incar = vasp_magnetic_incar(spec.magnetic_config, spec.atoms)
         launch = spec.require_launch()
         extra_incar = vasp_job_incar(cfg.extra_incar, spec.extra, magnetic_incar)
 
         if spec.magnetic_config is not None:
-            _validate_effective_vasp_incar(cfg.incar_template, extra_incar)
+            _validate_effective_vasp_incar(
+                cfg.incar_template, extra_incar, vasp_magnetism_model(spec.magnetic_config)
+            )
+        spinor = vasp_incar_is_spinor(vasp_effective_incar(cfg.incar_template, extra_incar))
+        # A spinor state requested through the magnetic contract needs the spinor binary; an
+        # INCAR that only the user made spinor runs with whichever binary the user configured.
+        vasp_bin = cfg.executable(
+            spinor=spinor, required=vasp_magnetism_model(spec.magnetic_config) != "collinear"
+        )
 
         prepare_vasp_workdir(
             spec.atoms,
@@ -288,7 +392,7 @@ class VASPBackend:
             "bash",
             str(cfg.vasp_wrapper),
             spec.work_dir,
-            str(cfg.vasp_bin),
+            str(vasp_bin),
             *launch.wrapper_args(),
         ]
 
@@ -303,7 +407,7 @@ class VASPBackend:
                     stderr=subprocess.STDOUT,
                     timeout=cfg.timeout_sec,
                     check=False,
-                    env={**launch.environment(), **cfg.runtime_environment()},
+                    env={**launch.environment(), **cfg.runtime_environment(spinor=spinor)},
                 )
                 rc = proc.returncode
             except subprocess.TimeoutExpired:
@@ -312,10 +416,13 @@ class VASPBackend:
 
         parsed = parse_vasp_workdir(spec.work_dir, return_code=rc)
         parsed_magmoms = None
-        if parsed.final_atoms is not None:
-            parsed_magmoms = vasp_magmoms(parsed.final_atoms, None)
-        if parsed_magmoms is None:
-            parsed_magmoms = _read_vasp_outcar_magmoms(spec.work_dir, spec.atoms)
+        if spinor:
+            parsed_magmoms = read_vasp_outcar_moment_vectors(spec.work_dir, len(spec.atoms))
+        else:
+            if parsed.final_atoms is not None:
+                parsed_magmoms = vasp_magmoms(parsed.final_atoms, None)
+            if parsed_magmoms is None:
+                parsed_magmoms = _read_vasp_outcar_magmoms(spec.work_dir, spec.atoms)
         final_atoms, forces, magmoms, stress = _restore_vasp_input_order(
             parsed.final_atoms,
             spec.atoms,
@@ -323,11 +430,12 @@ class VASPBackend:
             parsed_magmoms,
             parsed.stress_eV_per_A3,
         )
+        vectors = magmoms if spinor else None
         magmoms = vasp_result_magmoms(
             cfg.incar_template,
             extra_incar,
             parsed.n_atoms,
-            magmoms,
+            None if spinor else magmoms,
         )
         return DFTResult(
             backend=self.name,
@@ -341,5 +449,6 @@ class VASPBackend:
             wall_time_sec=parsed.wall_time_sec if parsed.wall_time_sec is not None else elapsed,
             final_atoms=final_atoms,
             magmoms_muB=magmoms,
+            magmom_vectors_muB=vectors,
             notes=parsed.notes,
         )

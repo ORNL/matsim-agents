@@ -366,11 +366,11 @@ def test_vasp_backend_rejects_unsupported_magnetic_config(tmp_path) -> None:
         atoms=Atoms("Fe"),
         work_dir=str(tmp_path),
         magnetic_config=SimpleNamespace(
-            magnetism_model="noncollinear",
+            magnetism_model="spin_spiral",
             initial_moment_vectors_muB=((1.0, 0.0, 0.0),),
         ),
     )
-    with pytest.raises(NotImplementedError, match="does not execute noncollinear"):
+    with pytest.raises(NotImplementedError, match="does not execute spin_spiral"):
         backend.run_one(spec)
     assert not any(tmp_path.iterdir())
 

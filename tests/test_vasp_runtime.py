@@ -15,6 +15,7 @@ from matsim_agents.backends.dft.vasp import (
     _read_vasp_outcar_magmoms,
     _restore_vasp_input_order,
     _validate_effective_vasp_incar,
+    vasp_job_incar,
     vasp_magmoms,
     vasp_magnetic_incar,
     vasp_result_magmoms,
@@ -624,3 +625,228 @@ def test_invalid_executable_pin_is_rejected(tmp_path):
             potcar_dir=tmp_path / "potcars",
             vasp_expected_sha256="not-a-hash",
         )
+
+
+def _vector_config(atom_ids, species, vectors, model="noncollinear"):
+    from matsim_agents.science.magnetism.config import MagneticConfiguration
+
+    return MagneticConfiguration(
+        structure_id="s",
+        config_id="c",
+        mode="custom_collinear",
+        magnetism_model=model,
+        atom_ids=atom_ids,
+        species=species,
+        group_labels=tuple(f"g{i}" for i in range(len(atom_ids))),
+        spin_polarized=True,
+        initial_moment_vectors_muB=vectors,
+        generation_method="manual",
+    )
+
+
+def _feofe():
+    atoms = Atoms("FeOFe", positions=((0, 0, 0), (1, 1, 1), (2, 2, 2)), cell=(5, 5, 5), pbc=True)
+    atoms.set_array("atom_id", np.asarray((11, 12, 13), dtype=int))
+    return atoms
+
+
+VECTORS = ((2.0, 0.0, 0.0), (0.0, 0.0, 0.1), (0.0, -2.0, 0.5))
+
+
+@pytest.mark.parametrize(
+    ("model", "lsorbit"), [("noncollinear", ".FALSE."), ("spin_orbit", ".TRUE.")]
+)
+def test_vasp_spinor_magnetic_incar_writes_vectors_in_poscar_order(tmp_path, model, lsorbit):
+    config = _vector_config((11, 12, 13), ("Fe", "O", "Fe"), VECTORS, model)
+    magnetic = vasp_magnetic_incar(config, _feofe())
+    assert magnetic == {
+        "LNONCOLLINEAR": ".TRUE.",
+        "LSORBIT": lsorbit,
+        "LSPIRAL": ".FALSE.",
+        "SAXIS": "0 0 1",
+        "MAGMOM": "2 0 0  0 -2 0.5  0 0 0.1",  # POSCAR order: Fe(11) Fe(13) O(12)
+    }
+    # The magnetic layer wins over a template or job that asks for something else.
+    merged = vasp_job_incar({"lsorbit": ".TRUE.", "saxis": "1 0 0"}, {"MAGMOM": "9*0"}, magnetic)
+    assert (merged["LSORBIT"], merged["SAXIS"], merged["MAGMOM"]) == (
+        lsorbit,
+        "0 0 1",
+        magnetic["MAGMOM"],
+    )
+    assert merged["LORBIT"] == 11
+    assert merged.get("ISYM") == (-1 if model == "spin_orbit" else None)
+    assert vasp_job_incar({"isym": "0"}, None, magnetic)["ISYM"] == "0"
+
+    template = tmp_path / "INCAR"
+    template.write_text("ENCUT = 400\n")
+    _validate_effective_vasp_incar(template, merged, model)
+
+
+@pytest.mark.parametrize(
+    ("extra", "model", "error", "match"),
+    [
+        ({"LNONCOLLINEAR": ".FALSE."}, "noncollinear", ValueError, "requires LNONCOLLINEAR"),
+        ({"LSORBIT": ".TRUE."}, "noncollinear", ValueError, "contradicting LSORBIT"),
+        ({"LSORBIT": ".FALSE."}, "spin_orbit", ValueError, "contradicting LSORBIT"),
+        ({"LORBIT": "0"}, "noncollinear", NotImplementedError, "LORBIT >= 10"),
+        ({"SAXIS": "1 0 0"}, "noncollinear", ValueError, "SAXIS = 0 0 1"),
+        (
+            {"LSPIRAL": ".TRUE.", "ISYM": "-1", "ENINI": "300"},
+            "spin_orbit",
+            ValueError,
+            "spin-orbit",
+        ),
+        ({"LSPIRAL": ".TRUE.", "ENINI": "300"}, "noncollinear", ValueError, "ISYM = -1"),
+        ({"LSPIRAL": ".TRUE.", "ISYM": "-1"}, "noncollinear", ValueError, "ENINI"),
+    ],
+)
+def test_vasp_spinor_guard_refuses_an_incar_for_another_model(tmp_path, extra, model, error, match):
+    template = tmp_path / "INCAR"
+    template.write_text("ENCUT = 400\n")
+    base = {
+        "LNONCOLLINEAR": ".TRUE.",
+        "LSORBIT": ".TRUE." if model == "spin_orbit" else ".FALSE.",
+        "LORBIT": "11",
+    }
+    _validate_effective_vasp_incar(template, base, model)
+    with pytest.raises(error, match=match):
+        _validate_effective_vasp_incar(template, {**base, **extra}, model)
+
+
+def _outcar_table(axis, rows):
+    lines = [f" magnetization ({axis})", "", "# of ion       s       p       d       tot"]
+    lines.append("-" * 42)
+    for index, total in enumerate(rows, start=1):
+        lines.append(f"    {index}        0.001   0.002   {total:.3f}   {total:.3f}")
+    if len(rows) > 1:
+        lines += ["-" * 50, f"tot          0.000   0.000   0.000   {sum(rows):.3f}"]
+    return "\n".join(lines) + "\n\n"
+
+
+def test_parse_outcar_site_magnetization_takes_the_last_table_of_each_axis():
+    from matsim_agents.backends.dft.vasp_io import parse_outcar_site_magnetization
+
+    text = (
+        _outcar_table("x", (9.0, 9.0, 9.0))
+        + " total charge\n\n# of ion       s       p       d       tot\n"
+        + "-" * 42
+        + "\n    1        1.000   1.000   1.000   3.000\n\n"
+        + _outcar_table("x", (2.0, 0.0, 0.1))
+        + _outcar_table("y", (0.0, -2.0, 0.0))
+        + _outcar_table("z", (0.0, 0.5, 0.0))
+    )
+    assert parse_outcar_site_magnetization(text) == {
+        "x": [2.0, 0.0, 0.1],
+        "y": [0.0, -2.0, 0.0],
+        "z": [0.0, 0.5, 0.0],
+    }
+    assert parse_outcar_site_magnetization(_outcar_table("x", (1.5,))) == {"x": [1.5]}
+    assert parse_outcar_site_magnetization(" magnetization (x)\n\n total charge\n") == {}
+
+
+def _spinor_backend(tmp_path, monkeypatch, **cfg_fields):
+    from matsim_agents.backends.dft import vasp as vasp_module
+    from matsim_agents.backends.dft.vasp_io import VASPResult
+
+    atoms = _feofe()
+    potcars = tmp_path / "potcars"
+    for element in ("Fe", "O"):
+        (potcars / element).mkdir(parents=True)
+        (potcars / element / "POTCAR").write_text(f"PAW_PBE {element}\n")
+    cfg = VASPConfig(
+        vasp_bin=tmp_path / "vasp_std",
+        vasp_wrapper=tmp_path / "wrapper.sh",
+        incar_template=ROOT / "examples/active_learning/INCAR.template",
+        potcar_dir=potcars,
+        **cfg_fields,
+    )
+    order = np.argsort(np.asarray(atoms.get_chemical_symbols()))  # Fe(11) Fe(13) O(12)
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs["env"]))
+        outcar = "".join(
+            _outcar_table(axis, column)
+            for axis, column in zip(
+                "xyz", ((2.1, 0.0, 0.0), (0.0, -2.1, 0.0), (0.0, 0.4, 0.1)), strict=True
+            )
+        )
+        (Path(kwargs["cwd"]) / "OUTCAR").write_text(outcar)
+        return SimpleNamespace(returncode=0)
+
+    def fake_parse(work_dir, return_code=0):
+        return VASPResult(
+            work_dir=str(work_dir),
+            return_code=return_code,
+            converged=True,
+            energy_eV=-1.0,
+            forces_eV_per_A=np.zeros((3, 3)),
+            stress_eV_per_A3=None,
+            n_atoms=3,
+            wall_time_sec=1.0,
+            final_atoms=atoms[order],
+        )
+
+    monkeypatch.setattr(vasp_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(vasp_module, "parse_vasp_workdir", fake_parse)
+    return vasp_module.VASPBackend(cfg), atoms, calls
+
+
+def _spinor_spec(tmp_path, atoms, config):
+    from matsim_agents.backends.dft.base import DFTJobSpec
+    from matsim_agents.execution.placement import ProcessLaunch
+
+    launch = ProcessLaunch(hosts=("node",), devices=(), ranks_per_node=1, threads_per_rank=1)
+    return DFTJobSpec(
+        job_id="j",
+        atoms=atoms,
+        work_dir=str(tmp_path / "job"),
+        launch=launch,
+        magnetic_config=config,
+    )
+
+
+def test_vasp_backend_runs_spin_orbit_job_end_to_end(tmp_path, monkeypatch):
+    """Spinor binary, spinor INCAR, and moment vectors returned in input atom order."""
+    backend, atoms, calls = _spinor_backend(
+        tmp_path,
+        monkeypatch,
+        vasp_ncl_bin=tmp_path / "vasp_ncl",
+        vasp_expected_sha256="a" * 64,
+        vasp_ncl_expected_sha256="b" * 64,
+    )
+    config = _vector_config((11, 12, 13), ("Fe", "O", "Fe"), VECTORS, "spin_orbit")
+    result = backend.run_one(_spinor_spec(tmp_path, atoms, config))
+
+    ((argv, env),) = calls
+    assert argv[3] == str(tmp_path / "vasp_ncl")
+    assert env["VASP_EXPECTED_SHA256"] == "b" * 64
+    tags = _incar_tags(tmp_path / "job" / "INCAR")
+    assert (tags["LSORBIT"], tags["LNONCOLLINEAR"], tags["SAXIS"]) == (".TRUE.", ".TRUE.", "0 0 1")
+    assert (tags["MAGMOM"], tags["LORBIT"], tags["ISYM"]) == (
+        "2 0 0  0 -2 0.5  0 0 0.1",
+        "11",
+        "-1",
+    )
+    assert result.magmoms_muB is None
+    assert np.allclose(
+        result.magmom_vectors_muB, ((2.1, 0.0, 0.0), (0.0, 0.0, 0.1), (0.0, -2.1, 0.4))
+    )
+
+
+def test_vasp_spinor_config_requires_the_spinor_binary(tmp_path, monkeypatch):
+    backend, atoms, calls = _spinor_backend(tmp_path, monkeypatch)
+    config = _vector_config((11, 12, 13), ("Fe", "O", "Fe"), VECTORS)
+    with pytest.raises(ValueError, match="vasp_ncl_bin"):
+        backend.run_one(_spinor_spec(tmp_path, atoms, config))
+    assert not calls and not (tmp_path / "job").exists()
+
+
+def test_vasp_explicit_spinor_incar_keeps_the_configured_binary(tmp_path, monkeypatch):
+    backend, atoms, calls = _spinor_backend(
+        tmp_path, monkeypatch, extra_incar={"LNONCOLLINEAR": ".TRUE."}
+    )
+    result = backend.run_one(_spinor_spec(tmp_path, atoms, None))
+    assert calls[0][0][3] == str(tmp_path / "vasp_std")
+    assert result.magmoms_muB is None
+    assert result.magmom_vectors_muB.shape == (3, 3)
