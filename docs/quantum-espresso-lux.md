@@ -433,9 +433,10 @@ for each. Tracing adds overhead; leave it off for production runs.
 ## Validation
 
 The `pw.x`, `neb.x`, and `ph.x` runs used the executables installed by the
-recipe with patch SHA-256 `edc1c1e1…`. The current patch (`049c9d2b…`) adds
+recipe with patch SHA-256 `edc1c1e1…`. A later revision (`049c9d2b…`) adds
 the other executables and builds the same three bit for bit; the `hp.x`,
-post-processing, and CPU-tool runs used it. All runs used one OpenMP thread
+post-processing, and CPU-tool runs used it. The Hubbard runs below name the
+patch they used; the current patch is `6cdf41fb…`. All runs used one OpenMP thread
 per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
 patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
 from QE's `test-suite` or `NEB/examples`.
@@ -533,8 +534,11 @@ differs by 6e-8 Ry/bohr and one Hubbard energy by 1e-8 Ry). Hubbard U and V
 from `hp.x` agree with the CPU build within 1e-4 eV, and the `ph_U_*`
 frequencies within 0.08 cm⁻¹; the Fe SCF again took 27 iterations. These
 runs were not traced, so the number of GPU kernels dispatched by the new
-code was not recorded, and the recipe was not rerun into a fresh
-installation with this patch.
+code was not recorded. They used `build-gpu`, not an installation made by the
+recipe. Separately, the recipe was run from pristine sources into a new
+prefix (job 458175): it applied this patch and built all eight GPU
+executables in 561 s. The runs above were not repeated with those
+executables.
 
 Post-processing tools (job 457692): four chains (Si norm-conserving; Ni
 ultrasoft and Ni PAW, both spin-polarized; Pt ultrasoft with spin-orbit) of
