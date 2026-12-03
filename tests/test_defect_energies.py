@@ -103,6 +103,35 @@ def test_explicit_defect_corrections_are_applied_and_reported():
     assert all("smearing" not in text.lower() for text in result.limitations)
 
 
+def test_finite_size_extrapolation_is_consistent_with_scalar_correction():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    extrapolation = {
+        "supercell_lengths_A": [10.0, 20.0, 30.0],
+        "formation_energies_eV": [1.3, 1.15, 1.10],
+        "corrected_formation_energy_eV": 1.0,
+        "slope_eV_A": 3.0,
+        "rms_residual_eV": 0.04,
+    }
+    result = _energy(
+        relaxed,
+        config,
+        outcome,
+        finite_size_extrapolation=extrapolation,
+    )
+    assert result.finite_size_extrapolation is not None
+    assert result.finite_size_correction_eV == pytest.approx(-0.10)
+
+    with pytest.raises(ValueError, match="disagrees"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            finite_size_correction_eV=-0.2,
+            finite_size_extrapolation=extrapolation,
+        )
+
+
 def test_explicit_vibrational_free_energies_and_reservoir_terms_are_added():
     relaxed, config = generate_vacancy(PARENT, "p", 10)
     outcome = _prepare(relaxed, config)

@@ -26,6 +26,7 @@ from matsim_agents.core.application import ATOMS_PER_CONVENTIONAL_CELL
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file as _sha256
 from matsim_agents.core.hashing import sha256_json
+from matsim_agents.core.methods import method_signature
 from matsim_agents.core.yamlio import load_yaml_mapping
 from matsim_agents.science.defects.bcc import (
     generate_bcc_interstitial,
@@ -431,8 +432,20 @@ def prepare_campaign(
         "hubbard_projector": cfg.qe.hubbard_projector,
         "functional": cfg.qe.functional,
     }
+    campaign_method_signature = method_signature(
+        {
+            "backend": "qe",
+            "functional": cfg.qe.functional,
+            "pseudopotentials": pseudos,
+            "pseudo_manifest": cfg.qe.pseudo_manifest,
+            "hubbard_u_eV": dict(cfg.qe.hubbard_u_eV),
+            "hubbard_manifold": dict(cfg.qe.hubbard_manifold),
+            "hubbard_projector": cfg.qe.hubbard_projector,
+        }
+    )
     common = {
         "campaign_id": cfg.campaign_id,
+        "method_signature": campaign_method_signature,
         "parent_atoms": n_parent,
         "parent_ordering_id": s["parent_fingerprint"],
         "pseudo_dir": cfg.qe.pseudo_dir,
@@ -656,6 +669,21 @@ def _numerical_qualification(entries: list[dict[str, Any]]) -> dict[str, Any]:
         }
     scans = {item.get("parameter"): item for item in report.get("scans", [])}
     required = ("cutoff", "kpoints")
+    campaign_entries = [entry for entry in entries if entry.get("kind") == "scf"]
+    campaign_method_signature = (
+        campaign_entries[0].get("method_signature") if campaign_entries else None
+    )
+    report_method_signature = report.get("method_signature")
+    if (
+        campaign_method_signature
+        and report_method_signature
+        and campaign_method_signature != report_method_signature
+    ):
+        return {
+            "status": "incomplete",
+            "reason": "convergence report method_signature differs from campaign method_signature",
+            "report_sha256": _sha256(path),
+        }
     if report.get("status") != "qualified" or any(
         scans.get(parameter, {}).get("status") != "qualified" for parameter in required
     ):
@@ -665,7 +693,6 @@ def _numerical_qualification(entries: list[dict[str, Any]]) -> dict[str, Any]:
             "report_sha256": _sha256(path),
         }
 
-    campaign_entries = [entry for entry in entries if entry.get("kind") == "scf"]
     expected_hashes = {entry.get("structure_sha256") for entry in campaign_entries}
     report_cases = report.get("case_structure_sha256", {})
     if not expected_hashes or set(report_cases.values()) != expected_hashes:

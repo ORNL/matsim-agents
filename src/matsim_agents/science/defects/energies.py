@@ -264,6 +264,23 @@ def classified_defect_formation_energy(
         finite_size_extrapolation = FiniteSizeExtrapolation.model_validate(
             finite_size_extrapolation
         )
+    if finite_size_extrapolation is not None:
+        longest_index = max(
+            range(len(finite_size_extrapolation.supercell_lengths_A)),
+            key=lambda index: finite_size_extrapolation.supercell_lengths_A[index],
+        )
+        extrapolated_correction = (
+            finite_size_extrapolation.corrected_formation_energy_eV
+            - finite_size_extrapolation.formation_energies_eV[longest_index]
+        )
+        if finite_size_correction != 0 and not math.isclose(
+            finite_size_correction,
+            extrapolated_correction,
+            rel_tol=1e-6,
+            abs_tol=1e-8,
+        ):
+            raise ValueError("finite_size_correction_eV disagrees with finite_size_extrapolation")
+        finite_size_correction = extrapolated_correction
     smearing_correction = _finite(
         "electronic_smearing_correction_eV", electronic_smearing_correction_eV
     )

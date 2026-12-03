@@ -35,6 +35,7 @@ from matsim_agents.backends.dft.pseudo_validation import load_manifest
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file as _sha256
+from matsim_agents.core.methods import method_signature
 from matsim_agents.execution.budget import BudgetLedger
 from matsim_agents.science.defects.gas import (
     GasComplexSpec,
@@ -87,6 +88,24 @@ def _gas_numerical_status(
         return {
             "status": "software_verification_only",
             "reason": f"convergence report is labelled {report['label']!r}, not production data",
+            "report_sha256": _sha256(path),
+        }
+    campaign_method_signature = method_signature(
+        {
+            "backend": "qe",
+            "functional": cfg.qe.functional,
+            "pseudopotentials": dict(cfg.qe.pseudopotentials),
+            "pseudo_manifest": cfg.qe.pseudo_manifest,
+            "hubbard_u_eV": dict(cfg.qe.hubbard_u_eV),
+            "hubbard_manifold": dict(cfg.qe.hubbard_manifold),
+            "hubbard_projector": cfg.qe.hubbard_projector,
+        }
+    )
+    report_method_signature = report.get("method_signature")
+    if report_method_signature and report_method_signature != campaign_method_signature:
+        return {
+            "status": "incomplete",
+            "reason": "gas convergence report method_signature differs from gas settings",
             "report_sha256": _sha256(path),
         }
     if report.get("status") != "qualified":
