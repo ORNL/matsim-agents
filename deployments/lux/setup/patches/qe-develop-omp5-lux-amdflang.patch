@@ -918,10 +918,10 @@ index 3f10f875a..0f16382e5 100644
        ! compute the phase factors for this k and put the result 
 diff --git a/PW/src/vhpsi_omp.f90 b/PW/src/vhpsi_omp.f90
 new file mode 100644
-index 000000000..3092bd963
+index 000000000..eaf2bd63e
 --- /dev/null
 +++ b/PW/src/vhpsi_omp.f90
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,418 @@
 +!
 +! Copyright (C) 2001-2025 Quantum ESPRESSO Foundation
 +! This file is distributed under the terms of the
@@ -936,8 +936,8 @@ index 000000000..3092bd963
 +  !! Device copy of the Hubbard projectors \(\texttt{wfcU}\) for the OpenMP
 +  !! offload build. \(\texttt{wfcU}\) is rewritten on the host in many places
 +  !! (for every k-point, after ionic steps, in the linear-response codes), so
-+  !! the copy is refreshed whenever sampled elements of each projector differ
-+  !! from those last uploaded, instead of at every place that changes it.
++  !! the copy is refreshed whenever any element of \(\texttt{wfcU}\) differs
++  !! from what was last uploaded, instead of at every place that changes it.
 +  !
 +  USE kinds, ONLY : DP
 +  !
@@ -948,13 +948,8 @@ index 000000000..3092bd963
 +  PUBLIC :: wfcU_d, sync_wfcU_d, hub_proj_omp_k, hub_proj_omp_gamma
 +  !
 +  COMPLEX(DP), ALLOCATABLE :: wfcU_d(:,:)
-+  !! copy of wfcU that is mapped on the device
-+  COMPLEX(DP), ALLOCATABLE :: sample(:,:)
-+  !! elements of wfcU_d that identify its content
-+  INTEGER, PARAMETER :: nsample = 6
-+  !! rows sampled per spinor component; the first ones are the smallest
-+  !! |k+G|, where every projector is nonzero for some row
-+  INTEGER, PARAMETER :: sample_row(nsample) = (/ 1, 2, 3, 5, 8, 13 /)
++  !! copy of wfcU that is mapped on the device; the host side records what
++  !! the device holds
 +  !
 +CONTAINS
 +  !
@@ -964,56 +959,33 @@ index 000000000..3092bd963
 +    !! Makes \(\texttt{wfcU_d}\) on the device equal to \(\texttt{wfcU}\).
 +    !
 +    USE ldaU,             ONLY : wfcU
-+    USE noncollin_module, ONLY : npol
 +    !
 +    IMPLICIT NONE
 +    !
-+    INTEGER :: rows(nsample*2), nrows, ldw, ipol, i, j
-+    LOGICAL :: same
-+    !
-+    ldw = SIZE(wfcU,1)
-+    nrows = 0
-+    DO ipol = 1, npol
-+       DO i = 1, nsample
-+          IF ( sample_row(i) <= ldw/npol ) THEN
-+             nrows = nrows + 1
-+             rows(nrows) = (ipol-1)*(ldw/npol) + sample_row(i)
-+          ENDIF
-+       ENDDO
-+    ENDDO
++    INTEGER :: j
 +    !
 +    IF ( ALLOCATED(wfcU_d) ) THEN
-+       IF ( ANY( SHAPE(wfcU_d) /= SHAPE(wfcU) ) .OR. SIZE(sample,1) /= nrows ) THEN
++       IF ( ANY( SHAPE(wfcU_d) /= SHAPE(wfcU) ) ) THEN
 +          !$omp target exit data map(delete:wfcU_d)
-+          DEALLOCATE( wfcU_d, sample )
++          DEALLOCATE( wfcU_d )
 +       ENDIF
 +    ENDIF
 +    !
-+    same = ALLOCATED(wfcU_d)
-+    IF ( same ) THEN
-+       check: DO j = 1, SIZE(wfcU,2)
-+          DO i = 1, nrows
-+             IF ( sample(i,j) /= wfcU(rows(i),j) ) THEN
-+                same = .FALSE.
-+                EXIT check
-+             ENDIF
-+          ENDDO
-+       ENDDO check
-+    ENDIF
-+    IF ( same ) RETURN
-+    !
-+    IF ( .NOT. ALLOCATED(wfcU_d) ) THEN
-+       ALLOCATE( wfcU_d(SIZE(wfcU,1),SIZE(wfcU,2)), sample(nrows,SIZE(wfcU,2)) )
++    IF ( ALLOCATED(wfcU_d) ) THEN
++       ! Every element is compared: a change of the atomic positions can
++       ! leave any given set of rows as it was (the rows whose G-vector is
++       ! perpendicular to the displacement).
++       DO j = 1, SIZE(wfcU,2)
++          IF ( ANY( wfcU_d(:,j) /= wfcU(:,j) ) ) EXIT
++       ENDDO
++       IF ( j > SIZE(wfcU,2) ) RETURN
++    ELSE
++       ALLOCATE( wfcU_d(SIZE(wfcU,1),SIZE(wfcU,2)) )
 +       !$omp target enter data map(alloc:wfcU_d)
 +    ENDIF
 +    !
 +    CALL ZCOPY( SIZE(wfcU), wfcU, 1, wfcU_d, 1 )
 +    !$omp target update to(wfcU_d)
-+    DO j = 1, SIZE(wfcU,2)
-+       DO i = 1, nrows
-+          sample(i,j) = wfcU(rows(i),j)
-+       ENDDO
-+    ENDDO
 +    !
 +  END SUBROUTINE sync_wfcU_d
 +  !

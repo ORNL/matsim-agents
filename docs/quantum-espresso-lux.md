@@ -264,9 +264,9 @@ branch still ran on the CPU:
   on the GPU.
 - **Device copy of the projectors.** QE rewrites the projectors on the CPU in
   many places (every k-point, every ionic step, the linear-response codes).
-  The patch keeps its own copy on the GPU and uploads it again whenever
-  sampled elements of every projector differ from the last upload, so that no
-  caller has to refresh it.
+  The patch keeps its own copy on the GPU and, before every use, compares
+  every element of the CPU projectors with what was last uploaded; it uploads
+  them again if any differs, so that no caller has to refresh the copy.
 
 The CPU routines are unchanged, so the CPU build remains an independent
 reference for this code.
@@ -489,6 +489,20 @@ build after it 27 every time (25 in one earlier run). Energy, Fermi level,
 and magnetization are the same in all of these runs. Why the GPU build
 before the change is repeatable and the other two are not was not
 investigated.
+
+The check that decides whether the projectors are uploaded again first
+compared six rows of each projector and now compares all of them (patch
+`3a3c4f36…`). With that patch the 17 `pw_lda+U` inputs, the 24 `hp.x` steps,
+and the 10 `ph_U_*` steps were run again (job 458121), from `build-gpu`
+rather than a fresh installation of the recipe. The results are as above: the
+`pw_lda+U` energies, forces, stress tensors, and occupations equal the CPU
+build to the printed digits except two force components and one Hubbard energy
+that differ by 1e-8, and the Fe SCF again took 27 iterations. The run
+time of the 34 `hp.x` and `ph.x` chain steps did not increase (2071 s, against
+2203 s for a build with the six-row check run the same way in job 458086). No
+input was found for which the six-row check missed a change: a single-k-point
+cell with its shortest reciprocal vectors along one axis, relaxed
+perpendicular to it, did not trigger it (job 458142).
 
 Post-processing tools (job 457692): four chains (Si norm-conserving; Ni
 ultrasoft and Ni PAW, both spin-polarized; Pt ultrasoft with spin-orbit) of
