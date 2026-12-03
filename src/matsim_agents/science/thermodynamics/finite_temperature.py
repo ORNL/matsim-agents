@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -234,6 +234,51 @@ def finite_temperature_hull(
         target_formula=target.reduced_formula,
         points=tuple(points),
     )
+
+
+def ideal_solution_configurational_entropy_eV_per_atom_K(
+    composition: Mapping[str, float],
+) -> float:
+    """Ideal mixing entropy for a normalized substitutional composition."""
+    fractions = tuple(float(value) for value in composition.values())
+    if not fractions or abs(sum(fractions) - 1.0) > 1e-6:
+        raise ValueError("composition fractions must be normalized to one")
+    if any(not math.isfinite(value) or value < 0 for value in fractions):
+        raise ValueError("composition fractions must be finite and nonnegative")
+    from matsim_agents.science.kinetics.rates import KB_EV_PER_K
+
+    entropy = -KB_EV_PER_K * sum(value * math.log(value) for value in fractions if value > 0)
+    return float(entropy)
+
+
+def finite_temperature_entries_from_mc(
+    mc_result: object,
+    *,
+    phase_id: str,
+    formula: str,
+    method_signature: str,
+) -> tuple[FiniteTemperatureEntry, ...]:
+    """Package lattice-MC outputs as auditable finite-temperature phase entries."""
+    temperatures = getattr(mc_result, "temperatures", None)
+    if not isinstance(temperatures, Sequence) or not temperatures:
+        raise ValueError("MC result must contain temperature samples")
+
+    entries: list[FiniteTemperatureEntry] = []
+    for temperature in temperatures:
+        composition = dict(temperature.composition)
+        entropy = ideal_solution_configurational_entropy_eV_per_atom_K(composition)
+        entries.append(
+            FiniteTemperatureEntry(
+                phase_id=phase_id,
+                formula=formula,
+                method_signature=method_signature,
+                temperature_K=float(temperature.temperature_K),
+                static_energy_eV_per_atom=float(temperature.energy_mean_eV_atom),
+                n_atoms=1,
+                configurational_entropy_eV_per_atom_K=entropy,
+            )
+        )
+    return tuple(entries)
 
 
 __all__ = [

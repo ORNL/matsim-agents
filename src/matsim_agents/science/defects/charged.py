@@ -9,10 +9,38 @@ constant relative to vacuum.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 COULOMB_CONSTANT_EV_A = 14.399645478425668
+
+
+def freysoldt_potential_alignment_from_profiles(
+    host_potential_profile_eV: Sequence[float],
+    defect_potential_profile_eV: Sequence[float],
+    bulk_grid_indices: Sequence[int],
+) -> float:
+    """Host-minus-defect mean electrostatic-potential alignment in a bulk region."""
+    host = tuple(float(value) for value in host_potential_profile_eV)
+    defect = tuple(float(value) for value in defect_potential_profile_eV)
+    if len(host) != len(defect):
+        raise ValueError("host and defect potential profiles must have matching grid coverage")
+    if not host:
+        raise ValueError("potential profiles must not be empty")
+    indices = tuple(int(index) for index in bulk_grid_indices)
+    if not indices:
+        raise ValueError("bulk_grid_indices must identify at least one bulk-grid point")
+    if len(set(indices)) != len(indices):
+        raise ValueError("bulk_grid_indices must be distinct")
+    if any(index < 0 or index >= len(host) for index in indices):
+        raise ValueError("bulk_grid_indices fall outside the potential profile")
+    if any(not math.isfinite(value) for value in (*host, *defect)):
+        raise ValueError("potential profiles must contain finite values")
+    alignment = sum(host[index] - defect[index] for index in indices) / len(indices)
+    if not math.isfinite(alignment):
+        raise ValueError("potential alignment must be finite")
+    return float(alignment)
 
 
 class ChargedDefectEvidence(BaseModel):
@@ -89,5 +117,47 @@ class ChargedDefectEvidence(BaseModel):
             + self.makov_payne_correction_eV()
         )
 
+    @classmethod
+    def from_potential_profiles(
+        cls,
+        *,
+        charge: int,
+        method_id: str,
+        valence_band_max_eV: float,
+        conduction_band_min_eV: float,
+        fermi_level_from_vbm_eV: float,
+        dielectric_constant: float,
+        host_potential_profile_eV: Sequence[float],
+        defect_potential_profile_eV: Sequence[float],
+        bulk_grid_indices: Sequence[int],
+        supercell_volume_A3: float | None = None,
+        supercell_length_A: float | None = None,
+        madelung_constant: float = 2.837297,
+        quadrupole_correction_eV: float = 0.0,
+    ) -> ChargedDefectEvidence:
+        """Construct charged evidence and derive Freysoldt alignment from planar profiles."""
+        alignment = freysoldt_potential_alignment_from_profiles(
+            host_potential_profile_eV,
+            defect_potential_profile_eV,
+            bulk_grid_indices,
+        )
+        return cls(
+            charge=charge,
+            method_id=method_id,
+            valence_band_max_eV=valence_band_max_eV,
+            conduction_band_min_eV=conduction_band_min_eV,
+            fermi_level_from_vbm_eV=fermi_level_from_vbm_eV,
+            dielectric_constant=dielectric_constant,
+            supercell_volume_A3=supercell_volume_A3,
+            supercell_length_A=supercell_length_A,
+            madelung_constant=madelung_constant,
+            potential_alignment_eV=alignment,
+            quadrupole_correction_eV=quadrupole_correction_eV,
+        )
 
-__all__ = ["ChargedDefectEvidence", "COULOMB_CONSTANT_EV_A"]
+
+__all__ = [
+    "ChargedDefectEvidence",
+    "COULOMB_CONSTANT_EV_A",
+    "freysoldt_potential_alignment_from_profiles",
+]

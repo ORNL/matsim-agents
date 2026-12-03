@@ -133,6 +133,26 @@ def test_seeded_alternatives_are_reproducible_and_distinct():
         gen.seeded_collinear_alternatives(_cell("W"), "s", {"Fe": 2.0}, n=1, seed=0)
 
 
+def test_bounded_collinear_enumeration_reports_completeness():
+    atoms = _cell("Fe", 1)
+    states, complete = gen.enumerate_bounded_collinear_states(
+        atoms,
+        "s",
+        {"Fe": 2.0},
+        limit=256,
+    )
+    assert complete
+    assert len({state.fingerprint() for state in states}) == len(states)
+    limited, complete = gen.enumerate_bounded_collinear_states(
+        atoms,
+        "s",
+        {"Fe": 2.0},
+        limit=1,
+    )
+    assert not complete
+    assert len(limited) == 1
+
+
 def test_bipartite_sublattices_match_bcc_parity_and_reject_close_packed():
     atoms = _cell("Cr", 3)
     graph = gen.bipartite_sublattices(atoms, gen.bcc_nn_cutoff(A))

@@ -1,6 +1,10 @@
 import pytest
 
 from matsim_agents.science.defects.bcc import generate_bcc_interstitial, generate_frenkel_pair
+from matsim_agents.science.defects.charged import (
+    ChargedDefectEvidence,
+    freysoldt_potential_alignment_from_profiles,
+)
 from matsim_agents.science.defects.classification import classify_defect_outcome
 from matsim_agents.science.defects.energies import classified_defect_formation_energy
 from matsim_agents.science.defects.point_defects import generate_vacancy
@@ -201,6 +205,29 @@ def test_charged_defect_evidence_is_added_and_validated():
             charge=1,
             charged_evidence={**charged, "method_id": "dft-y"},
         )
+
+
+def test_charged_evidence_can_be_built_from_potential_profiles():
+    alignment = freysoldt_potential_alignment_from_profiles(
+        (1.0, 1.1, 0.9, 1.0),
+        (0.8, 0.9, 0.7, 0.8),
+        (0, 1, 2, 3),
+    )
+    evidence = ChargedDefectEvidence.from_potential_profiles(
+        charge=1,
+        method_id="mlip-x",
+        valence_band_max_eV=-6.0,
+        conduction_band_min_eV=-4.0,
+        fermi_level_from_vbm_eV=0.5,
+        dielectric_constant=10.0,
+        host_potential_profile_eV=(1.0, 1.1, 0.9, 1.0),
+        defect_potential_profile_eV=(0.8, 0.9, 0.7, 0.8),
+        bulk_grid_indices=(0, 1, 2, 3),
+        supercell_length_A=10.0,
+    )
+    assert alignment == pytest.approx(0.2)
+    assert evidence.potential_alignment_eV == pytest.approx(0.2)
+    assert evidence.makov_payne_correction_eV() < 0
 
 
 def test_charged_and_incomplete_vibrational_evidence_are_rejected():

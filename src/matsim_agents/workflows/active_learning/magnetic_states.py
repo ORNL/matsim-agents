@@ -12,6 +12,7 @@ import logging
 
 import numpy as np
 
+from matsim_agents.science.magnetism import generators as gen
 from matsim_agents.science.magnetism.survey import survey_configurations
 from matsim_agents.workflows.active_learning.candidates import Candidate
 from matsim_agents.workflows.active_learning.config import ALMagnetismConfig
@@ -42,6 +43,19 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
             )
         }
         missing = [mode for mode in cfg.states if mode not in by_mode]
+        moments_by_element = {
+            symbol: start.moment_muB
+            for symbol, start in cfg.survey.elements.items()
+            if symbol in set(atoms.get_chemical_symbols())
+        }
+        enumeration_limit = cfg.survey.alternative_states
+        enumeration_states, enumeration_complete = gen.enumerate_bounded_collinear_states(
+            atoms,
+            candidate.candidate_id,
+            moments_by_element,
+            limit=max(1, enumeration_limit),
+        )
+        enumeration_complete = enumeration_limit > 0 and enumeration_complete
         if missing:
             log.info("candidate %s has no %s state", candidate.candidate_id, ", ".join(missing))
         for mode in cfg.states:
@@ -67,6 +81,9 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
                         "magnetic_state": mode,
                         "magnetic_parent_candidate_id": candidate.candidate_id,
                         "magnetic_states_unavailable": missing,
+                        "magnetic_alternative_state_limit": enumeration_limit,
+                        "magnetic_alternative_states_generated": len(enumeration_states),
+                        "magnetic_enumeration_complete": enumeration_complete,
                     },
                 )
             )

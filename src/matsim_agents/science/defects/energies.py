@@ -11,7 +11,8 @@ checks that the evidence belongs together and then applies
 with ``dn`` the species-count change between the parent and the relaxed structure. A
 configuration is rejected, not guessed at, when the relaxation did not converge, the outcome is
 unresolved or belongs to another configuration or structure, the energy methods differ, or the
-stoichiometry or a chemical potential is inconsistent. Neutral defects only. Magnetic states
+stoichiometry or a chemical potential is inconsistent. Neutral and charged defects are supported
+only with the corresponding explicit evidence. Magnetic states
 are checked only when the caller passes host and defect ``MagneticEvidence``; otherwise the
 result is ``not_assessed`` (see ``defects.MAGNETISM_LIMITATION`` and
 ``defects.CHARGE_LIMITATION``). A number from
@@ -52,7 +53,7 @@ CONSISTENT_MAGNETISM_LIMITATION = (
     "evaluated starting state; other orderings and spin states were not searched."
 )
 FINITE_SIZE_LIMITATION = (
-    "Neutral-defect energies use the supplied periodic supercell; no elastic/image correction "
+    "neutral-defect energies use the supplied periodic supercell; no elastic/image correction "
     "or supercell-size extrapolation is applied."
 )
 THERMAL_LIMITATION = (

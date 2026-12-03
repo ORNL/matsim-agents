@@ -13,11 +13,15 @@ from typing import Any
 import numpy as np
 from ase import Atoms
 
+from matsim_agents.core.methods import method_signature
 from matsim_agents.core.seeding import numpy_rng
 from matsim_agents.core.site_moments import set_species_with_moments
 from matsim_agents.science.alloy_thermo.hamiltonians import PairHamiltonian, fit_pair_model
 from matsim_agents.science.alloy_thermo.monte_carlo import MCSettings, run_monte_carlo
 from matsim_agents.science.structures.alloys import shell_topology
+from matsim_agents.science.thermodynamics.finite_temperature import (
+    finite_temperature_entries_from_mc,
+)
 from matsim_agents.workflows.materials_properties.calculators import ModelCalls
 from matsim_agents.workflows.materials_properties.config import AlloyStage, MaterialSpec
 from matsim_agents.workflows.materials_properties.equilibrium import cubic_cell
@@ -100,6 +104,32 @@ def run_alloy(
             f"configuration ({check['difference_meV_atom']:.1f} meV/atom): refit with "
             "structures like it"
         )
+    signature = method_signature(
+        {
+            "workflow": "materials_properties",
+            "stage": "alloy",
+            "species": species,
+            "fit": fit.model.model_dump(mode="json"),
+            "mc_settings": mc.settings.model_dump(mode="json"),
+        }
+    )
+    formula = "".join(
+        f"{symbol}{fraction:g}"
+        for symbol, fraction in zip(species, stage.mc_composition, strict=True)
+    )
+    finite_entries = finite_temperature_entries_from_mc(
+        mc,
+        phase_id=f"{material.symbol}-alloy",
+        formula=formula,
+        method_signature=signature,
+    )
+    finite_temperature = [entry.model_dump(mode="json") for entry in finite_entries]
+    if finite_temperature:
+        problems.append(
+            "configurational entropy is the ideal-solution value derived from MC composition; "
+            "absolute excess entropy requires thermodynamic integration"
+        )
+
     return {
         "species": species,
         "training_structures": len(structures),
@@ -109,6 +139,7 @@ def run_alloy(
         "converged": fit.converged and mc.converged and not problems,
         "problems": problems,
         "limitations": [*fit.limitations, *mc.limitations],
+        "finite_temperature_entries": finite_temperature,
     }
 
 
