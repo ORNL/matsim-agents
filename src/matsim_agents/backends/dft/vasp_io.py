@@ -366,13 +366,23 @@ def _parse_walltime_outcar(outcar_path: str) -> float | None:
     return None
 
 
+def _scf_unconverged(outcar_path: str) -> bool:
+    """True when the last electronic loop in OUTCAR stopped at NELM without reaching EDIFF."""
+    reached = True
+    with open(outcar_path, errors="replace") as handle:
+        for line in handle:
+            if "aborting loop" in line:
+                reached = "EDIFF is reached" in line
+    return not reached
+
+
 def parse_vasp_workdir(work_dir: str | Path, return_code: int = 0) -> VASPResult:
     """Parse VASP outputs from ``work_dir``.
 
     Strategy: prefer ``vasprun.xml`` (gives Atoms + energy + forces + stress
     in one shot via ASE). Fall back to ``OUTCAR`` if vasprun is missing or
     truncated. Convergence is reported as True iff the output files parsed
-    cleanly *and* return_code == 0.
+    cleanly, return_code == 0 and the last electronic loop reached EDIFF.
     """
     import numpy as np  # local to keep module import cheap
 
@@ -419,6 +429,10 @@ def parse_vasp_workdir(work_dir: str | Path, return_code: int = 0) -> VASPResult
                 )
         except Exception as exc:  # noqa: BLE001
             notes.append(f"OUTCAR parse failed: {exc}")
+
+    if converged and os.path.isfile(outcar) and _scf_unconverged(outcar):
+        converged = False
+        notes.append("electronic self-consistency was not reached within NELM")
 
     if final_atoms is None and os.path.isfile(contcar):
         try:

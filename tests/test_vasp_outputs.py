@@ -93,3 +93,20 @@ def test_killed_run_falls_back_to_oszicar_and_is_not_converged(tmp_path):
     assert not result.converged
     assert "vasprun.xml parse failed" in result.notes
     assert result.energy_eV == pytest.approx(-30.11224)
+
+
+def test_scf_that_stops_at_nelm_is_not_converged(tmp_path):
+    work = shutil.copytree(VASP / "static", tmp_path / "run")
+    outcar = work / "OUTCAR"
+    text = outcar.read_text()
+    assert "aborting loop because EDIFF is reached" in text
+    outcar.write_text(
+        text.replace(
+            "aborting loop because EDIFF is reached",
+            "aborting loop EDIFF was not reached (unconverged)",
+        )
+    )
+    result = parse_vasp_workdir(work)
+    assert not result.converged
+    assert "electronic self-consistency was not reached within NELM" in result.notes
+    assert result.energy_eV == pytest.approx(-10.83611547)
