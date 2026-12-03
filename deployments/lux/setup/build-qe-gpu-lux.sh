@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Quantum ESPRESSO pw.x with AMD MI355X (gfx950) OpenMP target offload on Lux.
+# Build Quantum ESPRESSO pw.x, neb.x, and ph.x with AMD MI355X (gfx950) OpenMP target offload on Lux.
 #
 # Uses QE's develop_omp5 branch, which carries the OpenMP GPU implementation of PW,
 # plus a patch for the Lux AMD LLVM/ROCm toolchain. Lux compute nodes have no network
@@ -146,13 +146,16 @@ cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" \
     -DCMAKE_BUILD_TYPE=Release \
     "${EXTRA_CMAKE_ARGS_ARRAY[@]}" 2>&1 | tee "${BUILD_DIR}/cmake.log"
 
-# Only pw.x is supported: this branch's other executables repeat static libraries on
-# their link lines, which duplicates device symbols with LLVM offload linking.
-cmake --build "${BUILD_DIR}" --parallel "${NCORES}" --target qe_pw_exe \
+# Only pw.x, neb.x, and ph.x are supported: the patch gives these three a link line without
+# repeated static libraries, which otherwise duplicate device symbols with LLVM offload linking.
+QE_EXECUTABLES=(pw.x neb.x ph.x)
+cmake --build "${BUILD_DIR}" --parallel "${NCORES}" --target qe_pw_exe qe_neb_exe qe_phonon_ph_exe \
     2>&1 | tee "${BUILD_DIR}/build.log"
 
-[[ -x "${BUILD_DIR}/bin/pw.x" ]] || die "Build did not produce ${BUILD_DIR}/bin/pw.x"
-cp -f "${BUILD_DIR}/bin/pw.x" "${INSTALL_DIR}/bin/pw.x"
+for exe in "${QE_EXECUTABLES[@]}"; do
+    [[ -x "${BUILD_DIR}/bin/${exe}" ]] || die "Build did not produce ${BUILD_DIR}/bin/${exe}"
+    cp -f "${BUILD_DIR}/bin/${exe}" "${INSTALL_DIR}/bin/${exe}"
+done
 
 {
     printf 'Built: %s\n' "$(date -Is)"
@@ -163,7 +166,7 @@ cp -f "${BUILD_DIR}/bin/pw.x" "${INSTALL_DIR}/bin/pw.x"
     printf 'Modules:\n'
     module -t list 2>&1
     printf 'Executables (SHA-256):\n'
-    sha256sum "${INSTALL_DIR}"/bin/pw.x
+    (cd "${INSTALL_DIR}/bin" && sha256sum "${QE_EXECUTABLES[@]}")
 } > "${QE_PREFIX}/qe-build-record.txt"
 
-echo "Build complete: ${INSTALL_DIR}/bin/pw.x"
+echo "Build complete: ${QE_EXECUTABLES[*]} in ${INSTALL_DIR}/bin"

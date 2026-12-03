@@ -13,7 +13,8 @@ serving, VASP, and Quantum ESPRESSO) have validated build + launcher
 recipes per site, with all platform-specific gotchas (toolchains, MPI
 GTL pins, ROCm/Cray cross-builds, CUDA-aware MPI) baked in.
 
-Lux currently has only a QE `pw.x` GPU build recipe and launcher, verified to
+Lux currently has only a QE GPU build recipe and launcher for `pw.x`, `neb.x`,
+and `ph.x`, verified to
 run on its GPUs; it is not yet a validated matsim-agents platform. See
 [Quantum ESPRESSO on Lux](../quantum-espresso-lux.md).
 

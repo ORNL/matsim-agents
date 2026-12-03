@@ -74,11 +74,13 @@ Highlights:
 Highlights:
 
 - OpenMP target offload to gfx950 with AMD LLVM Flang (no Cray environment),
-  from QE's `develop_omp5` branch plus a Lux toolchain patch; `pw.x` only
+  from QE's `develop_omp5` branch plus a Lux toolchain patch; `pw.x`, `neb.x`,
+  and `ph.x` only
 - GPU kernel dispatches verified with `rocprofv3` on every rank of one- and
-  two-node runs; results match a CPU build
-- performance not yet qualified, GPU-aware MPI disabled (use k-point pools),
-  and no matsim-agents runtime integration
+  two-node runs, and with the shared `rocm-smi` telemetry; SCF, NEB, and
+  phonon results match a CPU build
+- performance not yet qualified, GPU-aware MPI disabled (use k-point pools or
+  NEB images), and no matsim-agents runtime integration
 
 ## VASP by platform
 

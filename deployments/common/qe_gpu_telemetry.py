@@ -9,12 +9,15 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
+
+# Platforms whose GPUs are sampled with rocm-smi.
+ROCM_PLATFORMS = ("frontier", "lux")
 
 
 def telemetry_command(platform):
-    if platform == "frontier":
+    if platform in ROCM_PLATFORMS:
         command = ["rocm-smi", "--showuse", "--showmemuse"]
     elif platform == "perlmutter":
         command = [
@@ -45,6 +48,9 @@ def telemetry_command(platform):
         ]
         if assigned_nodes:
             scoped.extend(("--nodelist", ",".join(assigned_nodes)))
+        if platform == "lux":
+            # Lux batch jobs export SLURM_MEM_PER_CPU; the QE step already holds that memory.
+            scoped.append("--mem=0")
         scoped.append("--label")
         return [*scoped, *command]
     return command
@@ -57,7 +63,7 @@ def _number(value):
 
 def has_gpu_activity(platform, output):
     """Return true only when utilization or device-memory use is nonzero."""
-    if platform == "frontier":
+    if platform in ROCM_PLATFORMS:
         patterns = (
             r"GPU use \(%\):\s*([\d.]+)",
             r"GPU Memory Read/Write Activity \(%\):\s*([\d.]+)",
@@ -96,7 +102,7 @@ def sample(platform, output, interval_seconds):
     sampler_env = os.environ.copy()
     device_mask = os.environ.get("MATSIM_DEVICE_MASK", "")
     if device_mask:
-        if platform == "frontier":
+        if platform in ROCM_PLATFORMS:
             sampler_env["ROCR_VISIBLE_DEVICES"] = device_mask
         elif platform == "perlmutter":
             sampler_env["CUDA_VISIBLE_DEVICES"] = device_mask
@@ -120,7 +126,8 @@ def sample(platform, output, interval_seconds):
                     text=True,
                     timeout=20,
                 )
-                log.write(f"sample={datetime.now(UTC).isoformat()}\n")
+                # timezone.utc rather than datetime.UTC: Lux compute nodes provide Python 3.9.
+                log.write(f"sample={datetime.now(timezone.utc).isoformat()}\n")
                 log.write(result.stdout)
                 log.flush()
                 if result.returncode:
@@ -168,7 +175,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action")
     for action in ("sample", "validate"):
         command = commands.add_parser(action)
-        command.add_argument("--platform", choices=("frontier", "perlmutter"), required=True)
+        command.add_argument(
+            "--platform", choices=(*ROCM_PLATFORMS, "perlmutter"), required=True
+        )
         command.add_argument("--output", type=Path, required=True)
         if action == "sample":
             command.add_argument("--interval", type=float, default=1.0)

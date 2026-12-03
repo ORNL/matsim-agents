@@ -41,6 +41,141 @@ index f36684432..8c2bc7c96 100644
        ALLOCATE(aux2(current_size), STAT=info)
        IF ( info /= 0 ) CALL fftx_error__( ' fft_buffers ', ' Allocation failed ', 5 )
        !$omp target enter data map(alloc:aux2)
+diff --git a/FFTXlib/src/fft_helper_subroutines.f90 b/FFTXlib/src/fft_helper_subroutines.f90
+index d589f902e..1380ffc3b 100644
+--- a/FFTXlib/src/fft_helper_subroutines.f90
++++ b/FFTXlib/src/fft_helper_subroutines.f90
+@@ -433,7 +433,7 @@ CONTAINS
+      !
+      IMPLICIT NONE
+      !
+-     TYPE(fft_type_descriptor), INTENT(IN) :: desc
++     TYPE(fft_type_descriptor), INTENT(IN), TARGET :: desc
+      !! fft descriptor
+      COMPLEX(DP), INTENT(OUT) :: psi(:)
+      !! w.f. 3D array in Fourier space
+@@ -447,6 +447,12 @@ CONTAINS
+      INTEGER :: ig, igmax0, igmax
+      INTEGER :: idx, n, v_siz, pack_size, remainder, howmany, &
+                 group_size
++     ! LLVM Flang maps two components of desc used in one target region as a single
++     ! struct range, which conflicts with their separate mappings; use aliases instead.
++     INTEGER, POINTER :: nl(:), nlm(:)
++     !
++     nl => desc%nl
++     nlm => desc%nlm
+      !
+      IF (PRESENT(howmany_set)) THEN
+        !
+@@ -487,8 +493,8 @@ CONTAINS
+        IF (remainder > 0) THEN
+           !$omp target teams distribute parallel do
+           DO ig = 1, n
+-             psi(desc%nl(ig) + pack_size*v_siz) = c(ig,group_size)
+-             psi(desc%nlm(ig) + pack_size*v_siz) = CONJG(c(ig,group_size))
++             psi(nl(ig) + pack_size*v_siz) = c(ig,group_size)
++             psi(nlm(ig) + pack_size*v_siz) = CONJG(c(ig,group_size))
+           ENDDO
+        ENDIF
+        !
+@@ -505,14 +511,14 @@ CONTAINS
+        IF( PRESENT(ca) ) THEN
+           !$omp target teams distribute parallel do
+           DO ig = 1, igmax
+-            psi(desc%nlm(ig)) = CONJG(c(ig,1)) + ci * CONJG(ca(ig))
+-            psi(desc%nl(ig)) = c(ig,1) + ci * ca(ig)
++            psi(nlm(ig)) = CONJG(c(ig,1)) + ci * CONJG(ca(ig))
++            psi(nl(ig)) = c(ig,1) + ci * ca(ig)
+           ENDDO
+        ELSE
+           !$omp target teams distribute parallel do
+           DO ig = 1, igmax
+-            psi(desc%nlm(ig)) = CONJG(c(ig,1))
+-            psi(desc%nl(ig)) = c(ig,1)
++            psi(nlm(ig)) = CONJG(c(ig,1))
++            psi(nl(ig)) = c(ig,1)
+           ENDDO
+        ENDIF
+        !
+@@ -865,19 +871,22 @@ CONTAINS
+      !! GPU version of \(\texttt{fftx_threed2oned}\).
+      USE fft_param
+      USE fft_types,      ONLY : fft_type_descriptor
+-     TYPE(fft_type_descriptor), INTENT(in) :: desc
++     TYPE(fft_type_descriptor), INTENT(in), TARGET :: desc
+      complex(DP), INTENT(OUT) :: vout1_d(:)
+      complex(DP), OPTIONAL, INTENT(OUT) :: vout2_d(:)
+      complex(DP), INTENT(IN) :: vin_d(:)
+      COMPLEX(DP) :: fp, fm
+      INTEGER :: ig, desc_ngm
++     INTEGER, POINTER :: nl(:), nlm(:)
+      desc_ngm = desc%ngm
++     nl => desc%nl
+      !$omp target data use_device_ptr( vout1_d, vout2_d, vin_d )
+      IF( PRESENT( vout2_d ) ) THEN
++        nlm => desc%nlm
+         !$omp target teams loop
+         DO ig = 1, desc_ngm
+-           fp=vin_d(desc%nl(ig))+vin_d(desc%nlm(ig))
+-           fm=vin_d(desc%nl(ig))-vin_d(desc%nlm(ig))
++           fp=vin_d(nl(ig))+vin_d(nlm(ig))
++           fm=vin_d(nl(ig))-vin_d(nlm(ig))
+            vout1_d(ig) = CMPLX(0.5d0,0.d0,kind=DP)*CMPLX( DBLE(fp),AIMAG(fm),kind=DP)
+            vout2_d(ig) = CMPLX(0.5d0,0.d0,kind=DP)*CMPLX(AIMAG(fp),-DBLE(fm),kind=DP)
+         END DO
+@@ -974,7 +983,7 @@ CONTAINS
+      !
+      IMPLICIT NONE
+      !
+-     TYPE(fft_type_descriptor), INTENT(IN) :: desc
++     TYPE(fft_type_descriptor), INTENT(IN), TARGET :: desc
+      COMPLEX(DP), INTENT(OUT) :: vout1(:,:)
+      COMPLEX(DP), OPTIONAL, INTENT(OUT) :: vout2(:)
+      COMPLEX(DP), INTENT(IN) :: vin(:)
+@@ -983,7 +992,10 @@ CONTAINS
+      COMPLEX(DP) :: fp, fm
+      INTEGER :: ig, igmax, idx, n, v_siz, pack_size, remainder, howmany, &
+                 group_size, ioff
++     INTEGER, POINTER :: nl(:), nlm(:)
+      !
++     nl => desc%nl
++     nlm => desc%nlm
+      igmax = desc%ngw
+      !
+      IF (PRESENT(howmany_set)) THEN
+@@ -1003,8 +1015,8 @@ CONTAINS
+          DO idx = 0, pack_size-1
+            DO ig = 1, n
+              ioff = idx*v_siz
+-             fp = (vin(ioff+desc%nl(ig)) + vin(ioff+desc%nlm(ig)))*0.5d0
+-             fm = (vin(ioff+desc%nl(ig)) - vin(ioff+desc%nlm(ig)))*0.5d0
++             fp = (vin(ioff+nl(ig)) + vin(ioff+nlm(ig)))*0.5d0
++             fm = (vin(ioff+nl(ig)) - vin(ioff+nlm(ig)))*0.5d0
+              vout1(ig,idx*2+1)   = CMPLX(DBLE(fp),AIMAG(fm),KIND=DP)
+              !vout1(ig,idx*2+2) = CMPLX(AIMAG(fp),-DBLE(fm),KIND=DP)
+            ENDDO
+@@ -1013,8 +1025,8 @@ CONTAINS
+          DO idx = 0, pack_size-1
+            DO ig = 1, n
+              ioff = idx*v_siz
+-             fp = (vin(ioff+desc%nl(ig)) + vin(ioff+desc%nlm(ig)))*0.5d0
+-             fm = (vin(ioff+desc%nl(ig)) - vin(ioff+desc%nlm(ig)))*0.5d0
++             fp = (vin(ioff+nl(ig)) + vin(ioff+nlm(ig)))*0.5d0
++             fm = (vin(ioff+nl(ig)) - vin(ioff+nlm(ig)))*0.5d0
+              !vout1(ig,idx*2+1)   = CMPLX(DBLE(fp),AIMAG(fm),KIND=DP)
+              vout1(ig,idx*2+2) = CMPLX(AIMAG(fp),-DBLE(fm),KIND=DP)
+            ENDDO
+@@ -1032,8 +1044,8 @@ CONTAINS
+        IF( PRESENT(vout2) ) THEN
+           !$omp target teams distribute parallel do
+           DO ig = 1, igmax
+-             fp = vin(desc%nl(ig))+vin(desc%nlm(ig))
+-             fm = vin(desc%nl(ig))-vin(desc%nlm(ig))
++             fp = vin(nl(ig))+vin(nlm(ig))
++             fm = vin(nl(ig))-vin(nlm(ig))
+              vout1(ig,1) = CMPLX( DBLE(fp),AIMAG(fm),kind=DP)
+              vout2(ig) = CMPLX(AIMAG(fp),-DBLE(fm),kind=DP)
+           ENDDO
 diff --git a/FFTXlib/src/fft_scalar.hipFFT.f90 b/FFTXlib/src/fft_scalar.hipFFT.f90
 index c0d03f103..3a839855b 100644
 --- a/FFTXlib/src/fft_scalar.hipFFT.f90
@@ -353,6 +488,109 @@ index 910074fff..5b86a23cd 100644
  	qe_lax
          qe_openacc_fortran
          qe_utilx
+diff --git a/NEB/CMakeLists.txt b/NEB/CMakeLists.txt
+index 71be7c405..29b684b92 100644
+--- a/NEB/CMakeLists.txt
++++ b/NEB/CMakeLists.txt
+@@ -44,11 +44,11 @@ qe_add_executable(qe_neb_exe ${src_neb_x})
+ set_target_properties(qe_neb_exe 
+     PROPERTIES 
+         OUTPUT_NAME neb.x)
++target_include_directories(qe_neb_exe PRIVATE
++    $<TARGET_PROPERTY:qe_neb,INCLUDE_DIRECTORIES>
++    $<TARGET_PROPERTY:qe_pw,INCLUDE_DIRECTORIES>)
+ target_link_libraries(qe_neb_exe
+     PRIVATE
+-        qe_pw
+-        qe_lax
+-        qe_modules
+         qe_neb)
+ 
+ ###########################################################
+diff --git a/NEB/src/neb.f90 b/NEB/src/neb.f90
+index 5b99c589b..11d2fb0ab 100644
+--- a/NEB/src/neb.f90
++++ b/NEB/src/neb.f90
+@@ -31,6 +31,9 @@ PROGRAM neb
+                                            allocate_path_input_ions, &
+                                            deallocate_path_input_ions
+   USE path_io_units_module,  ONLY : iunpath
++#if defined(__ROCBLAS)
++  USE rocblas,           ONLY : rocblas_init, rocblas_destroy
++#endif
+   !
+   IMPLICIT NONE
+   !
+@@ -109,9 +112,17 @@ PROGRAM neb
+   CALL initialize_path()
+   CALL deallocate_path_input_ions()
+   CALL path_summary()
++  !
++  ! ... the engine is driven without run_pwscf, which is where pw.x creates the rocBLAS handle
++#if defined(__ROCBLAS)
++  CALL rocblas_init()
++#endif
+   !
+   CALL search_mep()
+   !
++#if defined(__ROCBLAS)
++  CALL rocblas_destroy()
++#endif
+   CALL laxlib_end()
+   CALL stop_run_path( conv_path )
+   !
+diff --git a/NEB/src/path_read_namelists_module.f90 b/NEB/src/path_read_namelists_module.f90
+index 2dcf9514d..264128352 100644
+--- a/NEB/src/path_read_namelists_module.f90
++++ b/NEB/src/path_read_namelists_module.f90
+@@ -230,7 +230,7 @@ MODULE path_read_namelists_module
+        !
+        ! ... declare modules
+        !
+-       USE io_global, ONLY : ionode, ionode_id
++       USE io_global, ONLY : meta_ionode, meta_ionode_id
+        USE mp,        ONLY : mp_bcast
+        USE mp_world,  ONLY : world_comm
+        !
+@@ -259,12 +259,14 @@ MODULE path_read_namelists_module
+        ! ... PATH namelist
+        !
+        ios = 0
+-       IF ( ionode ) THEN
++       ! ... only meta_ionode has the unit open; with image parallelization the other
++       ! ... image roots are ionode too and would read from an unopened unit
++       IF ( meta_ionode ) THEN
+           !
+           READ( unit, path, iostat = ios )
+           !
+        END IF
+-       CALL mp_bcast( ios, ionode_id, world_comm )
++       CALL mp_bcast( ios, meta_ionode_id, world_comm )
+        IF( ios /= 0 ) THEN
+           CALL errore( ' path_read_namelists ', &
+                      & ' reading namelist path ', ABS(ios) )
+diff --git a/PHonon/CMakeLists.txt b/PHonon/CMakeLists.txt
+index f7bdaccd8..812ba19ed 100644
+--- a/PHonon/CMakeLists.txt
++++ b/PHonon/CMakeLists.txt
+@@ -263,14 +263,14 @@ set(src_phonon_x PH/phonon.f90)
+ qe_enable_cuda_fortran("${src_phonon_x}")
+ qe_add_executable(qe_phonon_ph_exe ${src_phonon_x})
+ set_target_properties(qe_phonon_ph_exe PROPERTIES OUTPUT_NAME ph.x)
++target_include_directories(qe_phonon_ph_exe PRIVATE
++    $<TARGET_PROPERTY:qe_phonon_ph,INCLUDE_DIRECTORIES>
++    $<TARGET_PROPERTY:qe_pw,INCLUDE_DIRECTORIES>)
+ target_link_libraries(qe_phonon_ph_exe
+     PRIVATE
+         qe_openacc_fortran
+ 	qe_openmp_fortran
+ 	qe_mpi_fortran
+-        qe_pw
+-        qe_lax
+-        qe_modules
+         qe_phonon_ph)
+ 
+ ###########################################################
 diff --git a/PW/CMakeLists.txt b/PW/CMakeLists.txt
 index 08ee5044b..8d423cf7a 100644
 --- a/PW/CMakeLists.txt
@@ -477,6 +715,29 @@ index f783b0ff7..3dd635a08 100644
              INTEGER :: rn, rincx, rincy
              INTEGER :: stat
              rn = int(n, kind(rocblas_int))
+diff --git a/XClib/qe_drivers_gga.f90 b/XClib/qe_drivers_gga.f90
+index 49aaf4716..b3526e6a7 100644
+--- a/XClib/qe_drivers_gga.f90
++++ b/XClib/qe_drivers_gga.f90
+@@ -1110,13 +1110,12 @@ SUBROUTINE gcc_spin( length, rho_in, zeta_io, grho_in, sc_out, v1c_out, v2c_out
+        !
+        CALL ggac_spin( rho, zeta, grho, sc, v1c_up, v1c_dw, v2c )
+        !
+-    CASE( 4 )
++    CASE( 4, 8 )
+        !
+-       CALL pbec_spin( rho, zeta, grho, 1, sc, v1c_up, v1c_dw, v2c )
+-       !
+-    CASE( 8 )
+-       !
+-       CALL pbec_spin( rho, zeta, grho, 2, sc, v1c_up, v1c_dw, v2c )
++       ! ... PBE (igcc=4, iflag=1) and PBEsol (igcc=8, iflag=2) share one call site:
++       ! ... as separate CASEs of this target region, AMD Flang 22 at -O2 and above
++       ! ... evaluates both with iflag=1.
++       CALL pbec_spin( rho, zeta, grho, igcc/4, sc, v1c_up, v1c_dw, v2c )
+        !
+ #if !defined(__OPENMP_GPU)
+     CASE( 14 )
 diff --git a/upflib/CMakeLists.txt b/upflib/CMakeLists.txt
 index 5f30cd182..42047d19e 100644
 --- a/upflib/CMakeLists.txt
@@ -489,3 +750,20 @@ index 5f30cd182..42047d19e 100644
          qe_mpi_fortran
          qe_lapack
          qe_utilx)
+diff --git a/upflib/ylmr2.f90 b/upflib/ylmr2.f90
+index 81f532526..a7acf2bcf 100644
+--- a/upflib/ylmr2.f90
++++ b/upflib/ylmr2.f90
+@@ -165,7 +165,11 @@ subroutine ylmr2_omp( lmax2, ng, g, gg, ylm )
+ 10 continue
+   !
+   if (lmax == 0) then
+-     ylm(:,1) =  sqrt (1.d0 / fpi)
++     ! filled on the device: callers pass ylm mapped with map(alloc:)
++     !$omp target teams distribute parallel do
++     do ig = 1, ng
++        ylm(ig,1) = sqrt (1.d0 / fpi)
++     end do
+      return
+   end if
+    !
