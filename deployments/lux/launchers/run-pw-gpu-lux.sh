@@ -8,7 +8,8 @@
 #SBATCH -e %x-%j.err
 
 # =============================================================================
-# Run pw.x, neb.x, or ph.x on Lux with AMD MI355X (gfx950) OpenMP target offload.
+# Run a Quantum ESPRESSO GPU executable on Lux with AMD MI355X (gfx950) OpenMP target
+# offload: pw.x, neb.x, ph.x, hp.x, pp.x, dos.x, projwfc.x, or bands.x.
 #
 # This launcher pairs with: deployments/lux/setup/build-qe-gpu-lux.sh
 # It loads the module stack used at build time and executes the program via srun
@@ -26,7 +27,7 @@
 #   bash deployments/lux/launchers/run-pw-gpu-lux.sh input.in -nk 2
 #
 # Environment overrides (defaults shown):
-#   QE_EXE           = pw.x                    (pw.x, neb.x, or ph.x)
+#   QE_EXE           = pw.x                    (any executable in install-gpu/bin)
 #   QE_PREFIX        = <repo>/external/quantum-espresso/lux
 #   PW_BIN           = ${QE_PREFIX}/install-gpu/bin/${QE_EXE}
 #   ROCM_MODULE, AMD_LLVM_MODULE, MPI_MODULE, FFTW_MODULE, AMDBLIS_MODULE,

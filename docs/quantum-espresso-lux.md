@@ -1,23 +1,33 @@
 # Quantum ESPRESSO on Lux (AMD MI355X, gfx950)
 
 This page documents how matsim-agents builds and runs Quantum ESPRESSO (QE)
-`pw.x`, `neb.x`, and `ph.x` with AMD GPU offload on OLCF Lux. Lux uses AMD
-MI355X GPUs (target architecture `gfx950`) and does not provide the Cray
-programming environment; do not reuse Frontier's `gfx90a` build flags or
-binaries. Source code, build tree, and install prefix live under
-`external/quantum-espresso/lux/` (gitignored). The recipe itself is committed
-under `deployments/lux/setup/` and `deployments/lux/launchers/`.
+with AMD GPU offload on OLCF Lux: `pw.x`, `neb.x`, `ph.x`, `hp.x`, and the
+post-processing tools `pp.x`, `dos.x`, `projwfc.x`, and `bands.x`. A CPU-only
+companion build of the same source adds `q2r.x`, `matdyn.x`, `dynmat.x`, and
+`epw.x`. Lux uses AMD MI355X GPUs (target architecture `gfx950`) and does not
+provide the Cray programming environment; do not reuse Frontier's `gfx90a`
+build flags or binaries. Source code, build trees, and install prefixes live
+under `external/quantum-espresso/lux/` (gitignored). The recipe itself is
+committed under `deployments/lux/setup/` and `deployments/lux/launchers/`.
 
 ## Status and support boundary
 
-`pw.x`, `neb.x`, and `ph.x` built with this recipe run on the GPUs:
+`pw.x`, `neb.x`, `ph.x`, and `hp.x` built with this recipe run on the GPUs:
 `rocprofv3` records OpenMP target, rocBLAS, and rocFFT kernel dispatches on
-every MPI rank, on one and two nodes, and SCF energies, forces, stress, NEB
-barriers, and phonon frequencies agree with a CPU build of the same source
+every MPI rank, and SCF energies, forces, stress, NEB barriers, phonon
+frequencies, and Hubbard parameters agree with a CPU build of the same source
 (see [Validation](#validation)). The following limits apply:
 
-- Only `pw.x`, `neb.x`, and `ph.x` are built. Other QE executables are not
+- Only the executables listed above are built. Other QE executables are not
   supported.
+- The GPU-built `pp.x`, `dos.x`, `projwfc.x`, and `bands.x` read GPU `pw.x`
+  results and give the same output as the CPU-built tools, but they compute on
+  the CPU: each dispatches fewer than 30 GPU kernels, all during setup. The
+  GPU checks in [Verifying GPU execution](#verifying-gpu-execution) say
+  nothing useful about them.
+- `q2r.x`, `matdyn.x`, `dynmat.x`, and `epw.x` have no GPU code and exist only
+  in the CPU build. `epw.x` accepts `pw.x` and `ph.x` results from either
+  build.
 - **Validate new feature combinations against a CPU build.** QE's OpenMP GPU
   branch was written for the Cray compiler. With AMD Flang, several defects
   gave wrong results or aborts rather than build errors (see
@@ -30,19 +40,27 @@ barriers, and phonon frequencies agree with a CPU build of the same source
   noncollinear magnetism and spin-orbit, DFT+U and DFT+U+V, and hybrid
   functionals; NEB for molecular and solid-state paths; phonons at Γ and
   finite q, electron-phonon coupling, and DFT+U phonons from 11 of QE's
-  phonon test suites. Every LDA and GGA functional in QE's internal library
-  gives the same values on host and device.
+  phonon test suites; Hubbard U and V from all 11 of QE's `hp.x` test suites;
+  charge-density, DOS, projected-DOS, and band post-processing for
+  norm-conserving, ultrasoft, PAW, spin-polarized, and spin-orbit cases. Every
+  LDA and GGA functional in QE's internal library gives the same values on
+  host and device.
+- `ph.x`, `hp.x`, and the post-processing tools were run on one GPU with one
+  MPI rank only; `pw.x` and `neb.x` also on two GPUs and two nodes.
 - Not tested: meta-GGA, van der Waals functionals, libxc, real-space
   projectors, task groups, molecular dynamics, the other `pw.x` test-suite
   directories, NEB with FCP or GC-SCF, and the phonon suites for AHC,
   restart, multipoles, two-chemical-potential, and electron-phonon
   interpolation.
-- GPU performance is not qualified. On the small validation inputs the GPU is
-  no faster than a CPU: the 64-atom silicon SCF takes 6.7 s on one GPU and
-  4.1 s on eight CPU ranks, the 70 `pw.x` test inputs take 729 s on one GPU
-  and 683 s on one CPU core, the phonon inputs take about four times longer on
-  one GPU than on four CPU ranks, and QE's NEB examples take 20–24 s on one
-  GPU and 5–7 s on one CPU core. Larger systems were not benchmarked.
+- GPU performance is not qualified. On the small validation inputs one GPU is
+  slower than a few CPU cores. Timed one run at a time, without tracing (job
+  457823, wall time reported by QE): the 64-atom silicon SCF takes 7.2 s on
+  one GPU, 12.6 s on one CPU core, and 4.0 s on eight CPU ranks; the QE
+  `ph_metal` electron-phonon run takes 212 s on one GPU and 11 s on one CPU
+  core, and the `ph_base` silicon phonon at X 22 s and 1.4 s; `hp.x` for
+  LiCoO₂ (QE `hp_insulator_us`) takes 40 s on one GPU, 11 s on one CPU core,
+  and 5 s on four CPU ranks; QE's `neb1` example takes 23 s on one GPU and
+  7 s on one CPU core. Larger systems were not benchmarked.
 - GPU-aware MPI and batched FFTs are disabled. Spread work over GPUs with
   k-point pools or NEB images (see [Run](#run)).
 - There is no matsim-agents runtime integration (active-learning DFT step) for
@@ -64,9 +82,14 @@ remain installed.
   contains no PW target regions, so it runs entirely on the CPU.
 - GPU offload via OpenMP target (`QE_ENABLE_OFFLOAD`) with rocBLAS and
   hipFFT/rocFFT (`QE_ENABLE_ROCM`), targeting `gfx950`.
-- `pw.x`, `neb.x`, and `ph.x`. The GPU port covers the plane-wave SCF engine;
-  `neb.x` and `ph.x` use it through `pw.x`'s routines, and `ph.x` adds
-  offloaded application of the Hamiltonian in its linear-response solver.
+- GPU build: `pw.x`, `neb.x`, `ph.x`, `hp.x`, `pp.x`, `dos.x`, `projwfc.x`,
+  and `bands.x`. The GPU port covers the plane-wave SCF engine; `neb.x` uses
+  it through `pw.x`'s routines, and `ph.x` and `hp.x` add offloaded
+  application of the Hamiltonian in the linear-response solver they share.
+- CPU build (optional, `build-qe-cpu-lux.sh`): the same eight executables plus
+  `q2r.x`, `matdyn.x`, `dynmat.x`, and `epw.x`, from the same patched source
+  without OpenMP offload and ROCm. It supplies the tools that have no GPU
+  code and the reference for checking GPU results.
 
 ## Toolchain (pinned)
 
@@ -89,25 +112,37 @@ login node, then build on a login node with modest parallelism or on a compute
 node. From the matsim-agents root:
 
 ```bash
-# Login node: clone QE, fetch submodules, apply the Lux patch.
+# Login node: clone QE, fetch submodules, apply the Lux patches.
 PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh
 
 # Login node, or inside a compute-node allocation:
 NCORES=16 bash deployments/lux/setup/build-qe-gpu-lux.sh
+
+# Optional CPU-only companion build (q2r.x, matdyn.x, dynmat.x, epw.x, and
+# CPU builds of the GPU executables):
+NCORES=16 bash deployments/lux/setup/build-qe-cpu-lux.sh
 ```
 
+The two builds share `src/` and are otherwise independent; the CPU script
+takes the same overrides as the GPU script.
+
 Compilation cross-targets the GPU and does not need a GPU allocation. A clean
-build takes about seven minutes with 16 processes and reproduces the validated
-executables bit for bit (job 456781).
+GPU build of `pw.x`, `neb.x`, and `ph.x` took about seven minutes with 16
+processes and reproduced the validated executables bit for bit (job 456781);
+a later clean build with the five added executables left those three
+unchanged.
 
 ### Layout (defaults)
 
 ```text
 external/quantum-espresso/lux/
-├── src/                  # QE develop_omp5 at the pinned commit, patched
-├── build-gpu/            # CMake build tree, cmake.log, build.log
-├── install-gpu/bin/      # pw.x, neb.x, ph.x
-└── qe-build-record.txt   # commit, patch hash, modules, executable hashes
+├── src/                      # QE develop_omp5 at the pinned commit, patched
+├── build-gpu/                # CMake build tree, cmake.log, build.log
+├── install-gpu/bin/          # pw.x neb.x ph.x hp.x pp.x dos.x projwfc.x bands.x
+├── qe-build-record.txt       # commit, patch hashes, modules, executable hashes
+├── build-cpu/                # CPU build tree (build-qe-cpu-lux.sh)
+├── install-cpu/bin/          # the eight above plus q2r.x matdyn.x dynmat.x epw.x
+└── qe-build-record-cpu.txt
 ```
 
 Useful overrides:
@@ -118,8 +153,9 @@ CLEAN_BUILD=0 bash deployments/lux/setup/build-qe-gpu-lux.sh   # reuse build-gpu
 EXTRA_CMAKE_ARGS="-DSOME_OPTION=ON" bash deployments/lux/setup/build-qe-gpu-lux.sh
 ```
 
-`QE_COMMIT` and `QE_PATCH` select another revision and patch; the patch is
-written against the pinned commit and other revisions are untested.
+`QE_COMMIT`, `QE_PATCH`, and `WANNIER90_PATCH` select another revision and
+patches; the patches are written against the pinned commit and other revisions
+are untested.
 
 ### Workarounds baked into the build script
 
@@ -127,7 +163,9 @@ written against the pinned commit and other revisions are untested.
 OpenMP runtime. The script applies
 [`patches/qe-develop-omp5-lux-amdflang.patch`](../deployments/lux/setup/patches/qe-develop-omp5-lux-amdflang.patch)
 and sets compiler flags for the differences in AMD LLVM Flang and its OpenMP
-runtime.
+runtime. A second patch,
+[`patches/wannier90-lux-amdflang.patch`](../deployments/lux/setup/patches/wannier90-lux-amdflang.patch),
+is applied to the Wannier90 submodule that `epw.x` uses.
 
 Build and link:
 
@@ -143,8 +181,8 @@ Build and link:
   runtime complex-division call (`__divdc3`) that is unavailable on the device.
 - **Executable link lines.** Listing `qe_modules`, `qe_lax`, and `qe_upflib`
   again on an executable duplicates device symbols in LLVM offload linking;
-  the patch links `pw.x`, `neb.x`, and `ph.x` through their own library only.
-  `-Wl,-z,execstack` is required by AMD Flang.
+  the patch links each of the eight GPU executables through its own library
+  only. `-Wl,-z,execstack` is required by AMD Flang.
 - **C interoperability fixes** required by Flang in the hipFFT and rocBLAS
   interfaces (`TARGET` attributes, `c_associated`, `INTEGER(C_INT)`
   dimensions), and removal of a nonconforming pinned-memory allocator for the
@@ -176,11 +214,15 @@ Wrong results or aborts at run time:
   spherical harmonic on the host while its caller reads it on the device, so
   systems such as hydrogen-only cells stopped with `charge is wrong`. The
   patch fills it on the device.
-- **`neb.x` rocBLAS handle.** `pw.x` creates the rocBLAS handle in
-  `run_pwscf`, which `neb.x` does not call; the patch creates it in `neb.x`.
+- **`neb.x` and `hp.x` rocBLAS handle.** `pw.x` creates the rocBLAS handle in
+  `run_pwscf`, which `neb.x` and `hp.x` do not call; the patch creates it in
+  both programs.
 - **`neb.x` with images (`-ni`).** Every image's lead rank read the path
   namelist from a unit that only the first rank had opened, which aborts in
   Flang's runtime; the patch reads it on the first rank only.
+- **Wannier90 `.bvec` file (`epw.x`, both builds).** Wannier90 3.1 opens the
+  file twice on one unit, which Flang's runtime rejects, so every EPW
+  Wannierization stopped. The Wannier90 patch removes the second `open`.
 
 The patch also touches the batched-FFT scatter routines and the task-group
 gather so that they compile; those code paths are not enabled or validated.
@@ -201,14 +243,32 @@ QE_EXE=neb.x sbatch -A <account> --gpus-per-node=2 "$LAUNCHER" neb.in -ni 2
 # ph.x: after the pw.x SCF, in the same directory.
 QE_EXE=ph.x sbatch -A <account> "$LAUNCHER" ph.in
 
+# hp.x and the post-processing tools, likewise after pw.x.
+QE_EXE=hp.x sbatch -A <account> "$LAUNCHER" hp.in
+QE_EXE=projwfc.x sbatch -A <account> "$LAUNCHER" projwfc.in
+
 # Or inside an existing allocation:
 bash "$LAUNCHER" pw.in -nk 2
 ```
 
 The launcher loads the build's modules, runs one MPI rank per GPU
 (`-N`/`--gpus-per-node` set the count), and defaults to `OMP_NUM_THREADS=1` and
-`OMP_TARGET_OFFLOAD=MANDATORY`. `QE_EXE` selects `pw.x` (default), `neb.x`, or
-`ph.x`; arguments after the input file are passed to the program.
+`OMP_TARGET_OFFLOAD=MANDATORY`. `QE_EXE` selects the executable in
+`install-gpu/bin` (default `pw.x`); arguments after the input file are passed
+to the program.
+
+The CPU-only tools do not go through the launcher. Inside an allocation, load
+the build's modules and run them with `srun`; they need no GPU:
+
+```bash
+module load rocm/7.2.4 amd-llvm/7.2.4 openmpi/5.0.10 amdfftw/5.3 amdblis/5.3 amdlibflame/5.3
+CPU_BIN="$PROJECT_ROOT/external/quantum-espresso/lux/install-cpu/bin"
+srun -n 1 "$CPU_BIN/q2r.x" -in q2r.in
+srun -n 4 "$CPU_BIN/epw.x" -nk 4 -in epw.in
+```
+
+`epw.x` reads the `pw.x` and `ph.x` results of either build; give it as many
+k-point pools as MPI ranks.
 
 Distribute work over GPUs with k-point pools (`-nk <ranks>`, at most the number
 of k-points) or NEB images (`-ni <ranks>`). Without them, ranks share the
@@ -264,10 +324,13 @@ for each. Tracing adds overhead; leave it off for production runs.
 
 ## Validation
 
-All runs used the executables installed by the recipe (patch SHA-256
-`edc1c1e1…`), one OpenMP thread per rank, and `OMP_TARGET_OFFLOAD=MANDATORY`.
-The CPU reference is the same patched source built without OpenMP offload and
-ROCm. Inputs marked "QE" are from QE's `test-suite` or `NEB/examples`.
+The `pw.x`, `neb.x`, and `ph.x` runs used the executables installed by the
+recipe with patch SHA-256 `edc1c1e1…`. The current patch (`049c9d2b…`) adds
+the other executables and builds the same three bit for bit; the `hp.x`,
+post-processing, and CPU-tool runs used it. All runs used one OpenMP thread
+per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
+patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
+from QE's `test-suite` or `NEB/examples`.
 
 Launcher, with telemetry and kernel trace both enabled:
 
@@ -276,6 +339,8 @@ Launcher, with telemetry and kernel trace both enabled:
 | `pw.x`, Si₆₄, 3 k-points | 2 nodes × 1 GPU, `-nk 2` (job 456582) | −506.92071160 Ry; telemetry pass; 162,933 and 81,078 kernel dispatches |
 | `neb.x`, H₂+H (QE `neb1`) | 1 node × 2 GPUs, `-ni 2` (job 456583) | 0.187406 eV; telemetry pass; 160,642 and 160,491 kernel dispatches |
 | `ph.x`, Si at Γ (QE `ph_base`) | 1 GPU (jobs 456584, 456585) | optical mode 510.15 cm⁻¹; telemetry pass; 321,178 kernel dispatches |
+| `hp.x`, BN (QE `hp_insulator_paw`) | 1 GPU (jobs 457772, 457773) | U(N 2p) 12.3663 eV; telemetry pass; 65,520 kernel dispatches |
+| `pp.x`, `dos.x`, `projwfc.x`, `bands.x`, Ni PAW | 1 GPU (jobs 457774–457777, 457789, 457790) | Output files equal to the CPU-built tools (largest difference 1e-7); `projwfc.x` dispatched 27 kernels |
 
 `pw.x`:
 
@@ -306,6 +371,37 @@ cm⁻¹, dielectric tensor and effective charges 0.05). Frequencies differ from
 the CPU build by at most 1.4 cm⁻¹ for modes below 100 cm⁻¹ (acoustic and soft
 modes) and 0.7 cm⁻¹ for the others. GPU kernels were traced for the `ph_base`
 steps.
+
+`hp.x` (job 457718; CPU runs in job 457692): 24 `pw.x` and `hp.x` steps from
+all 11 of QE's `hp_*` suites, covering ultrasoft and PAW pseudopotentials,
+insulators and metals, collinear magnetism, noncollinear spin-orbit cases,
+and inter-site V. Hubbard U and V agree with the CPU build within 1e-4 eV and
+with QE's benchmarks within 3e-4 eV. `hp_soc_U_us_magn` stops with "Fermi
+energy shift too big" on both builds, as QE's own benchmark does. Every
+`hp.x` run was traced: 65,520 to 7,455,473 GPU kernel dispatches.
+
+Post-processing tools (job 457692): four chains (Si norm-conserving; Ni
+ultrasoft and Ni PAW, both spin-polarized; Pt ultrasoft with spin-orbit) of
+GPU `pw.x` SCF and band runs followed by `pp.x` (charge density, spin
+polarization, PAW all-electron density), `dos.x`, `projwfc.x`, and `bands.x`,
+27 steps. The 47 data files written agree with the same chains run with the
+CPU build to 1e-7. The tools dispatched 3 to 27 GPU kernels each.
+
+CPU build (job 457692):
+
+| Case | Result |
+|---|---|
+| `epw.x`: 62 `pw.x`, `ph.x`, `q2r.x`, and `epw.x` steps of QE's `epw_base`, `epw_trev`, `epw_trev_uspp`, `epw_trev_paw`, `epw_metal`, `epw_soc`, `epw_polar`, `epw_pl`, and `epw_mob` suites, one rank | All agree with QE's benchmarks within the test-suite tolerances |
+| The same 62 steps with `pw.x` and `ph.x` from the GPU build (32 steps) feeding CPU `q2r.x` and `epw.x` | All agree with the all-CPU chain and with QE's benchmarks within the same tolerances |
+| `epw.x` with 4 ranks and `-nk 4` (QE `epw_base`, first step) | Same results as one rank |
+| `q2r.x`, `matdyn.x`, `dynmat.x`: QE `ph_metal`, `ph_2d`, and `ph_1d`, from GPU and from CPU `pw.x`/`ph.x` results | Agree with QE's benchmarks within the test-suite tolerances (interpolated and molecular frequencies 2 cm⁻¹); `ph_metal` dispersion and phonon DOS files from the two chains agree to 1e-3 cm⁻¹ |
+
+The other nine EPW suites (`epw_2D`, `epw_hall`, `epw_mob_ibte`,
+`epw_mob_ibte_sym`, `epw_mob_polar`, `epw_plrn`, `epw_qdpt`, `epw_super`,
+`epw_wfpt`) were not run. Unlike the GPU build, the CPU build is not
+reproducible bit for bit: two clean builds differed in 39 of 1,136 object
+files (in the one inspected, by a swapped pair of registers), and `epw.x`
+from the second gave the same `epw_base` results.
 
 ## Module-stack isolation from matsim-agents Python
 

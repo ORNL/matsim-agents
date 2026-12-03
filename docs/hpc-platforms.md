@@ -69,16 +69,20 @@ Highlights:
 
 - Guide: [docs/quantum-espresso-lux.md](quantum-espresso-lux.md)
 - Build script: [deployments/lux/setup/build-qe-gpu-lux.sh](../deployments/lux/setup/build-qe-gpu-lux.sh)
+- CPU companion build: [deployments/lux/setup/build-qe-cpu-lux.sh](../deployments/lux/setup/build-qe-cpu-lux.sh)
 - Launcher: [deployments/lux/launchers/run-pw-gpu-lux.sh](../deployments/lux/launchers/run-pw-gpu-lux.sh)
 
 Highlights:
 
 - OpenMP target offload to gfx950 with AMD LLVM Flang (no Cray environment),
   from QE's `develop_omp5` branch plus a Lux toolchain patch; `pw.x`, `neb.x`,
-  and `ph.x` only
+  `ph.x`, `hp.x`, `pp.x`, `dos.x`, `projwfc.x`, and `bands.x` only
+- CPU-only companion build of the same source for `q2r.x`, `matdyn.x`,
+  `dynmat.x`, and `epw.x`
 - GPU kernel dispatches verified with `rocprofv3` on every rank of one- and
-  two-node runs, and with the shared `rocm-smi` telemetry; SCF, NEB, and
-  phonon results match a CPU build
+  two-node runs, and with the shared `rocm-smi` telemetry; SCF, NEB, phonon,
+  and Hubbard-parameter results match a CPU build (the post-processing tools
+  compute on the CPU)
 - performance not yet qualified, GPU-aware MPI disabled (use k-point pools or
   NEB images), and no matsim-agents runtime integration
 

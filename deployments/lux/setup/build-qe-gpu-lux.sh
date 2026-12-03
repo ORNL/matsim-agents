@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build Quantum ESPRESSO pw.x, neb.x, and ph.x with AMD MI355X (gfx950) OpenMP target offload on Lux.
+# Build Quantum ESPRESSO with AMD MI355X (gfx950) OpenMP target offload on Lux:
+# pw.x, neb.x, ph.x, hp.x, pp.x, dos.x, projwfc.x, and bands.x.
 #
 # Uses QE's develop_omp5 branch, which carries the OpenMP GPU implementation of PW,
 # plus a patch for the Lux AMD LLVM/ROCm toolchain. Lux compute nodes have no network
@@ -23,11 +24,15 @@ QE_REPO="${QE_REPO:-https://gitlab.com/QEF/q-e.git}"
 # Revision validated on Lux; the toolchain patch is based on this layout.
 QE_COMMIT="${QE_COMMIT:-50d1c488aa070cfcf3a3b27b74853626837c0adf}"
 QE_PATCH="${QE_PATCH:-${SCRIPT_DIR}/patches/qe-develop-omp5-lux-amdflang.patch}"
+WANNIER90_PATCH="${WANNIER90_PATCH:-${SCRIPT_DIR}/patches/wannier90-lux-amdflang.patch}"
 QE_SUBMODULES="external/devxlib external/mbd external/wannier90"
+# gpu: OpenMP target offload. cpu: the same patched source without offload, for tools that
+# have no GPU code and as a numerical reference (see build-qe-cpu-lux.sh).
+QE_FLAVOR="${QE_FLAVOR:-gpu}"
 QE_PREFIX="${QE_PREFIX:-${REPO}/external/quantum-espresso/lux}"
 SRC_DIR="${SRC_DIR:-${QE_PREFIX}/src}"
-BUILD_DIR="${BUILD_DIR:-${QE_PREFIX}/build-gpu}"
-INSTALL_DIR="${INSTALL_DIR:-${QE_PREFIX}/install-gpu}"
+BUILD_DIR="${BUILD_DIR:-${QE_PREFIX}/build-${QE_FLAVOR}}"
+INSTALL_DIR="${INSTALL_DIR:-${QE_PREFIX}/install-${QE_FLAVOR}}"
 PREPARE_ONLY="${PREPARE_ONLY:-0}"
 CLEAN_BUILD="${CLEAN_BUILD:-1}"
 NCORES="${NCORES:-${SLURM_CPUS_ON_NODE:-8}}"
@@ -48,6 +53,7 @@ die() {
 }
 
 command -v module >/dev/null 2>&1 || die "Lmod's module command is unavailable"
+[[ "${QE_FLAVOR}" == gpu || "${QE_FLAVOR}" == cpu ]] || die "QE_FLAVOR must be gpu or cpu, not ${QE_FLAVOR}"
 module reset
 module load "${ROCM_MODULE}"
 module load "${AMD_LLVM_MODULE}"
@@ -62,10 +68,12 @@ for tool in git cmake amdclang amdclang++ amdflang mpicc mpifort make; do
     command -v "${tool}" >/dev/null 2>&1 || die "Required tool not found: ${tool}"
 done
 [[ -f "${QE_PATCH}" ]] || die "QE patch not found: ${QE_PATCH}"
+[[ -f "${WANNIER90_PATCH}" ]] || die "Wannier90 patch not found: ${WANNIER90_PATCH}"
 # git -C resolves a relative path from the source directory, not from here.
 QE_PATCH="$(realpath "${QE_PATCH}")"
+WANNIER90_PATCH="$(realpath "${WANNIER90_PATCH}")"
 
-echo "Quantum ESPRESSO GPU build on Lux"
+echo "Quantum ESPRESSO ${QE_FLAVOR} build on Lux"
 echo "Host:        $(hostname)"
 echo "QE branch:   ${QE_VERSION}"
 echo "QE commit:   ${QE_COMMIT}"
@@ -97,14 +105,19 @@ for submodule in ${QE_SUBMODULES}; do
     fi
 done
 
-if git -C "${SRC_DIR}" apply --reverse --check "${QE_PATCH}" 2>/dev/null; then
-    echo "QE Lux toolchain patch already applied"
-elif git -C "${SRC_DIR}" apply --check "${QE_PATCH}" 2>/dev/null; then
-    echo "Applying QE Lux toolchain patch"
-    git -C "${SRC_DIR}" apply "${QE_PATCH}"
-else
-    die "QE Lux toolchain patch does not apply to this revision: ${QE_PATCH}"
-fi
+apply_patch() { # <git directory> <patch> <label>
+    if git -C "$1" apply --reverse --check "$2" 2>/dev/null; then
+        echo "$3 patch already applied"
+    elif git -C "$1" apply --check "$2" 2>/dev/null; then
+        echo "Applying $3 patch"
+        git -C "$1" apply "$2"
+    else
+        die "$3 patch does not apply to this revision: $2"
+    fi
+}
+apply_patch "${SRC_DIR}" "${QE_PATCH}" "QE Lux toolchain"
+# Wannier90 is a submodule, so its fix (needed by epw.x) cannot be part of the QE patch.
+apply_patch "${SRC_DIR}/external/wannier90" "${WANNIER90_PATCH}" "Wannier90 Lux toolchain"
 
 if [[ "${PREPARE_ONLY}" == "1" ]]; then
     echo "Sources are ready in ${SRC_DIR}; rerun without PREPARE_ONLY to build."
@@ -122,23 +135,46 @@ if [[ -n "${EXTRA_CMAKE_ARGS}" ]]; then
     read -r -a EXTRA_CMAKE_ARGS_ARRAY <<< "${EXTRA_CMAKE_ARGS}"
 fi
 
-# -fno-version-loops-for-stride must follow -O3: Flang's loop versioning duplicates
-# target regions on the host only, leaving kernels that are missing from the device image.
+if [[ "${QE_FLAVOR}" == gpu ]]; then
+    # -fno-version-loops-for-stride must follow -O3: Flang's loop versioning duplicates
+    # target regions on the host only, leaving kernels that are missing from the device image.
+    FLAVOR_CMAKE_ARGS=(
+        -DCMAKE_HIP_ARCHITECTURES="${AMDGPU_TARGET}"
+        -DQE_OFFLOAD_ARCH="${AMDGPU_TARGET}"
+        -DCMAKE_Fortran_FLAGS_RELEASE="-O3 -fno-version-loops-for-stride"
+        -DQE_ENABLE_OPENMP=ON
+        -DQE_ENABLE_OFFLOAD=ON
+        -DQE_ENABLE_ROCM=ON
+    )
+    # Only these executables are supported: the patch gives each a link line without repeated
+    # static libraries, which otherwise duplicate device symbols with LLVM offload linking.
+    QE_EXECUTABLES=(pw.x neb.x ph.x hp.x pp.x dos.x projwfc.x bands.x)
+    QE_TARGETS=(qe_pw_exe qe_neb_exe qe_phonon_ph_exe qe_hp_exe
+                qe_pp_exe qe_pp_dos_exe qe_pp_projwfc_exe qe_pp_bands_exe)
+    BUILD_RECORD="${QE_PREFIX}/qe-build-record.txt"
+else
+    FLAVOR_CMAKE_ARGS=(
+        -DQE_ENABLE_OPENMP=OFF
+        -DQE_ENABLE_OFFLOAD=OFF
+        -DQE_ENABLE_ROCM=OFF
+    )
+    QE_EXECUTABLES=(pw.x neb.x ph.x hp.x pp.x dos.x projwfc.x bands.x
+                    q2r.x matdyn.x dynmat.x epw.x)
+    QE_TARGETS=(qe_pw_exe qe_neb_exe qe_phonon_ph_exe qe_hp_exe
+                qe_pp_exe qe_pp_dos_exe qe_pp_projwfc_exe qe_pp_bands_exe
+                qe_phonon_q2r_exe qe_phonon_matdyn_exe qe_phonon_dynmat_exe qe_epw_exe)
+    BUILD_RECORD="${QE_PREFIX}/qe-build-record-cpu.txt"
+fi
+
 cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" \
     -DCMAKE_C_COMPILER=amdclang \
     -DCMAKE_CXX_COMPILER=amdclang++ \
     -DCMAKE_Fortran_COMPILER=amdflang \
-    -DCMAKE_HIP_ARCHITECTURES="${AMDGPU_TARGET}" \
-    -DQE_OFFLOAD_ARCH="${AMDGPU_TARGET}" \
     -DCMAKE_Fortran_FLAGS=-Wno-incompatible-implicit-interfaces \
-    -DCMAKE_Fortran_FLAGS_RELEASE="-O3 -fno-version-loops-for-stride" \
     -DCMAKE_EXE_LINKER_FLAGS=-Wl,-z,execstack \
     -DMPI_C_COMPILER="$(command -v mpicc)" \
     -DMPI_Fortran_COMPILER="$(command -v mpifort)" \
     -DQE_ENABLE_MPI=ON \
-    -DQE_ENABLE_OPENMP=ON \
-    -DQE_ENABLE_OFFLOAD=ON \
-    -DQE_ENABLE_ROCM=ON \
     -DQE_ENABLE_SCALAPACK=OFF \
     -DQE_ENABLE_HDF5=OFF \
     -DQE_ENABLE_LIBXC=OFF \
@@ -146,12 +182,10 @@ cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" \
     -DQE_FFTW_VENDOR=FFTW3 \
     -DBLA_VENDOR=AOCL \
     -DCMAKE_BUILD_TYPE=Release \
+    "${FLAVOR_CMAKE_ARGS[@]}" \
     "${EXTRA_CMAKE_ARGS_ARRAY[@]}" 2>&1 | tee "${BUILD_DIR}/cmake.log"
 
-# Only pw.x, neb.x, and ph.x are supported: the patch gives these three a link line without
-# repeated static libraries, which otherwise duplicate device symbols with LLVM offload linking.
-QE_EXECUTABLES=(pw.x neb.x ph.x)
-cmake --build "${BUILD_DIR}" --parallel "${NCORES}" --target qe_pw_exe qe_neb_exe qe_phonon_ph_exe \
+cmake --build "${BUILD_DIR}" --parallel "${NCORES}" --target "${QE_TARGETS[@]}" \
     2>&1 | tee "${BUILD_DIR}/build.log"
 
 for exe in "${QE_EXECUTABLES[@]}"; do
@@ -163,12 +197,14 @@ done
     printf 'Built: %s\n' "$(date -Is)"
     printf 'Host: %s\n' "$(hostname)"
     printf 'QE commit: %s\n' "$(git -C "${SRC_DIR}" rev-parse HEAD)"
-    printf 'Target: %s\n' "${AMDGPU_TARGET}"
+    printf 'Flavor: %s\n' "${QE_FLAVOR}"
+    [[ "${QE_FLAVOR}" != gpu ]] || printf 'Target: %s\n' "${AMDGPU_TARGET}"
     printf 'Applied patch SHA-256: %s\n' "$(sha256sum "${QE_PATCH}" | awk '{print $1}')"
+    printf 'Applied Wannier90 patch SHA-256: %s\n' "$(sha256sum "${WANNIER90_PATCH}" | awk '{print $1}')"
     printf 'Modules:\n'
     module -t list 2>&1
     printf 'Executables (SHA-256):\n'
     (cd "${INSTALL_DIR}/bin" && sha256sum "${QE_EXECUTABLES[@]}")
-} > "${QE_PREFIX}/qe-build-record.txt"
+} > "${BUILD_RECORD}"
 
 echo "Build complete: ${QE_EXECUTABLES[*]} in ${INSTALL_DIR}/bin"

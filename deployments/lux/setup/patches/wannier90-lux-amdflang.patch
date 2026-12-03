@@ -1,0 +1,12 @@
+diff --git a/src/plot.F90 b/src/plot.F90
+index b9a5c39a..7ae1e218 100644
+--- a/src/plot.F90
++++ b/src/plot.F90
+@@ -1702,7 +1702,6 @@ contains
+     character(len=9)  :: cdate, ctime
+     !
+     file_unit = io_file_unit()
+-    open (file_unit, file=trim(seedname)//'.bvec', form='formatted', status='unknown', err=101)
+     call io_date(cdate, ctime)
+     header = 'written on '//cdate//' at '//ctime
+     !
