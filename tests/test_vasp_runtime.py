@@ -4,10 +4,12 @@ import hashlib
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from matsim_agents.backends.dft.config import VASPConfig
+from matsim_agents.backends.dft.vasp import vasp_magnetic_incar
 from matsim_agents.workflows.relaxation import DFTBackendConfig
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +92,35 @@ def test_aurora_default_loads_tested_mpich(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "MODULE load mpich/prd/5.0.0.aurora_test.51a9474" in result.stdout
+
+
+def test_vasp_collinear_magnetic_incar_mapping():
+    collinear = SimpleNamespace(
+        magnetism_model="collinear",
+        initial_moment_vectors_muB=None,
+        spin_polarized=True,
+        atom_ids=(1, 2),
+        initial_moments_muB=(2.2, -2.0),
+        qe_starting_magnetization=None,
+    )
+    assert vasp_magnetic_incar(collinear) == {"ISPIN": 2, "MAGMOM": "2.2 -2"}
+
+    nonmagnetic = SimpleNamespace(
+        magnetism_model="collinear",
+        initial_moment_vectors_muB=None,
+        spin_polarized=False,
+        atom_ids=(1, 2),
+        initial_moments_muB=(0.0, 0.0),
+        qe_starting_magnetization=None,
+    )
+    assert vasp_magnetic_incar(nonmagnetic) == {"ISPIN": 1, "MAGMOM": "0 0"}
+
+    vector = SimpleNamespace(
+        magnetism_model="collinear",
+        initial_moment_vectors_muB=((2.2, 0.0, 0.0),),
+    )
+    with pytest.raises(NotImplementedError, match="vector magnetic moments"):
+        vasp_magnetic_incar(vector)
 
 
 def test_config_runtime_fields_are_optional_and_propagated(tmp_path):
