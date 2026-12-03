@@ -45,6 +45,14 @@ frequencies, and Hubbard parameters agree with a CPU build of the same source
   norm-conserving, ultrasoft, PAW, spin-polarized, and spin-orbit cases. Every
   LDA and GGA functional in QE's internal library gives the same values on
   host and device.
+- Hubbard corrections (DFT+U, +J, +V, background states, noncollinear): the
+  Hubbard potential is applied on the GPU and the projections for the
+  occupation matrices are computed there, in addition to the Hubbard forces
+  that QE's branch already had on the GPU (see
+  [GPU code added by the patch](#gpu-code-added-by-the-patch)). The Hubbard
+  stress and the Hubbard terms of `ph.x` and `hp.x` still run on the CPU.
+  `Hubbard_projectors = 'pseudo'` does not use this code; it goes through the
+  nonlocal pseudopotential.
 - `ph.x`, `hp.x`, and the post-processing tools were run on one GPU with one
   MPI rank only; `pw.x` and `neb.x` also on two GPUs and two nodes.
 - Not tested: meta-GGA, van der Waals functionals, libxc, real-space
@@ -238,6 +246,44 @@ Wrong results or aborts at run time:
 The patch also touches the batched-FFT scatter routines and the task-group
 gather so that they compile; those code paths are not enabled or validated.
 
+### GPU code added by the patch
+
+Besides the workarounds, the patch moves Hubbard code to the GPU that QE's
+branch still ran on the CPU:
+
+- **Hubbard potential (`vhpsi_omp`).** The branch copied the wavefunctions
+  from the GPU to the CPU and back in every application of the Hamiltonian to
+  add the Hubbard term. The new routine leaves them on the GPU: the two
+  products with the Hubbard projectors run there with rocBLAS, and only the
+  projector-by-band coefficients pass through the CPU, where the Hubbard
+  matrices are applied to them. It covers what the CPU routines `vhpsi` and
+  `vhpsi_nc` do: DFT+U, +J, background states, +V, and the noncollinear
+  cases, at k-points and at Γ.
+- **Occupation matrices.** `new_ns`, `new_nsb`, `new_nsg`, and their
+  noncollinear versions project the wavefunctions on the Hubbard projectors
+  on the GPU.
+- **Device copy of the projectors.** QE rewrites the projectors on the CPU in
+  many places (every k-point, every ionic step, the linear-response codes).
+  The patch keeps its own copy on the GPU and uploads it again whenever
+  sampled elements of every projector differ from the last upload, so that no
+  caller has to refresh it.
+
+The CPU routines are unchanged, so the CPU build remains an independent
+reference for this code.
+
+### Updating an existing source tree
+
+The build script applies the patch to an unpatched source tree and recognizes
+a tree that already holds the current patch. A tree patched by an earlier
+version of this recipe is neither; reset it first (this discards local
+changes to the QE sources):
+
+```bash
+git -C external/quantum-espresso/lux/src reset --hard
+git -C external/quantum-espresso/lux/src clean -fd
+git -C external/quantum-espresso/lux/src/external/wannier90 reset --hard
+```
+
 ## Run
 
 ```bash
@@ -401,6 +447,7 @@ Launcher, with telemetry and kernel trace both enabled:
 | The other 2: `uspp-cg`, `lsda-cg` (CG solver, default `conv_thr`) | Energies agree; Fermi level differs by 2 meV. With `conv_thr` 1e-11 energies and Fermi level agree to 1e-4 eV (job 456781) |
 | Seven of those inputs with `-nk 2` on 2 GPUs (job 456782) | Energy, force, and pressure equal to the CPU build with the same layout (QE itself refuses hybrid-functional stress with pools) |
 | Every LDA and GGA functional code in QE's XC library, polarized and unpolarized, 281 cases | Device and host values agree to 1e-9 relative |
+| The 17 `pw_lda+U` inputs with the Hubbard potential and occupation projections on the GPU (patch `8c30458e…`, job 457974): U, U+J, background states, U+V, noncollinear, Γ-only, atomic and ortho-atomic projectors, forces and stress | Total and Hubbard energy, forces, pressure, magnetization, Fermi level, and occupation traces equal to the CPU build to the printed digits, except one force component and one Hubbard energy that differ by 1e-8 |
 
 `neb.x` (job 456593), all with the same result on the CPU build:
 

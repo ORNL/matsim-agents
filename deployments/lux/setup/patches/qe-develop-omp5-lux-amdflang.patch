@@ -726,10 +726,18 @@ index 75edbd249..2de98a93e 100644
  ###########################################################
  # pw2wannier90.x
 diff --git a/PW/CMakeLists.txt b/PW/CMakeLists.txt
-index 08ee5044b..8d423cf7a 100644
+index 08ee5044b..ed1c98547 100644
 --- a/PW/CMakeLists.txt
 +++ b/PW/CMakeLists.txt
-@@ -324,12 +324,10 @@ qe_add_executable(qe_pw_exe ${src_pw_x})
+@@ -260,6 +260,7 @@ set(src_pw
+    src/h_psi_gpu.f90
+    src/utils_gpu.f90
+    src/vhpsi_gpu.f90
++   src/vhpsi_omp.f90
+    src/hs_psi_gpu.f90)
+ # OSCDFT
+ if (QE_ENABLE_OSCDFT)
+@@ -324,12 +325,10 @@ qe_add_executable(qe_pw_exe ${src_pw_x})
  set_target_properties(qe_pw_exe 
      PROPERTIES 
          OUTPUT_NAME pw.x)
@@ -744,6 +752,622 @@ index 08ee5044b..8d423cf7a 100644
  
  ###########################################################
  # ibrav2cell.x
+diff --git a/PW/src/h_psi.f90 b/PW/src/h_psi.f90
+index a77a54f4e..217d7182c 100644
+--- a/PW/src/h_psi.f90
++++ b/PW/src/h_psi.f90
+@@ -282,15 +282,13 @@ SUBROUTINE h_psi_( lda, n, m, psi, hpsi )
+   IF ( lda_plus_u .AND. Hubbard_projectors.NE."pseudo" ) THEN
+      !
+ #if defined(__OPENMP_GPU)
+-     !$omp target update from(psi,hpsi)
+-#endif
++     CALL vhpsi_omp( lda, n, m, psi, hpsi )
++#else
+      IF ( noncolin ) THEN
+         CALL vhpsi_nc( lda, n, m, psi, hpsi )
+      ELSE
+         CALL vhpsi( lda, n, m, psi, hpsi )
+      ENDIF
+-#if defined(__OPENMP_GPU)
+-     !$omp target update to(hpsi)
+ #endif
+      !
+   ENDIF
+diff --git a/PW/src/new_ns.f90 b/PW/src/new_ns.f90
+index 9d5862f91..1a337fb5f 100644
+--- a/PW/src/new_ns.f90
++++ b/PW/src/new_ns.f90
+@@ -30,6 +30,9 @@ SUBROUTINE new_ns( ns )
+   USE symm_base,            ONLY : nsym, irt, t_rev
+   USE wvfct,                ONLY : nbnd, npwx, wg
+   USE control_flags,        ONLY : gamma_only
++#if defined(__OPENMP_GPU)
++  USE hubbard_omp,          ONLY : hub_proj_omp_k, hub_proj_omp_gamma
++#endif
+   USE wavefunctions,        ONLY : evc
+   USE io_files,             ONLY : nwordwfc, iunwfc, nwordwfcU, iunhub
+   USE buffers,              ONLY : get_buffer
+@@ -83,7 +86,15 @@ SUBROUTINE new_ns( ns )
+         CALL compute_pproj( ik, q_ae, proj )
+      ELSE
+         IF (nks > 1) CALL get_buffer( wfcU, nwordwfcU, iunhub, ik )
++#if defined(__OPENMP_GPU)
++        IF ( gamma_only ) THEN
++           CALL hub_proj_omp_gamma( npw, nbnd, evc, proj%r )
++        ELSE
++           CALL hub_proj_omp_k( npw, nbnd, evc, proj%k )
++        ENDIF
++#else
+         CALL calbec( npw, wfcU, evc, proj )
++#endif
+      ENDIF
+      !
+      ! compute the occupation matrix (ns_{I,s,m1,m2}) of the
+@@ -320,6 +331,9 @@ SUBROUTINE new_ns_nc( ns )
+   USE symm_base,            ONLY : nsym, irt, time_reversal, t_rev
+   USE wvfct,                ONLY : nbnd, npwx, wg
+   USE control_flags,        ONLY : gamma_only
++#if defined(__OPENMP_GPU)
++  USE hubbard_omp,          ONLY : hub_proj_omp_k
++#endif
+   USE wavefunctions,        ONLY : evc
+   USE gvect,                ONLY : gstart
+   USE io_files,             ONLY : nwordwfc, iunwfc, nwordwfcU, iunhub
+@@ -363,6 +377,9 @@ SUBROUTINE new_ns_nc( ns )
+      !
+      ! make the projection - FIXME: use ZGEMM or calbec instead
+      !
++#if defined(__OPENMP_GPU)
++     CALL hub_proj_omp_k( npw, nbnd, evc, proj )
++#else
+      DO ibnd = 1, nbnd
+         DO i = 1, nwfcU
+            proj(i,ibnd) = dot_product(wfcU(1:npwx*npol,i), evc(1:npwx*npol,ibnd))
+@@ -370,6 +387,7 @@ SUBROUTINE new_ns_nc( ns )
+      ENDDO
+      !
+      CALL mp_sum( proj, intra_bgrp_comm )
++#endif
+      !
+      ! compute the occupation matrix
+      !
+diff --git a/PW/src/new_nsb.f90 b/PW/src/new_nsb.f90
+index bb8408c4b..5311046ed 100644
+--- a/PW/src/new_nsb.f90
++++ b/PW/src/new_nsb.f90
+@@ -32,6 +32,9 @@ SUBROUTINE new_nsb( ns )
+   USE symm_base,            ONLY : nsym, irt
+   USE wvfct,                ONLY : nbnd, npw, npwx, wg
+   USE control_flags,        ONLY : gamma_only
++#if defined(__OPENMP_GPU)
++  USE hubbard_omp,          ONLY : hub_proj_omp_k, hub_proj_omp_gamma
++#endif
+   USE wavefunctions,        ONLY : evc
+   USE io_files,             ONLY : nwordwfc, iunwfc, nwordwfcU, iunhub
+   USE buffers,              ONLY : get_buffer
+@@ -85,7 +88,15 @@ SUBROUTINE new_nsb( ns )
+         !CALL compute_pproj( ik, q_ae, proj )
+      ELSE
+         IF (nks > 1) CALL get_buffer (wfcU, nwordwfcU, iunhub, ik)
++#if defined(__OPENMP_GPU)
++        IF ( gamma_only ) THEN
++           CALL hub_proj_omp_gamma( npw, nbnd, evc, proj%r )
++        ELSE
++           CALL hub_proj_omp_k( npw, nbnd, evc, proj%k )
++        ENDIF
++#else
+         CALL calbec ( npw, wfcU, evc, proj )
++#endif
+      END IF
+      !
+      ! compute the occupation matrix (ns_{I,s,m1,m2}) of the
+diff --git a/PW/src/new_nsg.f90 b/PW/src/new_nsg.f90
+index 3f10f875a..0f16382e5 100644
+--- a/PW/src/new_nsg.f90
++++ b/PW/src/new_nsg.f90
+@@ -29,6 +29,9 @@ SUBROUTINE new_nsg()
+   USE symm_base,            ONLY : nsym, irt
+   USE wvfct,                ONLY : nbnd, npw, npwx, wg
+   USE control_flags,        ONLY : gamma_only
++#if defined(__OPENMP_GPU)
++  USE hubbard_omp,          ONLY : hub_proj_omp_k, hub_proj_omp_gamma
++#endif
+   USE wavefunctions,        ONLY : evc
+   USE io_files,             ONLY : nwordwfc, iunwfc, nwordwfcU, iunhub
+   USE buffers,              ONLY : get_buffer
+@@ -86,7 +89,15 @@ SUBROUTINE new_nsg()
+         !CALL compute_pproj( ik, q_ae, proj )
+      ELSE
+         IF (nks > 1) CALL get_buffer (wfcU, nwordwfcU, iunhub, ik)
++#if defined(__OPENMP_GPU)
++        IF ( gamma_only ) THEN
++           CALL hub_proj_omp_gamma( npw, nbnd, evc, proj%r )
++        ELSE
++           CALL hub_proj_omp_k( npw, nbnd, evc, proj%k )
++        ENDIF
++#else
+         CALL calbec ( npw, wfcU, evc, proj )
++#endif
+      ENDIF
+      !
+      ! compute the phase factors for this k and put the result 
+@@ -493,6 +504,9 @@ SUBROUTINE new_nsg_nc()
+    USE symm_base,            ONLY : nsym, irt, t_rev
+    USE wvfct,                ONLY : nbnd, npw, npwx, wg
+    USE control_flags,        ONLY : gamma_only
++#if defined(__OPENMP_GPU)
++   USE hubbard_omp,          ONLY : hub_proj_omp_k
++#endif
+    USE wavefunctions,        ONLY : evc
+    USE io_files,             ONLY : nwordwfc, iunwfc, nwordwfcU, iunhub
+    USE buffers,              ONLY : get_buffer
+@@ -553,9 +567,13 @@ SUBROUTINE new_nsg_nc()
+          CALL errore('new_nsg', 'Hubbard_projectors = pseudo is not supported',1)
+       ELSE
+          IF (nks > 1) CALL get_buffer (wfcU, nwordwfcU, iunhub, ik)
++#if defined(__OPENMP_GPU)
++         CALL hub_proj_omp_k( npw, nbnd, evc, proj%k )
++#else
+          CALL ZGEMM ('C', 'N', nwfcU, nbnd, npwx*npol, (1.0_DP, 0.0_DP), wfcU, &
+                npwx*npol, evc, npwx*npol, (0.0_DP, 0.0_DP),  proj%k, nwfcU)
+          CALL mp_sum( proj%k( :, 1:nbnd ), intra_bgrp_comm )
++#endif
+       ENDIF
+       !
+       ! compute the phase factors for this k and put the result 
+diff --git a/PW/src/vhpsi_omp.f90 b/PW/src/vhpsi_omp.f90
+new file mode 100644
+index 000000000..3092bd963
+--- /dev/null
++++ b/PW/src/vhpsi_omp.f90
+@@ -0,0 +1,446 @@
++!
++! Copyright (C) 2001-2025 Quantum ESPRESSO Foundation
++! This file is distributed under the terms of the
++! GNU General Public License. See the file `License'
++! in the root directory of the present distribution,
++! or http://www.gnu.org/copyleft/gpl.txt .
++!
++#if defined(__OPENMP_GPU)
++!-----------------------------------------------------------------------
++MODULE hubbard_omp
++  !-----------------------------------------------------------------------
++  !! Device copy of the Hubbard projectors \(\texttt{wfcU}\) for the OpenMP
++  !! offload build. \(\texttt{wfcU}\) is rewritten on the host in many places
++  !! (for every k-point, after ionic steps, in the linear-response codes), so
++  !! the copy is refreshed whenever sampled elements of each projector differ
++  !! from those last uploaded, instead of at every place that changes it.
++  !
++  USE kinds, ONLY : DP
++  !
++  IMPLICIT NONE
++  SAVE
++  PRIVATE
++  !
++  PUBLIC :: wfcU_d, sync_wfcU_d, hub_proj_omp_k, hub_proj_omp_gamma
++  !
++  COMPLEX(DP), ALLOCATABLE :: wfcU_d(:,:)
++  !! copy of wfcU that is mapped on the device
++  COMPLEX(DP), ALLOCATABLE :: sample(:,:)
++  !! elements of wfcU_d that identify its content
++  INTEGER, PARAMETER :: nsample = 6
++  !! rows sampled per spinor component; the first ones are the smallest
++  !! |k+G|, where every projector is nonzero for some row
++  INTEGER, PARAMETER :: sample_row(nsample) = (/ 1, 2, 3, 5, 8, 13 /)
++  !
++CONTAINS
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE sync_wfcU_d()
++    !---------------------------------------------------------------------
++    !! Makes \(\texttt{wfcU_d}\) on the device equal to \(\texttt{wfcU}\).
++    !
++    USE ldaU,             ONLY : wfcU
++    USE noncollin_module, ONLY : npol
++    !
++    IMPLICIT NONE
++    !
++    INTEGER :: rows(nsample*2), nrows, ldw, ipol, i, j
++    LOGICAL :: same
++    !
++    ldw = SIZE(wfcU,1)
++    nrows = 0
++    DO ipol = 1, npol
++       DO i = 1, nsample
++          IF ( sample_row(i) <= ldw/npol ) THEN
++             nrows = nrows + 1
++             rows(nrows) = (ipol-1)*(ldw/npol) + sample_row(i)
++          ENDIF
++       ENDDO
++    ENDDO
++    !
++    IF ( ALLOCATED(wfcU_d) ) THEN
++       IF ( ANY( SHAPE(wfcU_d) /= SHAPE(wfcU) ) .OR. SIZE(sample,1) /= nrows ) THEN
++          !$omp target exit data map(delete:wfcU_d)
++          DEALLOCATE( wfcU_d, sample )
++       ENDIF
++    ENDIF
++    !
++    same = ALLOCATED(wfcU_d)
++    IF ( same ) THEN
++       check: DO j = 1, SIZE(wfcU,2)
++          DO i = 1, nrows
++             IF ( sample(i,j) /= wfcU(rows(i),j) ) THEN
++                same = .FALSE.
++                EXIT check
++             ENDIF
++          ENDDO
++       ENDDO check
++    ENDIF
++    IF ( same ) RETURN
++    !
++    IF ( .NOT. ALLOCATED(wfcU_d) ) THEN
++       ALLOCATE( wfcU_d(SIZE(wfcU,1),SIZE(wfcU,2)), sample(nrows,SIZE(wfcU,2)) )
++       !$omp target enter data map(alloc:wfcU_d)
++    ENDIF
++    !
++    CALL ZCOPY( SIZE(wfcU), wfcU, 1, wfcU_d, 1 )
++    !$omp target update to(wfcU_d)
++    DO j = 1, SIZE(wfcU,2)
++       DO i = 1, nrows
++          sample(i,j) = wfcU(rows(i),j)
++       ENDDO
++    ENDDO
++    !
++  END SUBROUTINE sync_wfcU_d
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE hub_proj_omp_k( npw, m, psi, proj )
++    !---------------------------------------------------------------------
++    !! proj = <wfcU|psi> computed on the device, for psi on the host: k
++    !! points (sum over npw plane waves) and noncollinear spinors (sum over
++    !! both components). The sum over processors is included.
++    !
++    USE becmod,           ONLY : calbec
++    USE control_flags,    ONLY : offload_omp
++    USE noncollin_module, ONLY : noncolin
++    USE mp_bands,         ONLY : intra_bgrp_comm
++    USE mp,               ONLY : mp_sum
++    !
++    IMPLICIT NONE
++    !
++    INTEGER, INTENT(IN) :: npw, m
++    COMPLEX(DP), INTENT(IN) :: psi(:,:)
++    COMPLEX(DP), INTENT(OUT) :: proj(:,:)
++    !
++    INTEGER :: ldw, nwfc
++    !
++    CALL sync_wfcU_d()
++    ldw = SIZE(wfcU_d,1)
++    nwfc = SIZE(wfcU_d,2)
++    ! "always": a mapping of psi left by the caller may hold older data.
++    !$omp target data map(always,to:psi)
++    IF ( noncolin ) THEN
++       !$omp target data map(from:proj)
++       CALL MYZGEMM2( 'C', 'N', nwfc, m, ldw, (1.0_dp,0.0_dp), wfcU_d, ldw, &
++                      psi, ldw, (0.0_dp,0.0_dp), proj, nwfc, .TRUE. )
++       !$omp end target data
++       CALL mp_sum( proj(:,1:m), intra_bgrp_comm )
++    ELSE
++       CALL calbec( offload_omp, npw, wfcU_d, psi, proj, m )
++    ENDIF
++    !$omp end target data
++    !
++  END SUBROUTINE hub_proj_omp_k
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE hub_proj_omp_gamma( npw, m, psi, proj )
++    !---------------------------------------------------------------------
++    !! Gamma-point version of \(\texttt{hub_proj_omp_k}\).
++    !
++    USE becmod,           ONLY : calbec
++    USE control_flags,    ONLY : offload_omp
++    !
++    IMPLICIT NONE
++    !
++    INTEGER, INTENT(IN) :: npw, m
++    COMPLEX(DP), INTENT(IN) :: psi(:,:)
++    REAL(DP), INTENT(OUT) :: proj(:,:)
++    !
++    CALL sync_wfcU_d()
++    !$omp target data map(always,to:psi)
++    CALL calbec( offload_omp, npw, wfcU_d, psi, proj, m )
++    !$omp end target data
++    !
++  END SUBROUTINE hub_proj_omp_gamma
++  !
++END MODULE hubbard_omp
++!
++!-----------------------------------------------------------------------
++SUBROUTINE vhpsi_omp( ldap, np, mps, psip, hpsi )
++  !-----------------------------------------------------------------------
++  !! Adds the Hubbard potential applied to \(\texttt{psip}\) to
++  !! \(\texttt{hpsi}\), both on the device (OpenMP offload). Covers what
++  !! \(\texttt{vhpsi}\) and \(\texttt{vhpsi_nc}\) do on the host: DFT+U,
++  !! DFT+U+J, background states, DFT+U+V, and the noncollinear cases.
++  !
++  !! The two products with the projectors, proj = <wfcU|psip> and
++  !! hpsi += wfcU * coeff, run on the device. The coefficients
++  !! coeff = V_hub * proj involve only the (number of projectors) x
++  !! (number of bands) array proj and are computed on the host.
++  !
++  USE kinds,            ONLY : DP
++  USE becmod,           ONLY : calbec
++  USE control_flags,    ONLY : gamma_only, offload_omp
++  USE noncollin_module, ONLY : noncolin, npol
++  USE lsda_mod,         ONLY : current_spin
++  USE scf,              ONLY : v
++  USE ions_base,        ONLY : nat, ntyp => nsp, ityp
++  USE ldaU,             ONLY : nwfcU, lda_plus_u_kind, Hubbard_l, Hubbard_l2, &
++                               Hubbard_l3, is_hubbard, is_hubbard_back,       &
++                               backall, offsetU, offsetU_back, offsetU_back1, &
++                               ldim_u, neighood, at_sc, phase_fac, Hubbard_V, &
++                               v_nsg
++  USE mp_bands,         ONLY : intra_bgrp_comm
++  USE mp,               ONLY : mp_sum
++  USE hubbard_omp,      ONLY : wfcU_d, sync_wfcU_d
++  !
++  IMPLICIT NONE
++  !
++  INTEGER, INTENT(IN) :: ldap
++  !! leading dimension of arrays psip, hpsi (per spinor component)
++  INTEGER, INTENT(IN) :: np
++  !! true dimension of psip, hpsi
++  INTEGER, INTENT(IN) :: mps
++  !! number of states psip
++  COMPLEX(DP), INTENT(IN) :: psip(ldap*npol,mps)
++  !! the wavefunction
++  COMPLEX(DP), INTENT(INOUT) :: hpsi(ldap*npol,mps)
++  !! Hamiltonian dot psi
++  !
++  ! ... local variables
++  !
++  REAL(DP),    ALLOCATABLE :: rproj(:,:), rcoeff(:,:)
++  COMPLEX(DP), ALLOCATABLE :: proj(:,:), coeff(:,:)
++  INTEGER :: ldw, nrow
++  !
++  CALL start_clock( 'vhpsi' )
++  !
++  CALL sync_wfcU_d()
++  ldw = ldap*npol
++  ALLOCATE( proj(nwfcU,mps), coeff(nwfcU,mps) )
++  !
++  ! ... proj = <wfcU|psip>
++  !
++  IF ( gamma_only ) THEN
++     ALLOCATE( rproj(nwfcU,mps), rcoeff(nwfcU,mps) )
++     CALL calbec( offload_omp, np, wfcU_d, psip, rproj, mps )
++     proj(:,:) = CMPLX( rproj(:,:), 0.0_dp, KIND=DP )
++  ELSEIF ( noncolin ) THEN
++     !$omp target data map(from:proj)
++     CALL MYZGEMM2( 'C', 'N', nwfcU, mps, ldw, (1.0_dp,0.0_dp), wfcU_d, ldw, &
++                    psip, ldw, (0.0_dp,0.0_dp), proj, nwfcU, .TRUE. )
++     !$omp end target data
++     CALL mp_sum( proj, intra_bgrp_comm )
++  ELSE
++     CALL calbec( offload_omp, np, wfcU_d, psip, proj, mps )
++  ENDIF
++  !
++  ! ... coeff = V_hub * proj
++  !
++  coeff(:,:) = (0.0_dp,0.0_dp)
++  IF ( lda_plus_u_kind == 0 .OR. lda_plus_u_kind == 1 ) THEN
++     IF ( noncolin ) THEN
++        CALL coeff_U_nc()
++     ELSE
++        CALL coeff_U()
++     ENDIF
++  ELSEIF ( lda_plus_u_kind == 2 ) THEN
++     IF ( noncolin ) THEN
++        CALL coeff_UV_nc()
++     ELSE
++        CALL coeff_UV()
++     ENDIF
++  ENDIF
++  !
++  ! ... hpsi = hpsi + wfcU * coeff
++  !
++  IF ( gamma_only ) THEN
++     rcoeff(:,:) = DBLE( coeff(:,:) )
++     !$omp target data map(to:rcoeff)
++     CALL MYDGEMM2( 'N', 'N', 2*np, mps, nwfcU, 1.0_dp, wfcU_d, 2*ldw, rcoeff, &
++                    nwfcU, 1.0_dp, hpsi, 2*ldw, .TRUE. )
++     !$omp end target data
++     DEALLOCATE( rproj, rcoeff )
++  ELSE
++     nrow = np
++     IF ( noncolin ) nrow = ldw
++     !$omp target data map(to:coeff)
++     CALL MYZGEMM2( 'N', 'N', nrow, mps, nwfcU, (1.0_dp,0.0_dp), wfcU_d, ldw, &
++                    coeff, nwfcU, (1.0_dp,0.0_dp), hpsi, ldw, .TRUE. )
++     !$omp end target data
++  ENDIF
++  !
++  DEALLOCATE( proj, coeff )
++  !
++  CALL stop_clock( 'vhpsi' )
++  !
++  RETURN
++  !
++CONTAINS
++  !
++  !-----------------------------------------------------------------------
++  INTEGER FUNCTION hub_col( na, m )
++    !---------------------------------------------------------------------
++    !! Column of wfcU holding projector m of atom na, where m runs over the
++    !! standard states first and then over the background states.
++    !
++    INTEGER, INTENT(IN) :: na, m
++    INTEGER :: nt
++    !
++    nt = ityp(na)
++    hub_col = offsetU(na) + m
++    IF ( m > 2*Hubbard_l(nt)+1 ) &
++       hub_col = offsetU_back(na) - 2*Hubbard_l(nt) - 1 + m
++    IF ( backall(nt) .AND. m > 2*Hubbard_l(nt)+1+2*Hubbard_l2(nt)+1 ) &
++       hub_col = offsetU_back1(na) - 2*Hubbard_l(nt) - 2 - 2*Hubbard_l2(nt) + m
++    !
++  END FUNCTION hub_col
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE coeff_U()
++    !---------------------------------------------------------------------
++    !! DFT+U (and +J), collinear: v%ns and, for the background, v%nsb.
++    !
++    INTEGER :: na, nt, ldim, ldim0, off
++    !
++    DO na = 1, nat
++       nt = ityp(na)
++       IF ( is_hubbard(nt) ) THEN
++          ldim = 2*Hubbard_l(nt) + 1
++          off = offsetU(na)
++          coeff(off+1:off+ldim,:) = coeff(off+1:off+ldim,:) + &
++               MATMUL( v%ns(1:ldim,1:ldim,current_spin,na), proj(off+1:off+ldim,:) )
++       ENDIF
++       IF ( is_hubbard_back(nt) ) THEN
++          ldim = 2*Hubbard_l2(nt) + 1
++          off = offsetU_back(na)
++          coeff(off+1:off+ldim,:) = coeff(off+1:off+ldim,:) + &
++               MATMUL( v%nsb(1:ldim,1:ldim,current_spin,na), proj(off+1:off+ldim,:) )
++          IF ( backall(nt) ) THEN
++             ldim0 = 2*Hubbard_l2(nt) + 1
++             ldim  = 2*Hubbard_l3(nt) + 1
++             off = offsetU_back1(na)
++             coeff(off+1:off+ldim,:) = coeff(off+1:off+ldim,:) + &
++                  MATMUL( v%nsb(ldim0+1:ldim0+ldim,ldim0+1:ldim0+ldim,current_spin,na), &
++                          proj(off+1:off+ldim,:) )
++          ENDIF
++       ENDIF
++    ENDDO
++    !
++  END SUBROUTINE coeff_U
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE coeff_UV()
++    !---------------------------------------------------------------------
++    !! DFT+U+V, collinear. For each pair (I,J) of the neighbour list:
++    !! -V_IJ/2 * [ n^IJ |phi^I><phi^J|psi> + n^JI |phi^J><phi^I|psi> ],
++    !! with v_nsg = -V_IJ * n^JI and the Bloch phase of J on the first term.
++    !
++    INTEGER :: na1, na2, nt1, nt2, equiv_na2, viz, m1, m2, c1, c2
++    COMPLEX(DP) :: phase, vv
++    !
++    DO na1 = 1, nat
++       nt1 = ityp(na1)
++       IF ( .NOT. ( is_hubbard(nt1) .OR. is_hubbard_back(nt1) ) ) CYCLE
++       DO viz = 1, neighood(na1)%num_neigh
++          na2 = neighood(na1)%neigh(viz)
++          equiv_na2 = at_sc(na2)%at
++          nt2 = ityp(equiv_na2)
++          phase = phase_fac(na2)
++          IF ( .NOT. ( is_hubbard(nt2) .OR. is_hubbard_back(nt2) ) ) CYCLE
++          IF ( Hubbard_V(na1,na2,1) == 0.d0 .AND. Hubbard_V(na1,na2,2) == 0.d0 .AND. &
++               Hubbard_V(na1,na2,3) == 0.d0 .AND. Hubbard_V(na1,na2,4) == 0.d0 .AND. &
++               ALL( v_nsg(:,:,viz,na1,current_spin) == 0.0d0 ) ) CYCLE
++          DO m1 = 1, ldim_u(nt1)
++             c1 = hub_col( na1, m1 )
++             DO m2 = 1, ldim_u(nt2)
++                c2 = hub_col( equiv_na2, m2 )
++                vv = v_nsg(m2,m1,viz,na1,current_spin) * 0.5d0
++                IF ( gamma_only ) THEN
++                   coeff(c1,:) = coeff(c1,:) + DBLE(vv) * proj(c2,:)
++                   coeff(c2,:) = coeff(c2,:) + DBLE(vv) * proj(c1,:)
++                ELSE
++                   coeff(c1,:) = coeff(c1,:) + phase * CONJG(vv) * proj(c2,:)
++                   coeff(c2,:) = coeff(c2,:) + CONJG(phase) * vv * proj(c1,:)
++                ENDIF
++             ENDDO
++          ENDDO
++       ENDDO
++    ENDDO
++    !
++  END SUBROUTINE coeff_UV
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE coeff_U_nc()
++    !---------------------------------------------------------------------
++    !! DFT+U (and +J), noncollinear: v%ns_nc couples the spinor components.
++    !
++    INTEGER :: na, nt, ldim, off, is1, is2, r0, c0
++    !
++    DO na = 1, nat
++       nt = ityp(na)
++       IF ( .NOT. is_hubbard(nt) ) CYCLE
++       ldim = 2*Hubbard_l(nt) + 1
++       off = offsetU(na)
++       DO is1 = 1, npol
++          DO is2 = 1, npol
++             r0 = off + ldim*(is1-1)
++             c0 = off + ldim*(is2-1)
++             coeff(r0+1:r0+ldim,:) = coeff(r0+1:r0+ldim,:) + &
++                  MATMUL( v%ns_nc(1:ldim,1:ldim,npol*(is1-1)+is2,na), proj(c0+1:c0+ldim,:) )
++          ENDDO
++       ENDDO
++    ENDDO
++    !
++  END SUBROUTINE coeff_U_nc
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE coeff_UV_nc()
++    !---------------------------------------------------------------------
++    !! DFT+U+V, noncollinear.
++    !
++    INTEGER :: na1, na2, nt1, nt2, equiv_na2, viz, m1, m2, is1, is2, c1, c2, &
++               ldim1, ldim2
++    COMPLEX(DP) :: phase, vv
++    !
++    DO na1 = 1, nat
++       nt1 = ityp(na1)
++       IF ( .NOT. is_hubbard(nt1) ) CYCLE
++       ldim1 = ldim_u(nt1)
++       DO viz = 1, neighood(na1)%num_neigh
++          na2 = neighood(na1)%neigh(viz)
++          equiv_na2 = at_sc(na2)%at
++          nt2 = ityp(equiv_na2)
++          phase = phase_fac(na2)
++          ldim2 = ldim_u(nt2)
++          IF ( .NOT. is_hubbard(nt2) ) CYCLE
++          IF ( Hubbard_V(na1,na2,1) == 0.d0 .AND. &
++               ALL( v_nsg(:,:,viz,na1,:) == 0.0d0 ) ) CYCLE
++          DO is1 = 1, npol
++             DO is2 = 1, npol
++                DO m1 = 1, ldim1
++                   c1 = offsetU(na1) + m1 + ldim1*(is1-1)
++                   DO m2 = 1, ldim2
++                      c2 = offsetU(equiv_na2) + m2 + ldim2*(is2-1)
++                      vv = v_nsg(m2,m1,viz,na1,npol*(is2-1)+is1) * 0.5d0
++                      coeff(c1,:) = coeff(c1,:) + phase * CONJG(vv) * proj(c2,:)
++                      coeff(c2,:) = coeff(c2,:) + CONJG(phase) * vv * proj(c1,:)
++                   ENDDO
++                ENDDO
++             ENDDO
++          ENDDO
++       ENDDO
++    ENDDO
++    !
++  END SUBROUTINE coeff_UV_nc
++  !
++END SUBROUTINE vhpsi_omp
++#else
++!-----------------------------------------------------------------------
++SUBROUTINE vhpsi_omp( ldap, np, mps, psip, hpsi )
++  !-----------------------------------------------------------------------
++  !! Only used with OpenMP offload.
++  !
++  USE kinds,            ONLY : DP
++  USE noncollin_module, ONLY : npol
++  !
++  IMPLICIT NONE
++  !
++  INTEGER, INTENT(IN) :: ldap, np, mps
++  COMPLEX(DP), INTENT(IN) :: psip(ldap*npol,mps)
++  COMPLEX(DP), INTENT(INOUT) :: hpsi(ldap*npol,mps)
++  !
++  CALL errore( 'vhpsi_omp', 'called without OpenMP offload', 1 )
++  !
++END SUBROUTINE vhpsi_omp
++#endif
 diff --git a/UtilXlib/device_helper.f90 b/UtilXlib/device_helper.f90
 index 5e1deba43..150e1af86 100644
 --- a/UtilXlib/device_helper.f90
