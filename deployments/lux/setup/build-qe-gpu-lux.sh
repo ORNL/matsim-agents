@@ -117,7 +117,7 @@ apply_patch() { # <git directory> <patch> <label>
         echo "Applying $3 patch"
         git -C "$1" apply "$2"
     else
-        die "$3 patch does not apply to this revision: $2"
+        die "$3 patch does not apply to this revision, or $1 holds an earlier version of it (reset that source tree): $2"
     fi
 }
 apply_patch "${SRC_DIR}" "${QE_PATCH}" "QE Lux toolchain"

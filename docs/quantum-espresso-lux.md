@@ -45,6 +45,14 @@ frequencies, and Hubbard parameters agree with a CPU build of the same source
   norm-conserving, ultrasoft, PAW, spin-polarized, and spin-orbit cases. Every
   LDA and GGA functional in QE's internal library gives the same values on
   host and device.
+- Hubbard corrections (DFT+U, +J, +V, background states, noncollinear): the
+  Hubbard potential is applied on the GPU and the projections for the
+  occupation matrices are computed there, in addition to the Hubbard forces
+  that QE's branch already had on the GPU (see
+  [GPU code added by the patch](#gpu-code-added-by-the-patch)). The Hubbard
+  stress and the Hubbard terms of `ph.x` and `hp.x` still run on the CPU.
+  `Hubbard_projectors = 'pseudo'` does not use this code; it goes through the
+  nonlocal pseudopotential.
 - `ph.x`, `hp.x`, and the post-processing tools were run on one GPU with one
   MPI rank only; `pw.x` and `neb.x` also on two GPUs and two nodes.
 - Not tested: meta-GGA, van der Waals functionals, libxc, real-space
@@ -129,10 +137,16 @@ The two builds share `src/` and are otherwise independent; the CPU script
 takes the same overrides as the GPU script.
 
 Compilation cross-targets the GPU and does not need a GPU allocation. A clean
-GPU build of `pw.x`, `neb.x`, and `ph.x` took about seven minutes with 16
-processes and reproduced the validated executables bit for bit (job 456781);
-a later clean build with the five added executables left those three
-unchanged.
+GPU build takes about 15 minutes with 8 processes.
+
+Rebuilding from the same source directory reproduces the GPU executables bit
+for bit (job 456781, and again after the five other executables were added).
+A build in another directory does not: the executables embed the absolute
+path of the source directory (1,550 times in `pw.x`), so their hashes differ.
+A build from a fresh clone of this repository, made with the commands above,
+was therefore checked by its results: the `hp.x`, post-processing, and
+`q2r.x`/`matdyn.x`/`dynmat.x` chains of the [Validation](#validation) section
+all pass with it (job 457942).
 
 ### Layout (defaults)
 
@@ -231,6 +245,44 @@ Wrong results or aborts at run time:
 
 The patch also touches the batched-FFT scatter routines and the task-group
 gather so that they compile; those code paths are not enabled or validated.
+
+### GPU code added by the patch
+
+Besides the workarounds, the patch moves Hubbard code to the GPU that QE's
+branch still ran on the CPU:
+
+- **Hubbard potential (`vhpsi_omp`).** The branch copied the wavefunctions
+  from the GPU to the CPU and back in every application of the Hamiltonian to
+  add the Hubbard term. The new routine leaves them on the GPU: the two
+  products with the Hubbard projectors run there with rocBLAS, and only the
+  projector-by-band coefficients pass through the CPU, where the Hubbard
+  matrices are applied to them. It covers what the CPU routines `vhpsi` and
+  `vhpsi_nc` do: DFT+U, +J, background states, +V, and the noncollinear
+  cases, at k-points and at Γ.
+- **Occupation matrices.** `new_ns`, `new_nsb`, `new_nsg`, and their
+  noncollinear versions project the wavefunctions on the Hubbard projectors
+  on the GPU.
+- **Device copy of the projectors.** QE rewrites the projectors on the CPU in
+  many places (every k-point, every ionic step, the linear-response codes).
+  The patch keeps its own copy on the GPU and, before every use, compares
+  every element of the CPU projectors with what was last uploaded; it uploads
+  them again if any differs, so that no caller has to refresh the copy.
+
+The CPU routines are unchanged, so the CPU build remains an independent
+reference for this code.
+
+### Updating an existing source tree
+
+The build script applies the patch to an unpatched source tree and recognizes
+a tree that already holds the current patch. A tree patched by an earlier
+version of this recipe is neither; reset it first (this discards local
+changes to the QE sources):
+
+```bash
+git -C external/quantum-espresso/lux/src reset --hard
+git -C external/quantum-espresso/lux/src clean -fd
+git -C external/quantum-espresso/lux/src/external/wannier90 reset --hard
+```
 
 ## Run
 
@@ -395,6 +447,7 @@ Launcher, with telemetry and kernel trace both enabled:
 | The other 2: `uspp-cg`, `lsda-cg` (CG solver, default `conv_thr`) | Energies agree; Fermi level differs by 2 meV. With `conv_thr` 1e-11 energies and Fermi level agree to 1e-4 eV (job 456781) |
 | Seven of those inputs with `-nk 2` on 2 GPUs (job 456782) | Energy, force, and pressure equal to the CPU build with the same layout (QE itself refuses hybrid-functional stress with pools) |
 | Every LDA and GGA functional code in QE's XC library, polarized and unpolarized, 281 cases | Device and host values agree to 1e-9 relative |
+| The 17 `pw_lda+U` inputs with the Hubbard potential and occupation projections on the GPU (patch `8c30458e…`, job 457974): U, U+J, background states, U+V, noncollinear, Γ-only, atomic and ortho-atomic projectors, forces and stress | Total and Hubbard energy, forces, pressure, magnetization, Fermi level, and occupation traces equal to the CPU build to the printed digits, except one force component and one Hubbard energy that differ by 1e-8 |
 
 `neb.x` (job 456593), all with the same result on the CPU build:
 
@@ -423,6 +476,34 @@ with QE's benchmarks within 3e-4 eV. `hp_soc_U_us_magn` stops with "Fermi
 energy shift too big" on both builds, as QE's own benchmark does. Every
 `hp.x` run was traced: 65,520 to 7,455,473 GPU kernel dispatches.
 
+After the Hubbard potential and the occupation projections moved to the GPU
+(patch `8c30458e…`), the same 24 `hp.x` steps and the 10 steps of the four
+`ph_U_*` phonon suites were rerun (job 457999). All `hp.x` and `ph.x` results
+agree with the CPU build and QE's benchmarks as before, and 33 of the 34
+Hubbard `pw.x` inputs take the same number of SCF iterations as before the
+change. The exception is the Fe SCF of `ph_U_metal_us` (`conv_thr` 1e-13),
+whose iteration count is not repeatable on this machine: in five runs each
+(job 458063) the CPU build took 22, 22, 27, 27, and 28 iterations (20 in an
+earlier run), the GPU build before the change 22 every time, and the GPU
+build after it 27 every time (25 in one earlier run). Energy, Fermi level,
+and magnetization are the same in all of these runs. Why the GPU build
+before the change is repeatable and the other two are not was not
+investigated.
+
+The check that decides whether the projectors are uploaded again first
+compared six rows of each projector and now compares all of them (patch
+`3a3c4f36…`). With that patch the 17 `pw_lda+U` inputs, the 24 `hp.x` steps,
+and the 10 `ph_U_*` steps were run again (job 458121), from `build-gpu`
+rather than a fresh installation of the recipe. The results are as above: the
+`pw_lda+U` energies, forces, stress tensors, and occupations equal the CPU
+build to the printed digits except two force components and one Hubbard energy
+that differ by 1e-8, and the Fe SCF again took 27 iterations. The run
+time of the 34 `hp.x` and `ph.x` chain steps did not increase (2071 s, against
+2203 s for a build with the six-row check run the same way in job 458086). No
+input was found for which the six-row check missed a change: a single-k-point
+cell with its shortest reciprocal vectors along one axis, relaxed
+perpendicular to it, did not trigger it (job 458142).
+
 Post-processing tools (job 457692): four chains (Si norm-conserving; Ni
 ultrasoft and Ni PAW, both spin-polarized; Pt ultrasoft with spin-orbit) of
 GPU `pw.x` SCF and band runs followed by `pp.x` (charge density, spin
@@ -441,10 +522,10 @@ CPU build (job 457692):
 
 The other nine EPW suites (`epw_2D`, `epw_hall`, `epw_mob_ibte`,
 `epw_mob_ibte_sym`, `epw_mob_polar`, `epw_plrn`, `epw_qdpt`, `epw_super`,
-`epw_wfpt`) were not run. Unlike the GPU build, the CPU build is not
-reproducible bit for bit: two clean builds differed in 39 of 1,136 object
-files (in the one inspected, by a swapped pair of registers), and `epw.x`
-from the second gave the same `epw_base` results.
+`epw_wfpt`) were not run. The CPU build is not reproducible bit for bit even
+from the same source directory: two clean builds differed in 39 of 1,136
+object files (in the one inspected, by a swapped pair of registers), and
+`epw.x` from the second gave the same `epw_base` results.
 
 ## Module-stack isolation from matsim-agents Python
 
