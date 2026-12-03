@@ -246,9 +246,200 @@ def test_vasp_spin_polarized_missing_moments_remain_none(tmp_path):
     assert vasp_result_magmoms(template, {"ISPIN": 2}, 3, None) is None
 
 
-def test_vasp_example_template_requests_site_magnetization():
-    text = (ROOT / "examples/active_learning/INCAR.template").read_text()
-    assert "LORBIT = 11" in text
+def _incar_tags(path):
+    from matsim_agents.backends.dft.vasp_io import parse_incar_assignments
+
+    tags = [
+        line.split("=", 1)[0].strip().upper()
+        for line in Path(path).read_text().splitlines()
+        if "=" in line.split("#", 1)[0]
+    ]
+    assert len(tags) == len(set(tags)), f"INCAR states a tag twice: {tags}"
+    return parse_incar_assignments(Path(path).read_text())
+
+
+def test_write_incar_override_replaces_template_tag(tmp_path):
+    from matsim_agents.backends.dft.vasp_io import write_incar
+
+    template = tmp_path / "INCAR.template"
+    template.write_text(
+        "SYSTEM = {natoms} atoms\n"
+        "ISPIN = 1 ! template default\n"
+        "ENCUT = 520; LORBIT = 0 # two statements\n"
+        "MAGMOM = 1 1 \\\n         1 1\n"
+        "NSW = 0\n"
+    )
+    out = write_incar(
+        template,
+        tmp_path / "INCAR",
+        extra={"ispin": "2", "ISPIN": 2, "LORBIT": 11, "MAGMOM": "2 -2"},
+        natoms=2,
+    )
+    tags = _incar_tags(out)
+    assert tags == {
+        "SYSTEM": "2 atoms",
+        "ENCUT": "520",
+        "NSW": "0",
+        "ISPIN": "2",
+        "LORBIT": "11",
+        "MAGMOM": "2 -2",
+    }
+    assert "1 1" not in Path(out).read_text()  # the continued template MAGMOM is gone
+
+
+def test_vasp_spin_polarized_job_requests_site_moments_on_example_template(tmp_path):
+    from matsim_agents.backends.dft.vasp import vasp_job_incar
+    from matsim_agents.backends.dft.vasp_io import write_incar
+
+    template = ROOT / "examples/active_learning/INCAR.template"
+    magnetic = {"ISPIN": 2, "MAGMOM": "2 -2"}
+    extra = vasp_job_incar({"NCORE": "4"}, None, magnetic)
+    assert extra == {"NCORE": "4", "LORBIT": 11, "ISPIN": 2, "MAGMOM": "2 -2"}
+    _validate_effective_vasp_incar(template, extra)
+    tags = _incar_tags(write_incar(template, tmp_path / "INCAR", extra=extra, natoms=2))
+    assert (tags["ISPIN"], tags["LORBIT"], tags["MAGMOM"]) == ("2", "11", "2 -2")
+
+    # Nonmagnetic and unconfigured jobs keep the template's LORBIT = 0 (no PROCAR).
+    assert "LORBIT" not in vasp_job_incar({}, None, {"ISPIN": 1, "MAGMOM": "0 0"})
+    assert vasp_job_incar({"ISPIN": "2"}, None, {}) == {"ISPIN": "2"}
+    plain = _incar_tags(write_incar(template, tmp_path / "INCAR-nm", natoms=2))
+    assert plain["LORBIT"] == "0"
+
+    # An explicit LORBIT is never replaced; a value without site moments is refused.
+    explicit = vasp_job_incar({"lorbit": "0"}, None, magnetic)
+    assert "LORBIT" not in explicit
+    with pytest.raises(NotImplementedError, match="LORBIT >= 10"):
+        _validate_effective_vasp_incar(template, explicit)
+
+
+def _real_config(atom_ids, species, groups, moments, mode="antiferromagnetic"):
+    from matsim_agents.science.magnetism.config import MagneticConfiguration
+
+    return MagneticConfiguration(
+        structure_id="s",
+        config_id="c",
+        mode=mode,
+        atom_ids=atom_ids,
+        species=species,
+        group_labels=groups,
+        spin_polarized=mode != "nonmagnetic",
+        initial_moments_muB=moments,
+        generation_method="manual",
+    )
+
+
+def test_vasp_real_magnetic_configuration_maps_and_validates():
+    atoms = Atoms("FeOFe", positions=((0, 0, 0), (1, 1, 1), (2, 2, 2)), cell=(5, 5, 5), pbc=True)
+    atoms.set_array("atom_id", np.asarray((11, 12, 13), dtype=int))
+    config = _real_config(
+        (13, 12, 11), ("Fe", "O", "Fe"), ("Fe_dn", "O", "Fe_up"), (-2.0, 0.0, 2.0)
+    )
+    assert vasp_magnetic_incar(config, atoms) == {"ISPIN": 2, "MAGMOM": "2 -2 0"}
+
+    nonmagnetic = _real_config(
+        (11, 12, 13), ("Fe", "O", "Fe"), ("Fe", "O", "Fe2"), (0.0, 0.0, 0.0), mode="nonmagnetic"
+    )
+    assert vasp_magnetic_incar(nonmagnetic, atoms) == {"ISPIN": 1, "MAGMOM": "0 0 0"}
+
+    wrong = atoms.copy()
+    wrong.set_array("atom_id", np.asarray((11, 12, 99), dtype=int))
+    with pytest.raises(ValueError):
+        vasp_magnetic_incar(config, wrong)
+    qe_only = config.model_copy(
+        update={"initial_moments_muB": None, "qe_starting_magnetization": (-0.5, 0.0, 0.5)}
+    )
+    with pytest.raises(ValueError, match="initial_moments_muB"):
+        vasp_magnetic_incar(qe_only, atoms)
+
+
+def test_vasp_poscar_permutation_matches_written_poscar(tmp_path):
+    """The helper must reproduce ASE's POSCAR order, including non-stable sorts of large cells."""
+    from ase.io import read
+
+    from matsim_agents.backends.dft.vasp import _vasp_poscar_indices
+    from matsim_agents.backends.dft.vasp_io import write_poscar
+
+    rng = np.random.default_rng(1)
+    non_stable = 0
+    for _ in range(40):
+        n = int(rng.integers(2, 120))
+        symbols = [str(s) for s in rng.choice(["Fe", "O", "Cr", "W", "Li", "P"], size=n)]
+        positions = rng.random((n, 3)) * 10
+        atoms = Atoms(symbols, positions=positions, cell=(10, 10, 10), pbc=True)
+        write_poscar(atoms, tmp_path / "POSCAR")
+        written = read(tmp_path / "POSCAR", format="vasp")
+        indices = _vasp_poscar_indices(atoms)
+        non_stable += not np.array_equal(indices, np.argsort(np.asarray(symbols), kind="stable"))
+        assert written.get_chemical_symbols() == [symbols[i] for i in indices]
+        assert np.allclose(written.positions, positions[indices], atol=1e-6)
+        restored, _, _, _ = _restore_vasp_input_order(written, atoms, None, None)
+        assert restored.get_chemical_symbols() == symbols
+        assert np.allclose(restored.positions, positions, atol=1e-6)
+    assert non_stable, "no case exercised a non-stable permutation"
+
+
+def test_vasp_backend_runs_magnetic_job_end_to_end(tmp_path, monkeypatch):
+    """INCAR/POSCAR written for a real config; results come back in input atom order."""
+    from matsim_agents.backends.dft import vasp as vasp_module
+    from matsim_agents.backends.dft.base import DFTJobSpec
+    from matsim_agents.backends.dft.vasp_io import VASPResult
+    from matsim_agents.execution.placement import ProcessLaunch
+
+    atoms = Atoms("FeOFe", positions=((0, 0, 0), (1, 1, 1), (2, 2, 2)), cell=(5, 5, 5), pbc=True)
+    atoms.set_array("atom_id", np.asarray((11, 12, 13), dtype=int))
+    config = _real_config(
+        (11, 12, 13), ("Fe", "O", "Fe"), ("Fe_up", "O", "Fe_dn"), (2.0, 0.0, -2.0)
+    )
+
+    potcars = tmp_path / "potcars"
+    for element in ("Fe", "O"):
+        (potcars / element).mkdir(parents=True)
+        (potcars / element / "POTCAR").write_text(f"PAW_PBE {element}\n")
+    wrapper = tmp_path / "wrapper.sh"
+    wrapper.write_text("#!/bin/bash\nexit 0\n")
+    cfg = VASPConfig(
+        vasp_bin=tmp_path / "vasp_std",
+        vasp_wrapper=wrapper,
+        incar_template=ROOT / "examples/active_learning/INCAR.template",
+        potcar_dir=potcars,
+        extra_incar={"ispin": "1"},
+    )
+    work = tmp_path / "job"
+
+    order = np.argsort(np.asarray(atoms.get_chemical_symbols()))  # Fe Fe O
+    poscar_forces = np.asarray(((1.0, 0, 0), (3.0, 0, 0), (2.0, 0, 0)))
+
+    def fake_parse(work_dir, return_code=0):
+        return VASPResult(
+            work_dir=str(work_dir),
+            return_code=return_code,
+            converged=True,
+            energy_eV=-1.0,
+            forces_eV_per_A=poscar_forces,
+            stress_eV_per_A3=None,
+            n_atoms=3,
+            wall_time_sec=1.0,
+            final_atoms=atoms[order],
+        )
+
+    monkeypatch.setattr(vasp_module, "parse_vasp_workdir", fake_parse)
+    monkeypatch.setattr(
+        vasp_module, "_read_vasp_outcar_magmoms", lambda *_: np.asarray((2.1, -2.1, 0.05))
+    )
+    launch = ProcessLaunch(hosts=("node",), devices=(), ranks_per_node=1, threads_per_rank=1)
+    result = vasp_module.VASPBackend(cfg).run_one(
+        DFTJobSpec(
+            job_id="j", atoms=atoms, work_dir=str(work), launch=launch, magnetic_config=config
+        )
+    )
+
+    tags = _incar_tags(work / "INCAR")
+    assert (tags["ISPIN"], tags["MAGMOM"], tags["LORBIT"]) == ("2", "2 -2 0", "11")
+    assert (work / "POSCAR").read_text().splitlines()[5].split() == ["Fe", "O"]
+    assert result.final_atoms.get_chemical_symbols() == ["Fe", "O", "Fe"]
+    assert np.asarray(result.final_atoms.arrays["atom_id"]).tolist() == [11, 12, 13]
+    assert np.allclose(result.magmoms_muB, (2.1, 0.05, -2.1))
+    assert np.allclose(result.forces_eV_per_A[:, 0], (1.0, 2.0, 3.0))
 
 
 def test_vasp_collinear_config_rejects_effective_noncollinear_incar(tmp_path):
@@ -291,16 +482,18 @@ def test_vasp_collinear_config_rejects_lorbit_zero(tmp_path):
         _validate_effective_vasp_incar(template, {"ISPIN": 2})
 
 
-def test_vasp_outcar_moment_fallback_reads_real_fixture():
-    work = ROOT / "tests/data/dft_outputs/vasp/static"
-    atoms = Atoms(
-        "SiSi",
-        positions=((0, 0, 0), (1, 1, 1)),
-        cell=(5.0, 5.0, 5.0),
-        pbc=True,
-    )
-    moments = _read_vasp_outcar_magmoms(str(work), atoms)
-    assert moments is None or len(moments) == len(atoms)
+def test_vasp_outcar_moment_fallback(tmp_path, monkeypatch):
+    from ase.calculators.singlepoint import SinglePointCalculator
+
+    # The committed static fixture is a non-spin-polarized run: OUTCAR carries no site moments.
+    assert _read_vasp_outcar_magmoms(str(ROOT / "tests/data/dft_outputs/vasp/static"), None) is None
+    assert _read_vasp_outcar_magmoms(str(tmp_path), None) is None  # no OUTCAR at all
+
+    (tmp_path / "OUTCAR").write_text("placeholder\n")
+    atoms = Atoms("Fe2", positions=((0, 0, 0), (1, 1, 1)), cell=(4, 4, 4), pbc=True)
+    atoms.calc = SinglePointCalculator(atoms, magmoms=np.asarray((2.2, -2.2)))
+    monkeypatch.setattr("ase.io.read", lambda *args, **kwargs: atoms)
+    assert _read_vasp_outcar_magmoms(str(tmp_path), None).tolist() == [2.2, -2.2]
 
 
 def test_config_runtime_fields_are_optional_and_propagated(tmp_path):

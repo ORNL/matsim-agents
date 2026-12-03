@@ -57,6 +57,51 @@ def write_poscar(atoms: Atoms, path: str | Path, sort: bool = True) -> str:
     return path
 
 
+def _incar_statements(line: str) -> tuple[list[str], bool]:
+    """Split one INCAR line into its ``;``-separated statements, dropping ``#``/``!`` comments.
+
+    The flag reports a trailing backslash, which continues the last statement on the next line.
+    """
+    body = line.split("#", 1)[0].split("!", 1)[0].rstrip()
+    return [part for part in body.split(";") if part.strip()], body.endswith("\\")
+
+
+def _incar_tag(statement: str) -> str | None:
+    if "=" not in statement:
+        return None
+    return statement.split("=", 1)[0].strip().upper()
+
+
+def parse_incar_assignments(text: str) -> dict[str, str]:
+    """Return ``{TAG: value}`` for INCAR text; tags are upper-cased and a later one replaces."""
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        for statement in _incar_statements(line)[0]:
+            tag = _incar_tag(statement)
+            if tag:
+                values[tag] = statement.split("=", 1)[1].strip()
+    return values
+
+
+def _drop_incar_tags(text: str, tags: set[str]) -> str:
+    """Remove every assignment of ``tags`` from INCAR text, keeping all other content."""
+    kept: list[str] = []
+    dropping_continuation = False
+    for line in text.splitlines():
+        statements, continues = _incar_statements(line)
+        if dropping_continuation:
+            dropping_continuation = continues
+            continue
+        remaining = [s for s in statements if _incar_tag(s) not in tags]
+        if len(remaining) == len(statements):
+            kept.append(line)
+            continue
+        dropping_continuation = continues and _incar_tag(statements[-1]) in tags
+        if remaining:
+            kept.append(";".join(remaining).rstrip())
+    return "\n".join(kept)
+
+
 def write_incar(
     template_path: str | Path,
     out_path: str | Path,
@@ -65,10 +110,10 @@ def write_incar(
 ) -> str:
     """Render an INCAR from a template file.
 
-    The template is read as text and ``str.format(**fmt_kwargs)`` is applied,
-    then any ``extra`` key=value pairs are appended (one per line). This lets
-    the caller hard-code most of the INCAR while overriding e.g. NSW or NCORE
-    per job.
+    The template is read as text and ``str.format(**fmt_kwargs)`` is applied. Each ``extra``
+    tag then replaces the template's assignment of that tag (tags compare case-insensitively)
+    and is written once in a trailing block, so the INCAR never states a tag twice and does not
+    depend on which duplicate VASP would read.
     """
     template_path = Path(template_path)
     out_path = os.path.abspath(str(out_path))
@@ -76,7 +121,13 @@ def write_incar(
     if fmt_kwargs:
         text = text.format(**fmt_kwargs)
     if extra:
-        appended = "\n".join(f"{k} = {v}" for k, v in extra.items())
+        overrides: dict[str, tuple[str, Any]] = {}
+        for key, value in extra.items():
+            tag = str(key).strip().upper()
+            overrides.pop(tag, None)  # a later spelling of the same tag wins and keeps its place
+            overrides[tag] = (str(key), value)
+        text = _drop_incar_tags(text, set(overrides))
+        appended = "\n".join(f"{key} = {value}" for key, value in overrides.values())
         text = text.rstrip() + "\n\n# --- per-job overrides ---\n" + appended + "\n"
     Path(out_path).write_text(text)
     return out_path

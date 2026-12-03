@@ -183,10 +183,7 @@ def test_generated_nonmagnetic_reference_overrides_shared_spin_settings(tmp_path
         write_incar(template, output, extra=resolved.vasp.extra_incar)
         assert [
             line for line in output.read_text().splitlines() if line.upper().startswith("ISPIN")
-        ] == [
-            "ISPIN = 2",
-            "ISPIN = 1",
-        ]
+        ] == ["ISPIN = 1"]
         assert cfg.vasp.extra_incar == {"ispin": "2"}
         template.write_text("ISPIN = 2; LSORBIT = .TRUE.\n")
         with pytest.raises(ValueError, match="conflicts with spinor"):
