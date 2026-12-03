@@ -131,21 +131,39 @@ def _restore_vasp_input_order(
 
 def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
     values: dict[str, str] = {}
-    try:
-        text = os.fspath(template)
-        with open(text, encoding="utf-8") as handle:
-            for line in handle:
-                if "=" not in line or line.lstrip().startswith("#"):
+
+    def parse_assignments(text: str) -> None:
+        for line in text.splitlines():
+            line = line.split("#", 1)[0].split("!", 1)[0]
+            for assignment in line.split(";"):
+                if "=" not in assignment:
                     continue
-                key, value = line.split("=", 1)
+                key, value = assignment.split("=", 1)
                 values[key.strip().upper()] = value.strip()
+
+    try:
+        path = os.fspath(template)
+        with open(path, encoding="utf-8") as handle:
+            parse_assignments(handle.read())
     except (OSError, TypeError):
         pass
     for key, value in (extra or {}).items():
-        values[str(key).upper()] = str(value).strip()
+        parse_assignments(f"{key}={value}")
+    lorbit = values.get("LORBIT", "")
+    if lorbit:
+        try:
+            lorbit_value = int(lorbit.split()[0].strip())
+            if lorbit_value < 10:
+                raise NotImplementedError(
+                    "VASP collinear magnetic dispatch requires LORBIT >= 10 for per-site moments"
+                )
+        except ValueError:
+            pass
+
     for key in ("LSORBIT", "LNONCOLLINEAR"):
-        value = values.get(key, "")
-        if value.upper() in {".TRUE.", "T", "TRUE", "1"}:
+        raw = values.get(key, "").split(";", 1)[0].strip()
+        value = raw.split()[0].upper() if raw else ""
+        if value in {".TRUE.", "T", "TRUE", "1"}:
             raise NotImplementedError(
                 f"VASP collinear dispatch rejects {key}=.TRUE. noncollinear spin settings"
             )

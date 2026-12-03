@@ -19,7 +19,7 @@ LREAL  = Auto
 ISPIN  = 1
 LWAVE  = .FALSE.
 LCHARG = .FALSE.
-LORBIT = 0
+LORBIT = 11
 
 # ── k-mesh: rely on KSPACING (no KPOINTS file needed) ─────────────────────
 KSPACING = 0.30

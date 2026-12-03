@@ -233,11 +233,30 @@ def test_vasp_config_validation_runs_before_nonmagnetic_return():
         vasp_magnetic_incar(config, atoms)
 
 
+def test_vasp_example_template_requests_site_magnetization():
+    text = (ROOT / "examples/active_learning/INCAR.template").read_text()
+    assert "LORBIT = 11" in text
+
+
 def test_vasp_collinear_config_rejects_effective_noncollinear_incar(tmp_path):
     template = tmp_path / "INCAR"
-    template.write_text("ISPIN = 2\nLSORBIT = .TRUE.\n")
+    template.write_text("ISPIN = 2\nLSORBIT = .TRUE. # SOC\n")
     with pytest.raises(NotImplementedError, match="LSORBIT"):
         _validate_effective_vasp_incar(template, {"ISPIN": 2, "MAGMOM": "2 2"})
+
+
+def test_vasp_collinear_config_rejects_semicolon_noncollinear_assignment(tmp_path):
+    template = tmp_path / "INCAR"
+    template.write_text("ISPIN = 2; LNONCOLLINEAR = .TRUE. ! spinor\n")
+    with pytest.raises(NotImplementedError, match="LNONCOLLINEAR"):
+        _validate_effective_vasp_incar(template, {"ISPIN": 2})
+
+
+def test_vasp_collinear_config_rejects_lorbit_zero(tmp_path):
+    template = tmp_path / "INCAR"
+    template.write_text("ISPIN = 2\nLORBIT = 0 # no site moments\n")
+    with pytest.raises(NotImplementedError, match="LORBIT >= 10"):
+        _validate_effective_vasp_incar(template, {"ISPIN": 2})
 
 
 def test_vasp_outcar_moment_fallback_reads_real_fixture():
