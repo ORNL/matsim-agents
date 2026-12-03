@@ -252,6 +252,25 @@ def test_vasp_collinear_config_rejects_semicolon_noncollinear_assignment(tmp_pat
         _validate_effective_vasp_incar(template, {"ISPIN": 2})
 
 
+def test_vasp_nonmagnetic_lorbit_zero_is_allowed(tmp_path):
+    template = tmp_path / "INCAR"
+    template.write_text("ISPIN = 1\nLORBIT = 0\n")
+    _validate_effective_vasp_incar(template, {"ISPIN": 1})
+
+
+def test_vasp_spin_polarized_missing_lorbit_is_rejected(tmp_path):
+    template = tmp_path / "INCAR"
+    template.write_text("ISPIN = 2\n")
+    with pytest.raises(NotImplementedError, match="LORBIT >= 10"):
+        _validate_effective_vasp_incar(template, {"ISPIN": 2})
+
+
+def test_vasp_spin_polarized_lorbit_eleven_is_allowed(tmp_path):
+    template = tmp_path / "INCAR"
+    template.write_text("ISPIN = 2\nLORBIT = 11\n")
+    _validate_effective_vasp_incar(template, {"ISPIN": 2})
+
+
 def test_vasp_collinear_config_rejects_lorbit_zero(tmp_path):
     template = tmp_path / "INCAR"
     template.write_text("ISPIN = 2\nLORBIT = 0 # no site moments\n")

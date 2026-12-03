@@ -149,23 +149,28 @@ def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
         pass
     for key, value in (extra or {}).items():
         parse_assignments(f"{key}={value}")
-    lorbit = values.get("LORBIT", "")
-    if lorbit:
-        try:
-            lorbit_value = int(lorbit.split()[0].strip())
-            if lorbit_value < 10:
-                raise NotImplementedError(
-                    "VASP collinear magnetic dispatch requires LORBIT >= 10 for per-site moments"
-                )
-        except ValueError:
-            pass
-
     for key in ("LSORBIT", "LNONCOLLINEAR"):
         raw = values.get(key, "").split(";", 1)[0].strip()
         value = raw.split()[0].upper() if raw else ""
         if value in {".TRUE.", "T", "TRUE", "1"}:
             raise NotImplementedError(
                 f"VASP collinear dispatch rejects {key}=.TRUE. noncollinear spin settings"
+            )
+
+    ispin = values.get("ISPIN", "1")
+    try:
+        ispin_value = int(ispin.split()[0].strip())
+    except (TypeError, ValueError):
+        ispin_value = 1
+    if ispin_value == 2:
+        lorbit = values.get("LORBIT", "0")
+        try:
+            lorbit_value = int(lorbit.split()[0].strip())
+        except (TypeError, ValueError):
+            lorbit_value = 0
+        if lorbit_value < 10:
+            raise NotImplementedError(
+                "VASP spin-polarized dispatch requires LORBIT >= 10 for per-site moments"
             )
 
 
