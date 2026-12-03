@@ -130,7 +130,7 @@ def _restore_vasp_input_order(
     return restored_atoms, restored_forces, restored_magmoms, restored_stress
 
 
-def _effective_vasp_incar_values(template: Any, extra: Any) -> dict[str, str]:
+def vasp_effective_incar(template: Any, extra: Any) -> dict[str, str]:
     """Tags of the INCAR that ``write_incar`` renders: overrides replace template assignments."""
     try:
         with open(os.fspath(template), encoding="utf-8") as handle:
@@ -172,7 +172,7 @@ def _vasp_flag_is_true(raw: str | None) -> bool:
 
 
 def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
-    values = _effective_vasp_incar_values(template, extra)
+    values = vasp_effective_incar(template, extra)
     for key in ("LSORBIT", "LNONCOLLINEAR"):
         if _vasp_flag_is_true(values.get(key)):
             raise NotImplementedError(
@@ -205,7 +205,7 @@ def vasp_result_magmoms(
     """Zero moments for collinear ISPIN=1, ``None`` for spinor runs, else the parsed moments."""
     import numpy as np
 
-    values = _effective_vasp_incar_values(template, extra_incar)
+    values = vasp_effective_incar(template, extra_incar)
     if any(_vasp_flag_is_true(values.get(key)) for key in ("LSORBIT", "LNONCOLLINEAR")):
         return None  # spinor run: ISPIN says nothing about the moments, and none are collinear
     raw = values.get("ISPIN", "1")

@@ -7,7 +7,6 @@ import hashlib
 import io
 import json
 import logging
-import re
 import subprocess
 import uuid
 from pathlib import Path
@@ -22,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from matsim_agents.backends.dft.base import DFTJobSpec, make_backend
 from matsim_agents.backends.dft.config import DFTConfig
+from matsim_agents.backends.dft.vasp import vasp_effective_incar, vasp_job_incar
 from matsim_agents.core.energy_references import load_elemental_reference_manifest
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.execution.locking import exclusive_lock
@@ -295,16 +295,10 @@ def _phase_config(dft: DFTConfig, phase: ElementalPhaseSpec) -> DFTConfig:
         if phase.kpts is not None:
             raise ValueError("VASP k-points must be declared in its shared DFT configuration")
         if phase.vasp_magnetic_settings.get("ISPIN") == "1":
-            lines = cfg.vasp.incar_template.read_text().splitlines()
-            lines.extend(f"{key} = {value}" for key, value in cfg.vasp.extra_incar.items())
-            lines.extend(f"{key} = {value}" for key, value in phase.vasp_magnetic_settings.items())
-            settings: dict[str, str] = {}
-            for line in lines:
-                uncommented = re.split(r"[#!]", line, maxsplit=1)[0]
-                for assignment in uncommented.split(";"):
-                    match = re.match(r"^\s*([A-Za-z_]+)\s*=\s*(.*?)\s*$", assignment)
-                    if match:
-                        settings[match.group(1).upper()] = match.group(2)
+            settings = vasp_effective_incar(
+                cfg.vasp.incar_template,
+                {**cfg.vasp.extra_incar, **phase.vasp_magnetic_settings},
+            )
             if any(
                 (key in {"LNONCOLLINEAR", "LSORBIT"} and not _false_spin_flag(value))
                 or key == "NUPDOWN"
@@ -330,15 +324,9 @@ def _phase_config(dft: DFTConfig, phase: ElementalPhaseSpec) -> DFTConfig:
                 raise ValueError(
                     f"{phase.phase_id}: elemental cell relaxation requires zero external pressure"
                 )
-            template = cfg.vasp.incar_template.read_text()
-            for line in template.splitlines():
-                uncommented = re.split(r"[#!]", line, maxsplit=1)[0]
-                for assignment in uncommented.split(";"):
-                    match = re.match(r"^\s*PSTRESS\s*=\s*(.*?)\s*$", assignment, re.I)
-                    if match is not None and not _is_zero_pressure(match.group(1)):
-                        raise ValueError(
-                            f"{phase.phase_id}: VASP INCAR template sets nonzero PSTRESS"
-                        )
+            template_pressure = vasp_effective_incar(cfg.vasp.incar_template, {}).get("PSTRESS")
+            if template_pressure is not None and not _is_zero_pressure(template_pressure):
+                raise ValueError(f"{phase.phase_id}: VASP INCAR template sets nonzero PSTRESS")
     return cfg
 
 
@@ -538,14 +526,16 @@ def _run_reference_relaxation(
     assert cfg.vasp is not None
     vasp = cfg.vasp
     do_cell = _relaxes_cell(phase)
-    relax_incar = {
-        **(vasp.extra_incar or {}),
-        **phase.vasp_magnetic_settings,
-        "IBRION": 2,
-        "ISIF": 3 if do_cell else 2,
-        "NSW": phase.relaxation_max_steps,
-        "EDIFFG": -phase.relaxation_force_tolerance_eV_per_A,
-    }
+    relax_incar = vasp_job_incar(
+        vasp.extra_incar,
+        phase.vasp_magnetic_settings,
+        {
+            "IBRION": 2,
+            "ISIF": 3 if do_cell else 2,
+            "NSW": phase.relaxation_max_steps,
+            "EDIFFG": -phase.relaxation_force_tolerance_eV_per_A,
+        },
+    )
     prepare_vasp_workdir(
         atoms,
         str(work_dir),
