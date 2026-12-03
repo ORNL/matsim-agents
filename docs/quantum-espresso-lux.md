@@ -249,8 +249,10 @@ All 2 ranks ran OpenMP target kernels on a GPU.
 ```
 
 Traces (`trace_kernel_trace.csv`, `trace_memory_copy_trace.csv`) are written
-to `qe-gpu-trace-<jobid>/rank-<n>-<host>/`. Tracing adds overhead; leave it
-off for production runs.
+to `qe-gpu-trace-<jobid>/rank-<n>-<host>/`. The launcher refuses to start if
+that directory already holds rank traces, so an earlier run cannot be counted
+as evidence; for several traced runs in one allocation, set `QE_GPU_TRACE_DIR`
+for each. Tracing adds overhead; leave it off for production runs.
 
 ## Validation
 

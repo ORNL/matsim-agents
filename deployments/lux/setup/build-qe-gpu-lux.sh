@@ -62,6 +62,8 @@ for tool in git cmake amdclang amdclang++ amdflang mpicc mpifort make; do
     command -v "${tool}" >/dev/null 2>&1 || die "Required tool not found: ${tool}"
 done
 [[ -f "${QE_PATCH}" ]] || die "QE patch not found: ${QE_PATCH}"
+# git -C resolves a relative path from the source directory, not from here.
+QE_PATCH="$(realpath "${QE_PATCH}")"
 
 echo "Quantum ESPRESSO GPU build on Lux"
 echo "Host:        $(hostname)"

@@ -37,7 +37,7 @@
 #   OMP_TARGET_OFFLOAD = MANDATORY             (fail instead of running on the host)
 #   QE_GPU_TRACE     = 0   (1: trace every rank with rocprofv3 and fail unless each
 #                           rank dispatched OpenMP target kernels to its GPU)
-#   QE_GPU_TRACE_DIR = qe-gpu-trace-${SLURM_JOB_ID}
+#   QE_GPU_TRACE_DIR = qe-gpu-trace-${SLURM_JOB_ID}   (must not already hold rank traces)
 #   MATSIM_QE_GPU_TELEMETRY_DIR = unset  (set: sample rocm-smi on every node during the
 #                           run, keep the log there, and fail if no GPU activity is seen)
 # =============================================================================
@@ -101,6 +101,11 @@ SRUN=(srun --nodes="${NNODES}" --ntasks="${NRANKS}" --ntasks-per-node="${GPUS_PE
 if [[ "${QE_GPU_TRACE}" == "1" ]]; then
   export PW_BIN
   export QE_GPU_TRACE_DIR="${QE_GPU_TRACE_DIR:-${PWD}/qe-gpu-trace-${SLURM_JOB_ID}}"
+  # Rank traces left by an earlier run would be counted as evidence for this one.
+  if compgen -G "${QE_GPU_TRACE_DIR}/rank-*" > /dev/null; then
+    echo "ERROR: ${QE_GPU_TRACE_DIR} already holds rank traces; remove it or set QE_GPU_TRACE_DIR" >&2
+    exit 2
+  fi
   RUNNER=("${SRUN[@]}" bash -c '
     dir="${QE_GPU_TRACE_DIR}/rank-${SLURM_PROCID}-$(hostname)"
     mkdir -p "${dir}"
