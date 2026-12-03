@@ -141,9 +141,6 @@ VASP can execute validated collinear `MagneticConfiguration` objects by deriving
 `ISPIN` and per-atom `MAGMOM`; magnetic configurations require matching `atom_id` and
 species identities. Noncollinear and spin-orbit objects remain unsupported. For
 effective `ISPIN=1`, VASP reports a zero-valued moment array for every atom, matching
-the Quantum ESPRESSO unpolarized convention; unresolved spin-polarized moments remain `None`
-species identities. Noncollinear and spin-orbit objects remain unsupported. For
-effective `ISPIN=1`, VASP reports a zero-valued moment array for every atom, matching
 the Quantum ESPRESSO unpolarized convention; unresolved spin-polarized moments remain `None`.
 The transport readiness layer audits EPW, Kubo-Greenwood, ShengBTE, and almaBTE
 executables plus measured cost and remaining budget, but does not imply that an
