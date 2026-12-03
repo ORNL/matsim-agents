@@ -160,12 +160,15 @@ def vasp_job_incar(
     return merged
 
 
+def _vasp_flag_is_true(raw: str | None) -> bool:
+    words = (raw or "").split()
+    return bool(words) and words[0].upper() in {".TRUE.", "T", "TRUE", "1"}
+
+
 def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
     values = _effective_vasp_incar_values(template, extra)
     for key in ("LSORBIT", "LNONCOLLINEAR"):
-        raw = values.get(key, "").split(";", 1)[0].strip()
-        value = raw.split()[0].upper() if raw else ""
-        if value in {".TRUE.", "T", "TRUE", "1"}:
+        if _vasp_flag_is_true(values.get(key)):
             raise NotImplementedError(
                 f"VASP collinear dispatch rejects {key}=.TRUE. noncollinear spin settings"
             )
@@ -193,10 +196,12 @@ def vasp_result_magmoms(
     n_atoms: int | None,
     parsed_magmoms: Any,
 ) -> Any:
-    """Return zero moments for ISPIN=1; preserve parsed or missing spin-polarized moments."""
+    """Zero moments for collinear ISPIN=1, ``None`` for spinor runs, else the parsed moments."""
     import numpy as np
 
     values = _effective_vasp_incar_values(template, extra_incar)
+    if any(_vasp_flag_is_true(values.get(key)) for key in ("LSORBIT", "LNONCOLLINEAR")):
+        return None  # spinor run: ISPIN says nothing about the moments, and none are collinear
     raw = values.get("ISPIN", "1")
     try:
         ispin = int(raw.split()[0].strip())
