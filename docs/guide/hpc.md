@@ -13,6 +13,10 @@ serving, VASP, and Quantum ESPRESSO) have validated build + launcher
 recipes per site, with all platform-specific gotchas (toolchains, MPI
 GTL pins, ROCm/Cray cross-builds, CUDA-aware MPI) baked in.
 
+Lux currently has only a QE `pw.x` GPU build recipe and launcher, verified to
+run on its GPUs; it is not yet a validated matsim-agents platform. See
+[Quantum ESPRESSO on Lux](../quantum-espresso-lux.md).
+
 | Capability                          | Frontier (OLCF) MI250X            | Aurora (ALCF) PVC                       | Perlmutter (NERSC) A100         |
 |-------------------------------------|-----------------------------------|-----------------------------------------|---------------------------------|
 | **Hardware**                        | AMD MI250X (gfx90a), 64-core EPYC | Intel Data Center GPU Max 1550 (PVC)    | NVIDIA A100 (40/80 GB), AMD EPYC|

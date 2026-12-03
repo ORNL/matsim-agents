@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Build Quantum ESPRESSO pw.x with AMD MI355X (gfx950) OpenMP target offload on Lux.
+#
+# Uses QE's develop_omp5 branch, which carries the OpenMP GPU implementation of PW,
+# plus a patch for the Lux AMD LLVM/ROCm toolchain. Lux compute nodes have no network
+# access, so fetch the sources on a login node first:
+#
+#   PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh   # login node
+#   bash deployments/lux/setup/build-qe-gpu-lux.sh                  # login or compute node
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+
+if [[ ! -f "${REPO}/pyproject.toml" ]]; then
+    echo "ERROR: Could not detect the matsim-agents root at ${REPO}" >&2
+    exit 1
+fi
+
+QE_VERSION="${QE_VERSION:-develop_omp5}"
+QE_REPO="${QE_REPO:-https://gitlab.com/QEF/q-e.git}"
+# Revision validated on Lux; the toolchain patch is based on this layout.
+QE_COMMIT="${QE_COMMIT:-50d1c488aa070cfcf3a3b27b74853626837c0adf}"
+QE_PATCH="${QE_PATCH:-${SCRIPT_DIR}/patches/qe-develop-omp5-lux-amdflang.patch}"
+QE_SUBMODULES="external/devxlib external/mbd external/wannier90"
+QE_PREFIX="${QE_PREFIX:-${REPO}/external/quantum-espresso/lux}"
+SRC_DIR="${SRC_DIR:-${QE_PREFIX}/src}"
+BUILD_DIR="${BUILD_DIR:-${QE_PREFIX}/build-gpu}"
+INSTALL_DIR="${INSTALL_DIR:-${QE_PREFIX}/install-gpu}"
+PREPARE_ONLY="${PREPARE_ONLY:-0}"
+CLEAN_BUILD="${CLEAN_BUILD:-1}"
+NCORES="${NCORES:-${SLURM_CPUS_ON_NODE:-8}}"
+ROCM_MODULE="${ROCM_MODULE:-rocm/7.2.4}"
+AMD_LLVM_MODULE="${AMD_LLVM_MODULE:-amd-llvm/7.2.4}"
+MPI_MODULE="${MPI_MODULE:-openmpi/5.0.10}"
+FFTW_MODULE="${FFTW_MODULE:-amdfftw/5.3}"
+AMDBLIS_MODULE="${AMDBLIS_MODULE:-amdblis/5.3}"
+AMDLIBFLAME_MODULE="${AMDLIBFLAME_MODULE:-amdlibflame/5.3}"
+CMAKE_MODULE="${CMAKE_MODULE:-}"
+GIT_MODULE="${GIT_MODULE:-}"
+AMDGPU_TARGET="${AMDGPU_TARGET:-gfx950}"
+EXTRA_CMAKE_ARGS="${EXTRA_CMAKE_ARGS:-}"
+
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+command -v module >/dev/null 2>&1 || die "Lmod's module command is unavailable"
+module reset
+module load "${ROCM_MODULE}"
+module load "${AMD_LLVM_MODULE}"
+module load "${MPI_MODULE}"
+module load "${FFTW_MODULE}"
+module load "${AMDBLIS_MODULE}"
+module load "${AMDLIBFLAME_MODULE}"
+[[ -z "${CMAKE_MODULE}" ]] || module load "${CMAKE_MODULE}"
+[[ -z "${GIT_MODULE}" ]] || module load "${GIT_MODULE}"
+
+for tool in git cmake amdclang amdclang++ amdflang mpicc mpifort make; do
+    command -v "${tool}" >/dev/null 2>&1 || die "Required tool not found: ${tool}"
+done
+[[ -f "${QE_PATCH}" ]] || die "QE patch not found: ${QE_PATCH}"
+
+echo "Quantum ESPRESSO GPU build on Lux"
+echo "Host:        $(hostname)"
+echo "QE branch:   ${QE_VERSION}"
+echo "QE commit:   ${QE_COMMIT}"
+echo "Source:      ${SRC_DIR}"
+echo "Build dir:   ${BUILD_DIR}"
+echo "Install:     ${INSTALL_DIR}"
+echo "Target arch: ${AMDGPU_TARGET}"
+echo "NCORES:      ${NCORES}"
+module list 2>&1 || true
+
+# --- Sources (the steps that need network access are skipped once complete) ---
+if [[ ! -d "${SRC_DIR}/.git" && ! -f "${SRC_DIR}/.git" ]]; then
+    mkdir -p "$(dirname "${SRC_DIR}")"
+    git clone --branch "${QE_VERSION}" "${QE_REPO}" "${SRC_DIR}"
+fi
+if ! git -C "${SRC_DIR}" cat-file -e "${QE_COMMIT}^{commit}" 2>/dev/null; then
+    git -C "${SRC_DIR}" fetch origin "${QE_VERSION}" \
+        || die "QE_COMMIT is not in ${SRC_DIR} and could not be fetched (compute nodes have no network)"
+fi
+if [[ "$(git -C "${SRC_DIR}" rev-parse HEAD)" != "${QE_COMMIT}" ]]; then
+    git -C "${SRC_DIR}" checkout --quiet --detach "${QE_COMMIT}" \
+        || die "Cannot check out ${QE_COMMIT}; ${SRC_DIR} has conflicting local changes"
+fi
+for submodule in ${QE_SUBMODULES}; do
+    # "git submodule status" prefixes a checkout that matches the recorded commit with a space.
+    if [[ "$(git -C "${SRC_DIR}" submodule status "${submodule}")" != " "* ]]; then
+        git -C "${SRC_DIR}" submodule update --init "${submodule}" \
+            || die "Could not fetch ${submodule}; run with PREPARE_ONLY=1 on a login node first"
+    fi
+done
+
+if git -C "${SRC_DIR}" apply --reverse --check "${QE_PATCH}" 2>/dev/null; then
+    echo "QE Lux toolchain patch already applied"
+elif git -C "${SRC_DIR}" apply --check "${QE_PATCH}" 2>/dev/null; then
+    echo "Applying QE Lux toolchain patch"
+    git -C "${SRC_DIR}" apply "${QE_PATCH}"
+else
+    die "QE Lux toolchain patch does not apply to this revision: ${QE_PATCH}"
+fi
+
+if [[ "${PREPARE_ONLY}" == "1" ]]; then
+    echo "Sources are ready in ${SRC_DIR}; rerun without PREPARE_ONLY to build."
+    exit 0
+fi
+
+# --- Configure and build ---
+if [[ "${CLEAN_BUILD}" == "1" ]]; then
+    rm -rf "${BUILD_DIR}"
+fi
+mkdir -p "${BUILD_DIR}" "${INSTALL_DIR}/bin"
+
+EXTRA_CMAKE_ARGS_ARRAY=()
+if [[ -n "${EXTRA_CMAKE_ARGS}" ]]; then
+    read -r -a EXTRA_CMAKE_ARGS_ARRAY <<< "${EXTRA_CMAKE_ARGS}"
+fi
+
+# -fno-version-loops-for-stride must follow -O3: Flang's loop versioning duplicates
+# target regions on the host only, leaving kernels that are missing from the device image.
+cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" \
+    -DCMAKE_C_COMPILER=amdclang \
+    -DCMAKE_CXX_COMPILER=amdclang++ \
+    -DCMAKE_Fortran_COMPILER=amdflang \
+    -DCMAKE_HIP_ARCHITECTURES="${AMDGPU_TARGET}" \
+    -DQE_OFFLOAD_ARCH="${AMDGPU_TARGET}" \
+    -DCMAKE_Fortran_FLAGS=-Wno-incompatible-implicit-interfaces \
+    -DCMAKE_Fortran_FLAGS_RELEASE="-O3 -fno-version-loops-for-stride" \
+    -DCMAKE_EXE_LINKER_FLAGS=-Wl,-z,execstack \
+    -DMPI_C_COMPILER="$(command -v mpicc)" \
+    -DMPI_Fortran_COMPILER="$(command -v mpifort)" \
+    -DQE_ENABLE_MPI=ON \
+    -DQE_ENABLE_OPENMP=ON \
+    -DQE_ENABLE_OFFLOAD=ON \
+    -DQE_ENABLE_ROCM=ON \
+    -DQE_ENABLE_SCALAPACK=OFF \
+    -DQE_ENABLE_HDF5=OFF \
+    -DQE_ENABLE_LIBXC=OFF \
+    -DQE_ENABLE_TEST=OFF \
+    -DQE_FFTW_VENDOR=FFTW3 \
+    -DBLA_VENDOR=AOCL \
+    -DCMAKE_BUILD_TYPE=Release \
+    "${EXTRA_CMAKE_ARGS_ARRAY[@]}" 2>&1 | tee "${BUILD_DIR}/cmake.log"
+
+# Only pw.x is supported: this branch's other executables repeat static libraries on
+# their link lines, which duplicates device symbols with LLVM offload linking.
+cmake --build "${BUILD_DIR}" --parallel "${NCORES}" --target qe_pw_exe \
+    2>&1 | tee "${BUILD_DIR}/build.log"
+
+[[ -x "${BUILD_DIR}/bin/pw.x" ]] || die "Build did not produce ${BUILD_DIR}/bin/pw.x"
+cp -f "${BUILD_DIR}/bin/pw.x" "${INSTALL_DIR}/bin/pw.x"
+
+{
+    printf 'Built: %s\n' "$(date -Is)"
+    printf 'Host: %s\n' "$(hostname)"
+    printf 'QE commit: %s\n' "$(git -C "${SRC_DIR}" rev-parse HEAD)"
+    printf 'Target: %s\n' "${AMDGPU_TARGET}"
+    printf 'Applied patch SHA-256: %s\n' "$(sha256sum "${QE_PATCH}" | awk '{print $1}')"
+    printf 'Modules:\n'
+    module -t list 2>&1
+    printf 'Executables (SHA-256):\n'
+    sha256sum "${INSTALL_DIR}"/bin/pw.x
+} > "${QE_PREFIX}/qe-build-record.txt"
+
+echo "Build complete: ${INSTALL_DIR}/bin/pw.x"

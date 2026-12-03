@@ -1,0 +1,491 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 90b02f50a..1a9d4e292 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -310,6 +310,11 @@ if(QE_ENABLE_OPENMP)
+ endif(QE_ENABLE_OPENMP)
+ if(QE_ENABLE_OFFLOAD)
+     target_compile_definitions(qe_openmp_fortran INTERFACE "$<$<COMPILE_LANGUAGE:Fortran>:__OPENMP_GPU>")
++    if(CMAKE_Fortran_COMPILER_ID MATCHES "LLVMFlang")
++        set(QE_OFFLOAD_ARCH "gfx950" CACHE STRING "AMD GPU architecture for LLVM Flang OpenMP offload")
++        target_compile_options(qe_openmp_fortran INTERFACE "$<$<COMPILE_LANGUAGE:Fortran>:--offload-arch=${QE_OFFLOAD_ARCH}>")
++        target_link_options(qe_openmp_fortran INTERFACE "$<$<LINK_LANGUAGE:Fortran>:-fopenmp;--offload-arch=${QE_OFFLOAD_ARCH}>")
++    endif()
+ endif()
+ 
+ ###########################################################
+diff --git a/FFTXlib/src/fft_buffers.f90 b/FFTXlib/src/fft_buffers.f90
+index f36684432..8c2bc7c96 100644
+--- a/FFTXlib/src/fft_buffers.f90
++++ b/FFTXlib/src/fft_buffers.f90
+@@ -9,9 +9,6 @@ MODULE fft_buffers
+   !
+   INTEGER :: current_size = 0
+ #if defined(__OPENMP_GPU)
+-  INTEGER, PARAMETER :: ntraits = 1
+-  INTEGER(omp_allocator_handle_kind) :: pinned_alloc
+-  TYPE(omp_alloctrait) :: traits(ntraits) = [omp_alloctrait(omp_atk_pinned,1)]
+   COMPLEX(DP), ALLOCATABLE :: aux(:), aux2(:)
+ #else
+   COMPLEX(DP), ALLOCATABLE :: dev_space_fftparallel(:)
+@@ -65,12 +62,9 @@ CONTAINS
+ #endif
+       !
+ #if defined(__OPENMP_GPU)
+-      pinned_alloc = omp_init_allocator(omp_default_mem_alloc, ntraits, traits)
+-      !$omp allocate(aux) allocator(pinned_alloc)
+       ALLOCATE(aux(current_size), STAT=info)
+       IF ( info /= 0 ) CALL fftx_error__( ' fft_buffers ', ' Allocation failed ', 4 )
+       !$omp target enter data map(alloc:aux)
+-      !$omp allocate(aux2) allocator(pinned_alloc)
+       ALLOCATE(aux2(current_size), STAT=info)
+       IF ( info /= 0 ) CALL fftx_error__( ' fft_buffers ', ' Allocation failed ', 5 )
+       !$omp target enter data map(alloc:aux2)
+diff --git a/FFTXlib/src/fft_scalar.hipFFT.f90 b/FFTXlib/src/fft_scalar.hipFFT.f90
+index c0d03f103..3a839855b 100644
+--- a/FFTXlib/src/fft_scalar.hipFFT.f90
++++ b/FFTXlib/src/fft_scalar.hipFFT.f90
+@@ -440,7 +440,8 @@ END MODULE
+      TYPE(C_PTR), INTENT(IN), OPTIONAL         :: stream
+      LOGICAL, INTENT(IN), OPTIONAL :: in_place
+ 
+-     COMPLEX (DP) :: c(:), cout(:), itscale
++     COMPLEX (DP), TARGET :: c(:), cout(:)
++     COMPLEX (DP) :: itscale
+      COMPLEX (DP), ALLOCATABLE :: a(:)
+ 
+      REAL (DP)  :: tscale
+@@ -465,7 +466,7 @@ END MODULE
+      IF (PRESENT(stream)) THEN
+        stream_ = stream
+      ELSE
+-       stream_ = 0
++       stream_ = c_null_ptr
+      END IF
+      !
+      ! Check dimensions and corner cases.
+@@ -511,9 +512,11 @@ END MODULE
+         ENDIF
+         IF(hipfft_status /= 0) CALL fftx_error__(' cft_1z GPU ',' stopped in hipfftExecZ2Z(Forward) ')
+         CALL hipfftCheck(hipfft_status)
++        ! hipFFT is asynchronous; OpenMP runtimes that bypass the HIP stream must wait for it.
++        IF (.NOT. c_associated(stream_)) CALL hipCheck(hipDeviceSynchronize())
+ 
+         tscale = 1.0_DP / nz
+-        IF (stream_==0) THEN
++        IF (.NOT. c_associated(stream_)) THEN
+           IF (is_inplace) THEN
+             !$omp target teams distribute parallel do simd
+             DO i=1, ldz * nsl
+@@ -556,6 +559,7 @@ END MODULE
+ 
+         IF(hipfft_status /= 0) CALL fftx_error__(' cft_1z GPU ',' stopped in hipfftExecZ2Z(Backward) ')
+         CALL hipfftCheck(hipfft_status)
++        IF (.NOT. c_associated(stream_)) CALL hipCheck(hipDeviceSynchronize())
+ 
+      END IF
+ 
+@@ -581,7 +585,7 @@ END MODULE
+      SUBROUTINE init_plan()
+        IMPLICIT NONE
+        INTEGER, PARAMETER :: RANK=1
+-       INTEGER :: FFT_DIM(RANK), DATA_DIM(RANK)
++       INTEGER(C_INT), TARGET :: FFT_DIM(RANK), DATA_DIM(RANK)
+        INTEGER :: STRIDE, DIST, BATCH
+ 
+         FFT_DIM(1) = nz
+@@ -590,7 +594,7 @@ END MODULE
+              DIST = ldz
+              BATCH = nsl
+ 
+-       IF( hipfft_planz( icurrent) /= c_null_ptr ) THEN
++       IF( c_associated(hipfft_planz(icurrent)) ) THEN
+            hipfft_status = hipfftDestroy( hipfft_planz( icurrent) )
+            CALL fftx_error__(" fft_scalar_hipFFT: cft_1z_omp ", " hipfftDestroy failed ", hipfft_status)
+        ENDIF
+@@ -664,7 +668,7 @@ END MODULE
+      IF (present(stream)) THEN
+        stream_ = stream
+      ELSE
+-       stream_ = 0
++       stream_ = c_null_ptr
+      ENDIF
+ 
+      !
+@@ -708,9 +712,10 @@ END MODULE
+         hipfft_status = hipfftExecZ2Z( hipfft_plan_2d(ip), c_loc(r_d), c_loc(r_d), HIPFFT_FORWARD )
+         !$omp end target data
+         IF(hipfft_status /= 0) CALL fftx_error__(" fft_scalar_hipFFT: cft_2xy_omp ", " hipfftExecZ2Z failed ")
++        IF (.NOT. c_associated(stream_)) CALL hipCheck(hipDeviceSynchronize())
+ 
+         tscale = 1.0_DP / ( nx * ny )
+-        IF (stream_==0) THEN
++        IF (.NOT. c_associated(stream_)) THEN
+           !$omp target teams distribute parallel do collapse(3)
+           DO k=1, nzl
+             DO j=1, ldy
+@@ -735,6 +740,7 @@ END MODULE
+         !$omp end target data
+ 
+         IF(hipfft_status /= 0) CALL fftx_error__(" fft_scalar_hipFFT: cft_2xy_omp ", " hipfftExecZ2Z failed ", istat)
++        IF (.NOT. c_associated(stream_)) CALL hipCheck(hipDeviceSynchronize())
+      END IF
+ 
+ #if defined(__FFT_CLOCKS)
+@@ -763,7 +769,7 @@ END MODULE
+      SUBROUTINE init_plan()
+        IMPLICIT NONE
+        INTEGER, PARAMETER :: RANK=2
+-       INTEGER :: FFT_DIM(RANK), DATA_DIM(RANK)
++       INTEGER(C_INT), TARGET :: FFT_DIM(RANK), DATA_DIM(RANK)
+        INTEGER :: STRIDE, DIST, BATCH
+ 
+         FFT_DIM(1) = ny
+@@ -774,7 +780,7 @@ END MODULE
+               DIST = ldx*ldy
+              BATCH = nzl
+ 
+-       IF( hipfft_plan_2d( icurrent) /= c_null_ptr ) THEN
++       IF( c_associated(hipfft_plan_2d(icurrent)) ) THEN
+            istat = hipfftDestroy( hipfft_plan_2d(icurrent) )
+            CALL fftx_error__(" fft_scalar_hipFFT: cft_2xy_omp ", " hipfftDestroy failed ", istat)
+        ENDIF
+@@ -814,7 +820,7 @@ END MODULE
+      IMPLICIT NONE
+ 
+      INTEGER, INTENT(IN) :: nx, ny, nz, ldx, ldy, ldz, howmany, isign
+-     COMPLEX (DP) :: f_d(:)
++     COMPLEX (DP), TARGET :: f_d(:)
+      !FIXME: Add stream support
+      !INTEGER(kind = cuda_stream_kind) :: stream
+      INTEGER :: i, k, j, err, idir, ip, istat
+@@ -898,7 +904,7 @@ END MODULE
+ 
+      SUBROUTINE init_plan()
+        INTEGER, PARAMETER :: RANK=3
+-       INTEGER :: FFT_DIM(RANK), DATA_DIM(RANK)
++       INTEGER(C_INT), TARGET :: FFT_DIM(RANK), DATA_DIM(RANK)
+        INTEGER :: STRIDE, DIST, BATCH
+ 
+         FFT_DIM(1) = nz
+@@ -911,7 +917,7 @@ END MODULE
+               DIST = ldx*ldy*ldz
+              BATCH = howmany
+ 
+-       IF( hipfft_plan_3d( icurrent) /= c_null_ptr ) THEN
++       IF( c_associated(hipfft_plan_3d(icurrent)) ) THEN
+            istat = hipfftDestroy( hipfft_plan_3d(icurrent) )
+            call fftx_error__(" fft_scalar_hipFFT: cfft3d_omp ", " hipfftDestroy failed ", istat)
+        ENDIF
+diff --git a/FFTXlib/src/fft_scatter_2d_gpu.f90 b/FFTXlib/src/fft_scatter_2d_gpu.f90
+index 600f4ea9a..1882c6591 100644
+--- a/FFTXlib/src/fft_scatter_2d_gpu.f90
++++ b/FFTXlib/src/fft_scatter_2d_gpu.f90
+@@ -1952,7 +1952,7 @@ SUBROUTINE fft_scatter_many_columns_to_planes_store_omp( dfft, f_in, nr3x, nxx_,
+    !
+    TYPE (fft_type_descriptor), TARGET, INTENT(in) :: dfft
+    INTEGER, INTENT(in)           :: nr3x, nxx_, isgn, ncp_ (:), npp_ (:)
+-   COMPLEX (DP), INTENT(inout)   :: f_in(:), f_aux(:)
++   COMPLEX (DP), TARGET, INTENT(inout) :: f_in(:), f_aux(:)
+    INTEGER, INTENT(IN) :: batchsize, batch_id
+    INTEGER :: istat
+ #if defined(__MPI)
+@@ -2110,7 +2110,7 @@ SUBROUTINE fft_scatter_many_columns_to_planes_send_omp ( dfft, f_in, nr3x, nxx_,
+    !
+    TYPE (fft_type_descriptor), TARGET, INTENT(in) :: dfft
+    INTEGER, INTENT(in)           :: nr3x, nxx_, isgn, ncp_ (:), npp_ (:)
+-   COMPLEX (DP), INTENT(inout)   :: f_in(:), f_aux(:), f_aux2(:)
++   COMPLEX (DP), TARGET, INTENT(inout) :: f_in(:), f_aux(:), f_aux2(:)
+    INTEGER, INTENT(IN) :: batchsize, batch_id
+    INTEGER :: cuf_i, cuf_j, nswip
+    INTEGER :: istat
+@@ -2125,7 +2125,7 @@ SUBROUTINE fft_scatter_many_columns_to_planes_send_omp ( dfft, f_in, nr3x, nxx_,
+    INTEGER :: me_p, nppx, mc, j, npp, nnp, nnr, ii, it, ip, ioff, sendsiz, ncpx, &
+               ipp, nblk, nsiz, npp_me
+    !
+-   INTEGER :: iter, dest, sorc, req_cnt
++   INTEGER :: iter, dest, sorc, req_cnt, srh(2*dfft%nproc)
+    INTEGER :: istatus(MPI_STATUS_SIZE)
+    !
+    me     = dfft%mype + 1
+@@ -2177,10 +2177,10 @@ SUBROUTINE fft_scatter_many_columns_to_planes_send_omp ( dfft, f_in, nr3x, nxx_,
+ #endif
+ #if defined(__GPU_MPI_OMP)
+ !$omp target data use_device_addr(f_aux2)
+-         CALL MPI_IRECV( f_aux2((sorc)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, sorc, 0, gcomm, dfft%srh(req_cnt+1, batch_id), ierr )
++         CALL MPI_IRECV( f_aux2((sorc)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, sorc, 0, gcomm, srh(req_cnt+1), ierr )
+ !$omp end target data
+ #else
+-         CALL MPI_IRECV( f_aux2((sorc)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, sorc, 0, gcomm, dfft%srh(req_cnt+1, batch_id), ierr )
++         CALL MPI_IRECV( f_aux2((sorc)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, sorc, 0, gcomm, srh(req_cnt+1), ierr )
+ #endif
+          req_cnt = req_cnt + 1
+ #ifdef __IPC
+@@ -2201,10 +2201,10 @@ SUBROUTINE fft_scatter_many_columns_to_planes_send_omp ( dfft, f_in, nr3x, nxx_,
+ #endif
+ #if defined(__GPU_MPI_OMP)
+ !$omp target data use_device_addr(f_aux)
+-         CALL MPI_ISEND( f_aux((dest)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, dest, 0, gcomm, dfft%srh(req_cnt+1, batch_id), ierr )
++         CALL MPI_ISEND( f_aux((dest)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, dest, 0, gcomm, srh(req_cnt+1), ierr )
+ !$omp end target data
+ #else
+-         CALL MPI_ISEND( f_aux((dest)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, dest, 0, gcomm, dfft%srh(req_cnt+1, batch_id), ierr )
++         CALL MPI_ISEND( f_aux((dest)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, dest, 0, gcomm, srh(req_cnt+1), ierr )
+ #endif
+          req_cnt = req_cnt + 1
+ #ifdef __IPC
+@@ -2241,7 +2241,7 @@ SUBROUTINE fft_scatter_many_columns_to_planes_send_omp ( dfft, f_in, nr3x, nxx_,
+    END DO
+ #endif
+    !
+-   IF(req_cnt .gt. 0) CALL MPI_WAITALL(req_cnt, dfft%srh(1:req_cnt, batch_id), MPI_STATUSES_IGNORE, ierr)
++   IF(req_cnt .gt. 0) CALL MPI_WAITALL(req_cnt, srh(1:req_cnt), MPI_STATUSES_IGNORE, ierr)
+    !
+ #ifdef __IPC
+    CALL sync_ipc_sends( gcomm )
+@@ -2357,7 +2357,7 @@ SUBROUTINE fft_scatter_many_planes_to_columns_store_omp ( dfft, nr3x, nxx_, f_au
+    !
+    TYPE (fft_type_descriptor), TARGET, INTENT(in) :: dfft
+    INTEGER, INTENT(in)           :: nr3x, nxx_, isgn, ncp_ (:), npp_ (:)
+-   COMPLEX (DP), INTENT(inout)   :: f_aux(:), f_aux2(:)
++   COMPLEX (DP), TARGET, INTENT(inout) :: f_aux(:), f_aux2(:)
+    INTEGER, INTENT(IN) :: batchsize, batch_id
+ 
+ !-----------------------------------
+@@ -2513,14 +2513,14 @@ SUBROUTINE fft_scatter_many_planes_to_columns_send_omp ( dfft, f_in, nr3x, nxx_,
+    !
+    TYPE (fft_type_descriptor), INTENT(in) :: dfft
+    INTEGER, INTENT(in)           :: nr3x, nxx_, isgn, ncp_(:), npp_(:)
+-   COMPLEX (DP), INTENT(inout) :: f_in(:), f_aux(:), f_aux2(:)
++   COMPLEX (DP), TARGET, INTENT(inout) :: f_in(:), f_aux(:), f_aux2(:)
+    INTEGER, INTENT(IN) :: batchsize, batch_id
+    INTEGER :: istat
+ #if defined(__MPI)
+    INTEGER :: k, offset, proc, ierr, me, nprocp, gproc, gcomm, i, kdest, kfrom
+    INTEGER :: me_p, nppx, mc, j, npp, nnp, nnr, ii, it, ip, ioff, sendsiz, ncpx, ipp, nblk, nsiz
+ 
+-   INTEGER :: iter, dest, sorc, req_cnt, npp_gproc, npp_me
++   INTEGER :: iter, dest, sorc, req_cnt, npp_gproc, npp_me, srh(2*dfft%nproc)
+    INTEGER :: istatus(MPI_STATUS_SIZE)
+    COMPLEX(DP) :: dummy
+ 
+@@ -2575,10 +2575,10 @@ SUBROUTINE fft_scatter_many_planes_to_columns_send_omp ( dfft, f_in, nr3x, nxx_,
+ #endif
+ #ifdef __GPU_MPI_OMP
+ !$omp target data use_device_ptr(f_aux)
+-         call MPI_IRECV( f_aux((sorc)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, sorc, 0, gcomm, dfft%srh(req_cnt+1, batch_id), ierr )
++         call MPI_IRECV( f_aux((sorc)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, sorc, 0, gcomm, srh(req_cnt+1), ierr )
+ !$omp end target data
+ #else
+-         call MPI_IRECV( f_aux((sorc)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, sorc, 0, gcomm, dfft%srh(req_cnt+1, batch_id), ierr )
++         call MPI_IRECV( f_aux((sorc)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, sorc, 0, gcomm, srh(req_cnt+1), ierr )
+ #endif
+          req_cnt = req_cnt + 1
+ #ifdef __IPC
+@@ -2600,10 +2600,10 @@ SUBROUTINE fft_scatter_many_planes_to_columns_send_omp ( dfft, f_in, nr3x, nxx_,
+ 
+ #ifdef __GPU_MPI_OMP
+ !$omp target data use_device_ptr(f_aux2)
+-         call MPI_ISEND( f_aux2((dest)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, dest, 0, gcomm, dfft%srh(req_cnt+1, batch_id), ierr )
++         call MPI_ISEND( f_aux2((dest)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, dest, 0, gcomm, srh(req_cnt+1), ierr )
+ !$omp end target data
+ #else
+-         call MPI_ISEND( f_aux2((dest)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, dest, 0, gcomm, dfft%srh(req_cnt+1, batch_id), ierr )
++         call MPI_ISEND( f_aux2((dest)*sendsiz + 1), sendsiz, MPI_DOUBLE_COMPLEX, dest, 0, gcomm, srh(req_cnt+1), ierr )
+ #endif
+          req_cnt = req_cnt + 1
+ #ifdef __IPC
+@@ -2643,7 +2643,7 @@ SUBROUTINE fft_scatter_many_planes_to_columns_send_omp ( dfft, f_in, nr3x, nxx_,
+ #endif
+    !
+    IF(req_cnt .gt. 0) then
+-      call MPI_WAITALL(req_cnt, dfft%srh(1:req_cnt, batch_id), MPI_STATUSES_IGNORE, ierr)
++      call MPI_WAITALL(req_cnt, srh(1:req_cnt), MPI_STATUSES_IGNORE, ierr)
+    ENDIF
+    !
+ #ifdef __IPC
+diff --git a/FFTXlib/src/tg_gather.f90 b/FFTXlib/src/tg_gather.f90
+index 048d7b965..7b1fcb926 100644
+--- a/FFTXlib/src/tg_gather.f90
++++ b/FFTXlib/src/tg_gather.f90
+@@ -242,7 +242,7 @@ SUBROUTINE tg_gather_omp( dffts, v_d, tg_v_d )
+   !  The potential in v is distributed so that each Z-plane is shared among nproc2 processors.
+   !  We collect the data of whole planes in tg_v to be used with task group distributed wfcs.
+   !
+-  !$omp target teams distribute parallel do collapse(2) is_device_ptr(tg_v_d)
++  !$omp target teams distribute parallel do collapse(2)
+   do ir3 =1, dffts%my_nr3p
+      do i=1, nxyp
+         off    = nr1x*my_nr2p*(ir3-1)
+diff --git a/KS_Solvers/CMakeLists.txt b/KS_Solvers/CMakeLists.txt
+index 910074fff..5b86a23cd 100644
+--- a/KS_Solvers/CMakeLists.txt
++++ b/KS_Solvers/CMakeLists.txt
+@@ -58,6 +58,7 @@ set(src_rmmdiis
+     qe_enable_cuda_fortran("${src_rmmdiis}")
+ 
+ qe_add_library(qe_kssolver_davidson ${src_davidson})
++target_compile_options(qe_kssolver_davidson PRIVATE "$<$<COMPILE_LANGUAGE:Fortran>:-fcomplex-arithmetic=improved>")
+ target_link_libraries(qe_kssolver_davidson
+     PRIVATE
+         qe_device_lapack
+@@ -87,6 +88,7 @@ target_link_libraries(qe_kssolver_cg
+ qe_add_library(qe_kssolver_dense ${src_dense})
+ target_link_libraries(qe_kssolver_dense
+     PRIVATE
++        qe_openmp_fortran
+         qe_openacc_fortran
+         qe_lax
+         qe_utilx
+@@ -105,6 +107,7 @@ add_dependencies(qe_kssolver_dense qe_ks_headers)
+ qe_add_library(qe_kssolver_paro ${src_paro})
+ target_link_libraries(qe_kssolver_paro
+     PRIVATE 
++        qe_openmp_fortran
+         qe_device_lapack
+         qe_openacc_fortran
+         qe_kssolver_dense
+@@ -115,6 +118,7 @@ target_link_libraries(qe_kssolver_paro
+ qe_add_library(qe_kssolver_rmmdiis ${src_rmmdiis})
+ target_link_libraries(qe_kssolver_rmmdiis
+     PRIVATE
++	qe_openmp_fortran
+ 	qe_lax
+         qe_openacc_fortran
+         qe_utilx
+diff --git a/PW/CMakeLists.txt b/PW/CMakeLists.txt
+index 08ee5044b..8d423cf7a 100644
+--- a/PW/CMakeLists.txt
++++ b/PW/CMakeLists.txt
+@@ -324,12 +324,10 @@ qe_add_executable(qe_pw_exe ${src_pw_x})
+ set_target_properties(qe_pw_exe 
+     PROPERTIES 
+         OUTPUT_NAME pw.x)
++target_include_directories(qe_pw_exe PRIVATE $<TARGET_PROPERTY:qe_pw,INCLUDE_DIRECTORIES>)
+ target_link_libraries(qe_pw_exe
+     PRIVATE
+-        qe_pw
+-        qe_modules
+-        qe_lax
+-        qe_upflib)
++        qe_pw)
+ 
+ ###########################################################
+ # ibrav2cell.x
+diff --git a/UtilXlib/device_helper.f90 b/UtilXlib/device_helper.f90
+index 5e1deba43..150e1af86 100644
+--- a/UtilXlib/device_helper.f90
++++ b/UtilXlib/device_helper.f90
+@@ -360,12 +360,17 @@ DOUBLE PRECISION FUNCTION MYDDOT_VECTOR_GPU(N,DX,DY)
+     IF(M.NE.0) THEN
+       !$acc loop vector reduction(+:RES)
+ #if defined(__OPENMP_GPU)
++#if defined(__flang__)
++      ! LLVM Flang 22 returns 0 for a nested parallel reduction in a declare-target function.
++      !$omp simd reduction(+:RES)
++#else
+       !$omp parallel do simd reduction(+:RES)
++#endif
+ #endif
+       DO I = 1, M
+         RES = RES + DX(I) * DY(I)
+       END DO
+-#if defined(__OPENMP_GPU)
++#if defined(__OPENMP_GPU) && !defined(__flang__)
+       !$omp end parallel do simd
+ #endif
+       IF (N.LT.5) THEN
+@@ -376,12 +381,16 @@ DOUBLE PRECISION FUNCTION MYDDOT_VECTOR_GPU(N,DX,DY)
+     MP1 = M + 1
+     !$acc loop vector reduction(+:RES)
+ #if defined(__OPENMP_GPU)
++#if defined(__flang__)
++    !$omp simd reduction(+:RES)
++#else
+     !$omp parallel do simd reduction(+:RES)
++#endif
+ #endif
+     DO I = MP1, n, 5
+       RES = RES + DX(I)*DY(I) + DX(I+1)*DY(I+1) + DX(I+2)*DY(I+2) + DX(I+3)*DY(I+3) + DX(I+4)*DY(I+4)
+     END DO
+-#if defined(__OPENMP_GPU)
++#if defined(__OPENMP_GPU) && !defined(__flang__)
+     !$omp end parallel do simd
+ #endif
+     MYDDOT_VECTOR_GPU = RES
+diff --git a/UtilXlib/rocblas.f90 b/UtilXlib/rocblas.f90
+index f783b0ff7..3dd635a08 100644
+--- a/UtilXlib/rocblas.f90
++++ b/UtilXlib/rocblas.f90
+@@ -57,6 +57,12 @@ MODULE rocblas
+     INTEGER :: rocblas_set_stream
+     END FUNCTION rocblas_set_stream
+ 
++    FUNCTION rocblas_hip_device_synchronize() BIND(C,NAME="hipDeviceSynchronize")
++    use iso_c_binding
++    IMPLICIT NONE
++    INTEGER(C_INT) :: rocblas_hip_device_synchronize
++    END FUNCTION rocblas_hip_device_synchronize
++
+ 
+     END INTERFACE
+ 
+@@ -215,11 +221,23 @@ MODULE rocblas
+             IMPLICIT NONE
+             INTEGER, INTENT(IN) :: stat
+             CHARACTER(len=*), INTENT(IN) :: msg
++            INTEGER :: sync_stat
+ 
+             IF (stat /= ROCBLAS_STATUS_SUCCESS) THEN
+-                write (0, *) "rocBLAS Error: ", msg
++                write (0, *) "rocBLAS Error: ", msg, " status=", stat
+                 CALL rocblas_print_status(stat)
++#if defined(__flang__)
++                CALL backtrace()
++#endif
++                ERROR STOP "rocBLAS call failed"
+             END IF; 
++            ! rocBLAS kernels are asynchronous and LLVM's OpenMP runtime does not share
++            ! the HIP stream, so wait before OpenMP reads or updates the results.
++            sync_stat = rocblas_hip_device_synchronize()
++            IF (sync_stat /= 0) THEN
++                write (0, *) "hipDeviceSynchronize failed after ", msg, " status=", sync_stat
++                ERROR STOP "hipDeviceSynchronize failed"
++            END IF
+ 
+         END SUBROUTINE
+ 
+@@ -647,8 +665,8 @@ MODULE rocblas_utils
+             IMPLICIT NONE
+             INTEGER, INTENT(IN) :: m, n, incx, incy, lda
+             REAL(kind=C_DOUBLE), INTENT(IN) :: alpha
+-            COMPLEX(kind=C_DOUBLE_COMPLEX), INTENT(IN) :: x(m), y(n)
+-            REAL(kind=C_DOUBLE), INTENT(INOUT) :: A(lda,*)
++            COMPLEX(kind=C_DOUBLE_COMPLEX), INTENT(IN), TARGET :: x(m), y(n)
++            REAL(kind=C_DOUBLE), INTENT(INOUT), TARGET :: A(lda,*)
+             INTEGER :: rm, rn, rincx, rincy, rlda
+             INTEGER :: stat
+             rm = int(m, kind(rocblas_int))
+@@ -672,8 +690,8 @@ MODULE rocblas_utils
+             INTEGER, INTENT(IN) :: incx
+             INTEGER, INTENT(INOUT) :: incy
+             COMPLEX(kind=C_DOUBLE_COMPLEX), INTENT(IN) :: alpha
+-            COMPLEX(kind=C_DOUBLE_COMPLEX), INTENT(IN) :: x(n)
+-            COMPLEX(kind=C_DOUBLE_COMPLEX), INTENT(INOUT) :: y(n)
++            COMPLEX(kind=C_DOUBLE_COMPLEX), INTENT(IN), TARGET :: x(n)
++            COMPLEX(kind=C_DOUBLE_COMPLEX), INTENT(INOUT), TARGET :: y(n)
+             INTEGER :: rn, rincx, rincy
+             INTEGER :: stat
+             rn = int(n, kind(rocblas_int))
+diff --git a/upflib/CMakeLists.txt b/upflib/CMakeLists.txt
+index 5f30cd182..42047d19e 100644
+--- a/upflib/CMakeLists.txt
++++ b/upflib/CMakeLists.txt
+@@ -62,6 +62,7 @@ target_link_libraries(qe_upflib
+         qe_openacc_fortran
+         qe_xml
+     PRIVATE
++        qe_openmp_fortran
+         qe_mpi_fortran
+         qe_lapack
+         qe_utilx)
