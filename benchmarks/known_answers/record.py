@@ -31,6 +31,14 @@ from pathlib import Path
 
 import yaml
 
+SUITE = Path(__file__).resolve().parent
+REPOSITORY_ROOT = SUITE.parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
+SRC_ROOT = REPOSITORY_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
 from matsim_agents.workflows.characterization import load_contract, run_characterization
 from matsim_agents.workflows.evaluation.known_answers import load_suite, run_known_answers
 from matsim_agents.science.thermodynamics.stability import (
@@ -39,7 +47,6 @@ from matsim_agents.science.thermodynamics.stability import (
     ReferencePhaseEntry,
 )
 
-SUITE = Path(__file__).resolve().parent
 REFERENCE_PHASES = {
     "Si": ("Si-diamond", "Si"),
     "C": ("C-diamond", "C"),
@@ -108,7 +115,7 @@ def main() -> None:
     )
     parser.add_argument("--pw-x", default="pw.x")
     args = parser.parse_args()
-    # The suite is copied into the work directory, so it must not contain it.
+    # Check the destination before imports or work can create data under the suite.
     if args.work_dir.resolve().is_relative_to(SUITE):
         sys.exit(f"WORK_DIR {args.work_dir} is inside the suite {SUITE}; choose another directory")
     pw_x = resolve_executable(args.pw_x)

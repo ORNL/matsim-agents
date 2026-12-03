@@ -98,6 +98,16 @@ def plan_competition(
     kept: list[StateRequest] = []
     skipped: list[tuple[str, str]] = []
     for config in configs:
+        if config.magnetism_model != "collinear":
+            raise ValueError(
+                f"{config.config_id}: competition planning supports collinear magnetism only; "
+                f"rejecting magnetism_model={config.magnetism_model}"
+            )
+        if config.initial_moment_vectors_muB is not None:
+            raise ValueError(
+                f"{config.config_id}: vector initial moments are not supported "
+                "by collinear planning"
+            )
         request = StateRequest(config, method_hash)
         if request.key in done:
             skipped.append((config.config_id, "already evaluated with this method"))
@@ -204,11 +214,20 @@ def rank_states(
         missing.append("states differ in size or composition; absolute energies are not comparable")
         return CompetitionReport(reference, (), tuple(excluded), tuple(missing))
 
+    ranked_comparable = [
+        (e, e.energy_eV, e.result)
+        for e in comparable
+        if e.energy_eV is not None and e.result is not None
+    ]
     unique: list[StateEvaluation] = []
     twin_of: dict[str, str] = {}
-    for e in sorted(comparable, key=lambda x: x.energy_eV):
+    for e, _energy, result in sorted(ranked_comparable, key=lambda item: item[1]):
         match = next(
-            (u for u in unique if spin_reversed_equivalent(u.result, e.result)),
+            (
+                u
+                for u in unique
+                if u.result is not None and spin_reversed_equivalent(u.result, result)
+            ),
             None,
         )
         if match is None:
@@ -220,8 +239,19 @@ def rank_states(
 
     ranking: list[RankedState] = []
     if unique:
-        e0 = unique[0].energy_eV
+        first = next((e for e in unique if e.energy_eV is not None), None)
+        if first is None:
+            return CompetitionReport(
+                reference,
+                (),
+                tuple(excluded),
+                tuple(missing + ["no converged state energy"]),
+            )
+        e0 = first.energy_eV
+        assert e0 is not None
         for e in unique:
+            if e.energy_eV is None or e.result is None:
+                continue
             delta = (e.energy_eV - e0) * 1000.0 / e.n_atoms
             ranking.append(
                 RankedState(

@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -25,9 +25,16 @@ def telemetry_command(platform):
     else:
         raise ValueError(f"unsupported GPU telemetry platform: {platform}")
 
-    node_count = int(os.environ.get("SLURM_JOB_NUM_NODES", "1"))
+    assigned_nodes = tuple(
+        node.strip()
+        for node in os.environ.get("MATSIM_ASSIGNED_NODES", "").split(",")
+        if node.strip()
+    )
+    node_count = len(assigned_nodes) if assigned_nodes else int(
+        os.environ.get("SLURM_JOB_NUM_NODES", "1")
+    )
     if node_count > 1:
-        return [
+        scoped = [
             "srun",
             "--overlap",
             "--nodes",
@@ -35,9 +42,11 @@ def telemetry_command(platform):
             "--ntasks",
             str(node_count),
             "--ntasks-per-node=1",
-            "--label",
-            *command,
         ]
+        if assigned_nodes:
+            scoped.extend(("--nodelist", ",".join(assigned_nodes)))
+        scoped.append("--label")
+        return [*scoped, *command]
     return command
 
 
@@ -84,19 +93,34 @@ def sample(platform, output, interval_seconds):
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
+    sampler_env = os.environ.copy()
+    device_mask = os.environ.get("MATSIM_DEVICE_MASK", "")
+    if device_mask:
+        if platform == "frontier":
+            sampler_env["ROCR_VISIBLE_DEVICES"] = device_mask
+        elif platform == "perlmutter":
+            sampler_env["CUDA_VISIBLE_DEVICES"] = device_mask
+
     try:
         with output.open("a", encoding="utf-8") as log:
+            log.write(
+                "scope="
+                f"assigned_hosts={os.environ.get('MATSIM_ASSIGNED_NODES', '')};"
+                f"device_mask={device_mask}\n"
+            )
+            log.flush()
             while not stopping:
                 started = time.monotonic()
                 result = subprocess.run(
                     command,
                     check=False,
+                    env=sampler_env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
-                    universal_newlines=True,
+                    text=True,
                     timeout=20,
                 )
-                log.write(f"sample={datetime.now(timezone.utc).isoformat()}\n")
+                log.write(f"sample={datetime.now(UTC).isoformat()}\n")
                 log.write(result.stdout)
                 log.flush()
                 if result.returncode:
@@ -116,6 +140,19 @@ def validate(platform, output):
     except OSError as error:
         print(f"GPU telemetry log is unavailable: {error}", file=sys.stderr)
         return 2
+    scope = re.search(r"^scope=assigned_hosts=([^;]*);device_mask=([^\n]*)$", text, re.MULTILINE)
+    if scope:
+        assigned_hosts = tuple(
+            host.strip()
+            for host in scope.group(1).split(",")
+            if host.strip()
+        )
+        if assigned_hosts and not any(host in text for host in assigned_hosts):
+            print(
+                "FAIL: telemetry output does not identify the assigned hosts; see " f"{output}",
+                file=sys.stderr,
+            )
+            return 1
     if has_gpu_activity(platform, text):
         print(f"PASS: nonzero GPU activity recorded in {output}")
         return 0

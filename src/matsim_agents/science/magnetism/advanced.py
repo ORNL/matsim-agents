@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import math
-from typing import Annotated
+from typing import Annotated, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 Vector3 = tuple[Finite, Finite, Finite]
+
+
+class QualifiedSpinSpiralBackend(Protocol):
+    """Backend capability boundary for generalized-Bloch spin-spiral calculations."""
+
+    def execute_spin_spiral(self, request: SpinSpiralRequest) -> dict: ...
+
+
+class QualifiedDLMBackend(Protocol):
+    """Backend capability boundary for configurational DLM sampling and free energies."""
+
+    def execute_dlm(self, request: DLMEnsembleRequest) -> dict: ...
 
 
 class SpinSpiralRequest(BaseModel):
@@ -81,4 +93,9 @@ class DLMEnsembleRequest(BaseModel):
         )
 
 
-__all__ = ["DLMEnsembleRequest", "SpinSpiralRequest"]
+__all__ = [
+    "DLMEnsembleRequest",
+    "QualifiedDLMBackend",
+    "QualifiedSpinSpiralBackend",
+    "SpinSpiralRequest",
+]

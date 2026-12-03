@@ -786,10 +786,18 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config(args.config)
     submitter = None
     if args.stage == "submit":
+        if config.label == SOFTWARE_ONLY:
+            parser.error(
+                "software verification only convergence config cannot be submitted for production"
+            )
         if not args.job_manifest:
             parser.error("submit needs --job-manifest")
         submitter = slurm_submitter(config, args.job_manifest)
     if args.stage == "retry":
+        if config.label == SOFTWARE_ONLY:
+            parser.error(
+                "software verification only convergence config cannot be retried for production"
+            )
         if not args.job_manifest:
             parser.error("retry needs --job-manifest")
         ended_run_keys(config, args.job_manifest)  # refresh states first

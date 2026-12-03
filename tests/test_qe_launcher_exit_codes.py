@@ -86,6 +86,14 @@ def test_frontier_convergence_allocation_matches_launcher_gpu_request():
     assert min(config["resources"]["gpus"], config["resources"]["retry_gpus"]) >= max(requested)
 
 
+def test_frontier_qe_step_exports_repo_before_changing_directory():
+    text = (FRONTIER / "launchers" / "_qe-step-frontier.sh").read_text()
+    repo_line = text.index('REPO="${REPO:-$(cd "${SCRIPT_DIR}/../../.." && pwd)}"')
+    cd_line = text.index('cd "${WORK_DIR}"')
+    assert repo_line < cd_line
+    assert "export REPO" in text
+
+
 @pytest.mark.parametrize("script", PINNED, ids=lambda p: p.name)
 def test_launcher_pins_the_build_toolchain(script):
     text = script.read_text()

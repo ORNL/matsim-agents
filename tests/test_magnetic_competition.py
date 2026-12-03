@@ -61,6 +61,20 @@ def test_plan_removes_duplicates_and_spin_reversed_twins():
     assert "spin reversal" in reasons["flipped"]
 
 
+@pytest.mark.parametrize("magnetism_model", ["noncollinear", "spin_orbit"])
+def test_plan_rejects_unsupported_magnetism_models(magnetism_model):
+    atoms = _atoms()
+    config = gen.ferromagnetic(atoms, "s", {"Fe": 2.2}).model_copy(
+        update={
+            "magnetism_model": magnetism_model,
+            "initial_moment_vectors_muB": tuple((2.2, 0.0, 0.0) for _ in atoms),
+        }
+    )
+
+    with pytest.raises(ValueError, match="collinear magnetism only"):
+        plan_competition([config], METHOD)
+
+
 def test_plan_merges_identical_moments_across_mode_labels():
     atoms, (_, fm, _) = _configs()
     moments = dict(zip(fm.atom_ids, fm.initial_moments_muB, strict=True))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -51,9 +52,25 @@ def produce_finite_size_evidence(
     if len(set(structure_hashes)) != len(structure_hashes):
         raise ValueError("finite-size samples must reference distinct structures")
 
+    corrected_energies = []
+    correction_values = []
+    for sample in samples:
+        correction = sample.get("anisotropic_correction_eV", 0.0)
+        formation = sample.get("formation_energy_eV")
+        if isinstance(correction, bool) or not isinstance(correction, (int, float)):
+            raise ValueError("anisotropic_correction_eV must be numeric when supplied")
+        if not isinstance(formation, (int, float)) or isinstance(formation, bool):
+            raise ValueError("formation_energy_eV must be numeric")
+        correction = float(correction)
+        formation = float(formation)
+        if not (math.isfinite(correction) and math.isfinite(formation)):
+            raise ValueError("finite-size energies and corrections must be finite")
+        corrected_energies.append(formation + correction)
+        correction_values.append(correction)
+
     fit = FiniteSizeExtrapolation.fit(
         [sample["supercell_length_A"] for sample in samples],
-        [sample["formation_energy_eV"] for sample in samples],
+        corrected_energies,
     )
     report: dict[str, Any] = {
         "schema": "matsim_agents.defect_finite_size_evidence.v1",
@@ -63,9 +80,17 @@ def produce_finite_size_evidence(
         "reference_id": next(iter(reference_ids)),
         "charge": 0,
         "finite_size_extrapolation": fit.model_dump(mode="json"),
+        "anisotropic_corrections_eV": correction_values,
+        "corrected_samples_eV": corrected_energies,
         "limitations": [
             "Linear E(infinity)+A/L model over caller-supplied converged DFT samples.",
-            "No elastic tensor or anisotropic image correction is generated.",
+            (
+                "Explicit anisotropic corrections were supplied and included; "
+                "no correction was inferred."
+                if any(correction_values)
+                else "No anisotropic correction or elastic-tensor image correction "
+                "was supplied or inferred."
+            ),
         ],
     }
     destination = (

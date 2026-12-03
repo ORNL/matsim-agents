@@ -189,7 +189,7 @@ def test_charged_defect_evidence_is_added_and_validated():
         "conduction_band_min_eV": -4.0,
         "fermi_level_from_vbm_eV": 0.5,
         "dielectric_constant": 10.0,
-        "supercell_volume_A3": 1000.0,
+        "supercell_volume_A3": float(relaxed.get_volume()),
         "potential_alignment_eV": -0.1,
     }
     result = _energy(relaxed, config, outcome, charge=1, charged_evidence=charged)
@@ -213,6 +213,42 @@ def test_charged_defect_evidence_is_added_and_validated():
             charge=1,
             charged_evidence={**charged, "method_id": "dft-y"},
         )
+
+
+def test_charged_evidence_must_match_the_evaluated_defect_cell():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    evidence = {
+        "charge": 1,
+        "method_id": "mlip-x",
+        "valence_band_max_eV": -6.0,
+        "conduction_band_min_eV": -4.0,
+        "fermi_level_from_vbm_eV": 0.5,
+        "dielectric_constant": 10.0,
+        "supercell_length_A": 2.0 * (relaxed.get_volume() ** (1.0 / 3.0)),
+    }
+
+    with pytest.raises(ValueError, match="does not match the evaluated defect cell"):
+        _energy(relaxed, config, outcome, charge=1, charged_evidence=evidence)
+
+
+def test_complete_spectrum_accepts_reservoir_entropy():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    species = PARENT.symbols[10]
+
+    result = _energy(
+        relaxed,
+        config,
+        outcome,
+        temperature_K=300.0,
+        host_vibrational_frequencies_hz=(1e12,) * (3 * len(PARENT) - 3),
+        defect_vibrational_frequencies_hz=(1e12,) * (3 * len(relaxed) - 3),
+        reservoir_vibrational_free_energy_eV_by_species={species: -0.1},
+        reservoir_vibrational_entropy_eV_K_by_species={species: 0.002},
+    )
+
+    assert result.vibrational_entropy_correction_eV_K != 0.0
 
 
 def test_charged_evidence_can_be_built_from_potential_profiles():

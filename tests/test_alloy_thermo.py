@@ -271,7 +271,7 @@ def test_ideal_solution_entropy_is_a_limitation_not_a_convergence_problem(monkey
                 composition={"Fe": 0.5, "Cr": 0.5},
                 energy_mean_eV_atom=0.0,
                 energy_stderr_eV_atom=0.0,
-            )
+            ),
         ]
         problems = []
         limitations = []

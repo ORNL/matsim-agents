@@ -249,6 +249,18 @@ def classified_defect_formation_energy(
             charged_evidence_typed.method_id,
             scope="charged-defect evidence",
         )
+        relaxed_volume_A3 = float(relaxed.get_volume())
+        relaxed_length_A = relaxed_volume_A3 ** (1.0 / 3.0)
+        evidence_length_A = charged_evidence_typed.supercell_length_resolved_A
+        if not math.isclose(
+            evidence_length_A,
+            relaxed_length_A,
+            rel_tol=1e-3,
+            abs_tol=1e-3,
+        ):
+            raise ValueError(
+                "charged_evidence supercell length does not match the evaluated defect cell"
+            )
     if not host_method or not defect_method:
         raise ValueError("host_method and defect_method must be nonempty strings")
     from matsim_agents.core.methods import require_matching_method_signature

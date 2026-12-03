@@ -226,6 +226,14 @@ def test_workflow_plan_collect_analyse_report_and_restart(config_path, tmp_path)
     assert cutoff["selected_value"] == [40, 320]
 
 
+def test_software_only_convergence_cannot_be_submitted(config_path, tmp_path):
+    config = nc.load_config(config_path)
+    assert config.label == nc.SOFTWARE_ONLY
+    manifest = tmp_path / "jobs.json"
+    with pytest.raises(SystemExit):
+        nc.main([str(config_path), "submit", "--job-manifest", str(manifest)])
+
+
 def test_scheduler_completed_without_output_is_not_success(config_path):
     config = nc.load_config(config_path)
     runs = nc.plan(config)

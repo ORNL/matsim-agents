@@ -48,6 +48,22 @@ def test_finite_size_workflow_fits_and_persists_evidence(tmp_path):
     assert saved["finite_size_extrapolation"]["slope_eV_A"] == pytest.approx(3.0)
 
 
+def test_finite_size_workflow_includes_explicit_anisotropic_correction(tmp_path):
+    bundle = _bundle(tmp_path / "samples.json")
+    data = json.loads(bundle.read_text())
+    data["samples"][0]["anisotropic_correction_eV"] = 0.1
+    data["samples"][1]["anisotropic_correction_eV"] = 0.1
+    data["samples"][2]["anisotropic_correction_eV"] = 0.1
+    bundle.write_text(json.dumps(data))
+
+    result = produce_finite_size_evidence(bundle)
+
+    assert result["anisotropic_corrections_eV"] == [0.1, 0.1, 0.1]
+    assert result["corrected_samples_eV"] == pytest.approx([1.4, 1.25, 1.2])
+    extrapolation = result["finite_size_extrapolation"]
+    assert extrapolation["corrected_formation_energy_eV"] == pytest.approx(1.1)
+
+
 def test_finite_size_workflow_rejects_mixed_methods_and_charged_samples(tmp_path):
     bundle = _bundle(tmp_path / "samples.json")
     data = json.loads(bundle.read_text())
