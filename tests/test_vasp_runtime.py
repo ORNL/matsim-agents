@@ -240,6 +240,56 @@ def test_vasp_nonmagnetic_result_returns_zero_moments(tmp_path):
     assert vasp_result_magmoms(template, {"ISPIN": 1}, 3, None).tolist() == [0.0, 0.0, 0.0]
 
 
+@pytest.mark.parametrize(
+    ("template_text", "extra"),
+    [
+        ("ISPIN = 1\nLNONCOLLINEAR = .TRUE.\n", {}),
+        ("LSORBIT = T ! SOC\n", {}),
+        ("ISPIN = 1\n", {"lsorbit": ".TRUE."}),
+        ("ENCUT = 520; LNONCOLLINEAR = .TRUE.\n", {"ISPIN": 1}),
+    ],
+)
+def test_vasp_spinor_result_never_reports_zero_moments(tmp_path, template_text, extra):
+    template = tmp_path / "INCAR"
+    template.write_text(template_text)
+    assert vasp_result_magmoms(template, extra, 3, None) is None
+    assert vasp_result_magmoms(template, extra, 3, np.zeros(3)) is None
+
+
+def test_vasp_spinor_flag_switched_off_keeps_nonmagnetic_zeros(tmp_path):
+    template = tmp_path / "INCAR"
+    template.write_text("ISPIN = 1\nLSORBIT = .TRUE.\n")
+    moments = vasp_result_magmoms(template, {"LSORBIT": ".FALSE."}, 2, None)
+    assert moments.tolist() == [0.0, 0.0]
+
+
+def test_write_incar_keeps_assignments_after_dropped_continuation(tmp_path):
+    from matsim_agents.backends.dft.vasp_io import write_incar
+
+    template = tmp_path / "INCAR.template"
+    template.write_text(
+        "MAGMOM = 1 \\\n"
+        "  1; ENCUT = 520 ! must survive\n"
+        "ISPIN = 1; MAGMOM = 3 \\\n"
+        "  3 \\\n"
+        "  3; NSW = 0; LORBIT = 0\n"
+        "SYSTEM = a \\\n"
+        "  b; ISPIN = 1\n"
+    )
+    out = write_incar(template, tmp_path / "INCAR", extra={"MAGMOM": "2 -2", "ISPIN": 2})
+    assert _incar_tags(out) == {
+        "ENCUT": "520",
+        "NSW": "0",
+        "LORBIT": "0",
+        "SYSTEM": "a \\",
+        "MAGMOM": "2 -2",
+        "ISPIN": "2",
+    }
+    text = Path(out).read_text()
+    assert "SYSTEM = a \\\n  b\n" in text  # a kept continued value is left intact
+    assert "3" not in text.split("# --- per-job overrides ---")[0].replace("520", "")
+
+
 def test_vasp_spin_polarized_missing_moments_remain_none(tmp_path):
     template = tmp_path / "INCAR"
     template.write_text("ISPIN = 2\nLORBIT = 11\n")

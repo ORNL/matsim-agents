@@ -58,12 +58,12 @@ def write_poscar(atoms: Atoms, path: str | Path, sort: bool = True) -> str:
 
 
 def _incar_statements(line: str) -> tuple[list[str], bool]:
-    """Split one INCAR line into its ``;``-separated statements, dropping ``#``/``!`` comments.
+    """Split one INCAR line at ``;`` after dropping ``#``/``!`` comments; empty parts are kept.
 
     The flag reports a trailing backslash, which continues the last statement on the next line.
     """
     body = line.split("#", 1)[0].split("!", 1)[0].rstrip()
-    return [part for part in body.split(";") if part.strip()], body.endswith("\\")
+    return body.split(";"), body.endswith("\\")
 
 
 def _incar_tag(statement: str) -> str | None:
@@ -84,20 +84,27 @@ def parse_incar_assignments(text: str) -> dict[str, str]:
 
 
 def _drop_incar_tags(text: str, tags: set[str]) -> str:
-    """Remove every assignment of ``tags`` from INCAR text, keeping all other content."""
+    """Remove every assignment of ``tags`` from INCAR text, keeping all other content.
+
+    A dropped value continued with a backslash ends at the first ``;`` of the next line; the
+    statements after that ``;`` are separate assignments and are kept.
+    """
     kept: list[str] = []
-    dropping_continuation = False
+    in_dropped_value = False
     for line in text.splitlines():
-        statements, continues = _incar_statements(line)
-        if dropping_continuation:
-            dropping_continuation = continues
-            continue
-        remaining = [s for s in statements if _incar_tag(s) not in tags]
-        if len(remaining) == len(statements):
+        parts, continues = _incar_statements(line)
+        statements = parts[1:] if in_dropped_value else parts
+        present = [s for s in statements if s.strip()]
+        remaining = [s for s in present if _incar_tag(s) not in tags]
+        changed = in_dropped_value or len(remaining) != len(present)
+        # The backslash belongs to the last part: a dropped tag, or the dropped value itself.
+        if statements:
+            in_dropped_value = continues and _incar_tag(statements[-1]) in tags
+        else:
+            in_dropped_value = continues
+        if not changed:
             kept.append(line)
-            continue
-        dropping_continuation = continues and _incar_tag(statements[-1]) in tags
-        if remaining:
+        elif remaining:
             kept.append(";".join(remaining).rstrip())
     return "\n".join(kept)
 
