@@ -129,27 +129,31 @@ def test_spin_spiral_runs_one_generalized_bloch_job(tmp_path):
     )
     assert (incar["QSPIRAL"], incar["LZEROZ"], incar["ISYM"]) == ("0 0.25 0", ".TRUE.", -1)
     # POSCAR order Fe(10) Fe(20) Fe(30) Fe(40) O(50); every atom at fractional y = 0.5 is
-    # an eighth of a turn on.
+    # an eighth of a turn on for q = (0, 1/4, 0).
     magmom = np.asarray(incar["MAGMOM"].split(), dtype=float).reshape(5, 3)
     root2 = math.sqrt(2)
-    assert np.allclose(
-        magmom,
-        (
-            (2, 0, 0),
-            (root2, root2, 0),
-            (2, 0, 0),
-            (root2, root2, 0),
-            (0.05 * root2, 0.05 * root2, 0),
-        ),
-        atol=1e-9,
+    phased = (
+        (2, 0, 0),
+        (root2, root2, 0),
+        (2, 0, 0),
+        (root2, root2, 0),
+        (0.05 * root2,) * 2 + (0,),
     )
+    assert np.allclose(magmom, phased, atol=1e-9)
 
     assert json.loads(json.dumps(evidence)) == evidence
     assert evidence["energy_eV"] == -41.5
     assert evidence["q_vector_reciprocal_lattice"] == [0.0, 0.25, 0.0]
     assert evidence["spin_frame"]["z_axis"] == [0.0, 0.0, 1.0]
     assert evidence["atom_ids"] == [10, 20, 30, 40, 50]
-    assert evidence["site_moment_vectors_muB"] == returned[[1, 2, 3, 4, 0]].tolist()
+    assert evidence["site_moment_vectors_rotating_frame_muB"] == returned[[1, 2, 3, 4, 0]].tolist()
+    assert np.allclose(evidence["initial_moment_vectors_muB"], phased, atol=1e-9)
+    # VASP prints the rotating frame; the moment at an atom is that turned by 2*pi*q.tau.
+    assert np.allclose(
+        evidence["site_moment_vectors_muB"],
+        ((2.2, 0, 0), (0, 1.5 * root2, 0), (2.1, 0, 0), (0, 1.4 * root2, 0), (0, 0, 0)),
+        atol=1e-12,
+    )
 
 
 @pytest.mark.parametrize(

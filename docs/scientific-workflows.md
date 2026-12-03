@@ -139,8 +139,10 @@ translating them into collinear inputs.
 - Spin spiral: one generalized-Bloch run of the magnetic unit cell with the spinor binary
   (`LSPIRAL`, `QSPIRAL` in reciprocal-lattice units, `LZEROZ`, `ISYM = -1`). The INCAR
   template must set `ENINI`, with `ENCUT` above it. Moments start in the plane normal to
-  the rotation axis at the angle `2*pi*q.tau + phase_origin`, and are reported in the
-  spiral's spin frame, whose z axis is the rotation axis. Spin-orbit coupling is refused.
+  the rotation axis at the angle `2*pi*q.tau + phase_origin`, in the spiral's spin frame,
+  whose z axis is the rotation axis. VASP prints site moments in the frame rotating with
+  the spiral; the evidence reports them as printed and turned back to the moment at each
+  atom. Spin-orbit coupling is refused.
 - DLM: an ensemble of collinear runs with seeded up/down patterns balanced per species. The
   reported free energy is the ensemble mean energy minus `T` times the ideal mixing entropy
   `k_B ln 2` per moment. It is an Ising-like estimate from a finite sample, not a

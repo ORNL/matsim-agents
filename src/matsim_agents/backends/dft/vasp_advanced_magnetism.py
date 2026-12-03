@@ -7,8 +7,12 @@ Spin spiral: one generalized-Bloch run (``LSPIRAL``, ``QSPIRAL`` in reciprocal-l
 of the magnetic unit cell with the spinor binary. VASP rotates the in-plane (x, y) spin
 components about spin z, and without spin-orbit coupling spin space is decoupled from the
 lattice, so the requested rotation axis fixes only the frame in which the moments are
-reported: spin z is the rotation axis. Atom ``i`` at fractional position ``tau_i`` starts
-in-plane at the angle ``2*pi*q.tau_i + phase_origin``.
+reported: spin z is the rotation axis. ``MAGMOM`` holds the moment at each atom of the cell,
+so atom ``i`` at fractional position ``tau_i`` starts in-plane at ``2*pi*q.tau_i +
+phase_origin``. VASP prints site moments in the frame that rotates with the spiral (the
+cell-periodic part of the magnetization); the evidence reports them as printed and turned
+back by ``2*pi*q.tau_i`` to the moment at the atom. Checked against VASP 6.6.1: this start
+converges to the energy of the explicit supercell, a start without the phase does not.
 
 DLM: an ensemble of collinear runs with seeded random up/down moment patterns that are
 balanced per species. The returned free energy is the ensemble mean energy minus ``T`` times
@@ -68,8 +72,8 @@ def _require_finished(result: DFTResult, what: str) -> None:
         )
 
 
-def spiral_initial_vectors(atoms: Any, request: Any) -> tuple[tuple[float, float, float], ...]:
-    """In-plane starting moments, ordered like ``request.atom_ids``, in the spiral's spin frame."""
+def _spiral_angles(atoms: Any, request: Any) -> list[float]:
+    """The spiral's turn ``2*pi*q.tau`` at each atom, ordered like ``request.atom_ids``."""
     scaled = dict(
         zip(
             (int(i) for i in atoms.arrays["atom_id"]),
@@ -78,11 +82,27 @@ def spiral_initial_vectors(atoms: Any, request: Any) -> tuple[tuple[float, float
         )
     )
     q = np.asarray(request.q_vector_reciprocal_lattice, dtype=float)
-    vectors = []
-    for atom_id, magnitude in zip(request.atom_ids, request.moment_magnitudes_muB, strict=True):
-        angle = 2.0 * math.pi * float(q @ scaled[atom_id]) + request.phase_origin_rad
-        vectors.append((magnitude * math.cos(angle), magnitude * math.sin(angle), 0.0))
-    return tuple(vectors)
+    return [2.0 * math.pi * float(q @ scaled[atom_id]) for atom_id in request.atom_ids]
+
+
+def _turned(vector: Any, angle: float) -> tuple[float, float, float]:
+    """``vector`` rotated by ``angle`` about spin z."""
+    x, y, z = (float(value) for value in vector)
+    cos, sin = math.cos(angle), math.sin(angle)
+    return (cos * x - sin * y, sin * x + cos * y, z)
+
+
+def spiral_initial_vectors(atoms: Any, request: Any) -> tuple[tuple[float, float, float], ...]:
+    """Starting moments at the atoms of the cell, ordered like ``request.atom_ids``.
+
+    Spin frame of the spiral: in-plane at the angle ``2*pi*q.tau + phase_origin``.
+    """
+    return tuple(
+        _turned((magnitude, 0.0, 0.0), angle + request.phase_origin_rad)
+        for magnitude, angle in zip(
+            request.moment_magnitudes_muB, _spiral_angles(atoms, request), strict=True
+        )
+    )
 
 
 def dlm_sign_patterns(request: Any) -> list[tuple[int, ...]]:
@@ -173,6 +193,7 @@ class VASPAdvancedMagnetismBackend:
             )
         )
         axis = np.asarray(request.rotation_axis, dtype=float)
+        rotating = [by_id[atom_id] for atom_id in request.atom_ids]
         return {
             "backend": self.name,
             "kind": "spin_spiral",
@@ -189,7 +210,11 @@ class VASPAdvancedMagnetismBackend:
                 "note": "moments are in the spiral's spin frame; z is the rotation axis",
             },
             "initial_moment_vectors_muB": [list(vector) for vector in vectors],
-            "site_moment_vectors_muB": [by_id[atom_id] for atom_id in request.atom_ids],
+            "site_moment_vectors_rotating_frame_muB": rotating,
+            "site_moment_vectors_muB": [
+                list(_turned(vector, angle))
+                for vector, angle in zip(rotating, _spiral_angles(atoms, request), strict=True)
+            ],
         }
 
     def execute_dlm(self, request: Any) -> dict:
