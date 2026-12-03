@@ -73,14 +73,31 @@ def _incar_tag(statement: str) -> str | None:
 
 
 def parse_incar_assignments(text: str) -> dict[str, str]:
-    """Return ``{TAG: value}`` for INCAR text; tags are upper-cased and a later one replaces."""
+    """Return ``{TAG: value}`` for INCAR text; tags are upper-cased and a later one replaces.
+
+    A statement ending in a backslash continues with the first ``;``-separated part of the next
+    line; the parts are joined with one space and the backslash is not part of the value.
+    """
     values: dict[str, str] = {}
+    pending: str | None = None  # statement still waiting for its continuation
     for line in text.splitlines():
-        for statement in _incar_statements(line)[0]:
-            tag = _incar_tag(statement)
-            if tag:
-                values[tag] = statement.split("=", 1)[1].strip()
+        parts, continues = _incar_statements(line)
+        if pending is not None:
+            parts[0] = f"{pending} {parts[0].strip()}"
+            pending = None
+        if continues:
+            pending = parts.pop().rstrip()[:-1].rstrip()
+        _record_incar_statements(values, parts)
+    if pending is not None:
+        _record_incar_statements(values, [pending])
     return values
+
+
+def _record_incar_statements(values: dict[str, str], statements: list[str]) -> None:
+    for statement in statements:
+        tag = _incar_tag(statement)
+        if tag:
+            values[tag] = statement.split("=", 1)[1].strip()
 
 
 def _drop_incar_tags(text: str, tags: set[str]) -> str:
