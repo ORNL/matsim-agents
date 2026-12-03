@@ -31,10 +31,10 @@ cat > pw.in <<EOF
 /
 &SYSTEM
   ibrav = 0
-  nat = 2
+  nat = 8
   ntyp = 1
-  ecutwfc = 20
-  ecutrho = 160
+  ecutwfc = 40
+  ecutrho = 320
   occupations = 'fixed'
 /
 &ELECTRONS
@@ -44,16 +44,22 @@ ATOMIC_SPECIES
   Si 28.0850 Si_r.upf
 
 CELL_PARAMETERS angstrom
-  0.0000000000  2.7500000000  2.7500000000
-  2.7500000000  0.0000000000  2.7500000000
-  2.7500000000  2.7500000000  0.0000000000
+  5.5000000000  0.0000000000  0.0000000000
+  0.0000000000  5.5000000000  0.0000000000
+  0.0000000000  0.0000000000  5.5000000000
 
-ATOMIC_POSITIONS angstrom
-  Si 0.0000000000 0.0000000000 0.0000000000
-  Si 1.4250000000 1.3450000000 1.3950000000
+ATOMIC_POSITIONS crystal
+  Si 0.00 0.00 0.00
+  Si 0.00 0.50 0.50
+  Si 0.50 0.00 0.50
+  Si 0.50 0.50 0.00
+  Si 0.25 0.25 0.25
+  Si 0.25 0.75 0.75
+  Si 0.75 0.25 0.75
+  Si 0.75 0.75 0.25
 
 K_POINTS automatic
-  2 2 2  0 0 0
+  6 6 6  0 0 0
 EOF
 
 module reset
@@ -69,13 +75,15 @@ module load cray-fftw
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-7}"
 export OMP_TARGET_OFFLOAD=MANDATORY
 export MPICH_GPU_SUPPORT_ENABLED=1
+source "${REPO}/deployments/common/qe_gpu_telemetry.sh"
+export MATSIM_QE_GPU_TELEMETRY_DIR="${WORK_DIR}/gpu-telemetry"
 
 echo "QE GPU smoke test on $(hostname), job ${SLURM_JOB_ID:-local}"
 echo "pw.x: ${PW_BIN}"
 echo "GPU offload: mandatory; MPI ranks: 8; OpenMP threads/rank: ${OMP_NUM_THREADS}"
-srun -N1 -n8 -c"${OMP_NUM_THREADS}" --threads-per-core=1 --cpu-bind=cores \
-  --gpus-per-node=8 --gpu-bind=closest \
-  "${PW_BIN}" -in pw.in > pw.out
+qe_gpu_telemetry_exec frontier "${MATSIM_QE_GPU_TELEMETRY_DIR}/pw-smoke.log" \
+  srun -N1 -n8 -c"${OMP_NUM_THREADS}" --threads-per-core=1 --cpu-bind=cores \
+  --gpus-per-node=8 --gpu-bind=closest "${PW_BIN}" -in pw.in > pw.out
 
 grep -q 'convergence has been achieved' pw.out
 grep -q '^!' pw.out

@@ -75,6 +75,27 @@ def test_requested_states_only_in_configured_order():
     assert [c.metadata["magnetic_state"] for c in out] == ["antiferromagnetic", "nonmagnetic"]
 
 
+def test_requested_collinear_alternatives_are_labeled_and_metadata_matches():
+    atoms = _cell(["Cr", "Cr", "W", "W"])
+    survey = SURVEY.model_copy(update={"alternative_states": 2})
+    cfg = ALMagnetismConfig(
+        survey=survey,
+        states=["nonmagnetic"],
+        nn_cutoff_A=bcc_nn_cutoff(A),
+    )
+
+    out = expand_magnetic_states([Candidate(candidate_id="c-alt", atoms=atoms)], cfg)
+
+    assert len(out) == 3
+    assert [candidate.metadata["magnetic_state"] for candidate in out] == [
+        "nonmagnetic",
+        "custom_collinear",
+        "custom_collinear",
+    ]
+    assert all(candidate.metadata["magnetic_alternative_states_labeled"] == 2 for candidate in out)
+    assert all(candidate.metadata["magnetic_enumeration_complete"] for candidate in out)
+
+
 def test_candidate_with_a_magnetic_state_is_not_expanded_again():
     atoms = _cell(["Cr", "Cr", "W", "W"])
     (first, *_) = expand_magnetic_states([Candidate(candidate_id="c3", atoms=atoms)], _cfg())

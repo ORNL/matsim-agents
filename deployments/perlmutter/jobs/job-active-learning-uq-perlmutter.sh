@@ -49,7 +49,9 @@ fi
 
 RUN_DIR=$RUNS_ROOT/active-learning-uq-${SLURM_JOB_ID:-$$}
 OUTPUT_DIR=$RUN_DIR/outputs
+export MATSIM_QE_GPU_TELEMETRY_DIR="$RUN_DIR/qe-gpu-telemetry"
 mkdir -p "$RUN_DIR" "$OUTPUT_DIR"
+mkdir -p "$MATSIM_QE_GPU_TELEMETRY_DIR"
 
 # ── modules & venv (HydraGNN-aligned stack) ──────────────────────────────────
 source "$REPO/deployments/perlmutter/setup/perlmutter-module-stack.sh"

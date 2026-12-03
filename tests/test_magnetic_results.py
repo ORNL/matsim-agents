@@ -13,7 +13,9 @@ from matsim_agents.science.magnetism.results import (
     compare_with_request,
     parse_qe_magnetic_output,
     result_from_moments,
+    result_from_vectors,
     spin_reversed_equivalent,
+    validate_magnetic_result,
 )
 
 A = 2.87
@@ -77,6 +79,25 @@ def test_noncollinear_output_is_not_classified_as_collinear():
     assert res.magnetism_model == "noncollinear"
     assert res.local_moments_muB == ()
     assert classify_moments(res) == "insufficient_evidence"
+
+
+def test_vector_magnetic_results_are_validated_and_keep_atoms_explicit():
+    result = result_from_vectors(
+        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+        (0, 1),
+        magnetism_model="noncollinear",
+    )
+    assert validate_magnetic_result(result).local_magnetic_vectors_muB == (
+        (1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+    )
+    assert classify_moments(result) == "insufficient_evidence"
+
+    with pytest.raises(ValueError, match="same length"):
+        validate_magnetic_result(result_from_vectors(((1.0, 0.0, 0.0),), (0, 1)))
+    for malformed in ((1.0, 0.0), (1.0, 0.0, 0.0, 0.0)):
+        with pytest.raises(ValueError, match="exactly three components"):
+            result_from_vectors((malformed,), (0,))
 
 
 def test_not_converged_and_missing_sites():

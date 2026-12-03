@@ -29,6 +29,7 @@ QE_PREFIX="${QE_PREFIX:-${REPO}/external/quantum-espresso}"
 NEB_BIN="${NEB_BIN:-${QE_PREFIX}/install-gpu/bin/neb.x}"
 PSEUDO_DIR="${MATSIM_PSEUDO_DIR:-${PROJ}/cache/pseudopotentials/sssp-1.3.0-pbe-precision}"
 WORK_DIR="${NEB_SMOKE_DIR:-${REPO}/.hpc-build/frontier/neb-escalation-smoke/${SLURM_JOB_ID:-local}}"
+export MATSIM_QE_GPU_TELEMETRY_DIR="${WORK_DIR}/qe-gpu-telemetry"
 RANKS="${NEB_SMOKE_RANKS:-8}"
 THREADS="${OMP_NUM_THREADS:-7}"
 LAUNCHER="${REPO}/deployments/frontier/launchers/_qe-neb-step-frontier.sh"
@@ -38,7 +39,7 @@ PYTHON="${REPO}/.venv/bin/python"
 [[ -f "${LAUNCHER}" ]] || { echo "launcher not found: ${LAUNCHER}" >&2; exit 2; }
 [[ -x "${PYTHON}" ]] || { echo "python not found: ${PYTHON}" >&2; exit 2; }
 [[ -d "${PSEUDO_DIR}" ]] || { echo "pseudopotential dir not found: ${PSEUDO_DIR}" >&2; exit 2; }
-mkdir -p "${WORK_DIR}"
+mkdir -p "${WORK_DIR}" "${MATSIM_QE_GPU_TELEMETRY_DIR}"
 
 echo "NEB escalation smoke on $(hostname), job ${SLURM_JOB_ID:-local}"
 echo "neb.x: ${NEB_BIN}"

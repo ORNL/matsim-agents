@@ -49,6 +49,7 @@ from matsim_agents.backends.dft.qe_convergence import (
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file, sha256_json
+from matsim_agents.core.methods import method_signature
 from matsim_agents.core.restart import KeyedResultLog
 from matsim_agents.core.yamlio import load_yaml_mapping
 from matsim_agents.science.magnetism.generators import bcc_afm
@@ -671,6 +672,17 @@ def report(
         "config_hash": config.config_hash,
         "pseudo_manifest_sha256": manifest_sha,
         "functional": base.functional,
+        "method_signature": method_signature(
+            {
+                "backend": "qe",
+                "functional": base.functional,
+                "pseudopotentials": base.pseudopotentials,
+                "pseudo_manifest": base.pseudo_manifest,
+                "hubbard_u_eV": dict(base.hubbard_u_eV),
+                "hubbard_manifold": dict(base.hubbard_manifold),
+                "hubbard_projector": base.hubbard_projector,
+            }
+        ),
         "case_structure_sha256": {
             case.name: sha256_file(Path(case.structure)) for case in config.cases
         },
@@ -774,10 +786,18 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config(args.config)
     submitter = None
     if args.stage == "submit":
+        if config.label == SOFTWARE_ONLY:
+            parser.error(
+                "software verification only convergence config cannot be submitted for production"
+            )
         if not args.job_manifest:
             parser.error("submit needs --job-manifest")
         submitter = slurm_submitter(config, args.job_manifest)
     if args.stage == "retry":
+        if config.label == SOFTWARE_ONLY:
+            parser.error(
+                "software verification only convergence config cannot be retried for production"
+            )
         if not args.job_manifest:
             parser.error("retry needs --job-manifest")
         ended_run_keys(config, args.job_manifest)  # refresh states first

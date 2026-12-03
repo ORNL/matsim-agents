@@ -63,6 +63,7 @@ run_diagnostic() {
   local mode_dir="${RUN_DIR}/${mode}"
   local test_suite="${mode_dir}/test-suite"
   local diagnostic_id="${PBS_JOBID//[^A-Za-z0-9_-]/_}"
+  local test_id="epw2-${mode}-${diagnostic_id}"
   local test_rc
   local telemetry_pid
 
@@ -81,7 +82,7 @@ run_diagnostic() {
   if python3 "${SOURCE_TEST_SUITE}/testcode/bin/testcode.py" --verbose \
     --jobconfig="${test_suite}/jobconfig" \
     --category=epw_mob_polar \
-    --test-id="epw2-${mode}-${diagnostic_id}" \
+    --test-id="${test_id}" \
     --job-option 'epw_mob_polar/' inputs_args "('epw2.in','3')" \
     2>&1 | tee "${mode_dir}/epw-test.log"; then
     test_rc=0
@@ -90,6 +91,24 @@ run_diagnostic() {
   fi
   kill "${telemetry_pid}" 2>/dev/null || true
   wait "${telemetry_pid}" 2>/dev/null || true
+  if [[ "${mode}" == MANDATORY && "${test_rc}" -eq 0 ]]; then
+    shopt -s nullglob
+    local epw_logs=("${test_suite}/epw_mob_polar"/test.err."${test_id}".inp=epw*.in.args=*)
+    shopt -u nullglob
+    [[ "${#epw_logs[@]}" -gt 0 ]] || {
+      echo "No EPW stage logs found to verify GPU kernel execution" >&2
+      return 1
+    }
+    for log in "${epw_logs[@]}"; do
+      local kernels
+      kernels=$(grep -c 'Executed kernel entry .* on device' "${log}" || true)
+      echo "$(basename "${log}"): ${kernels} GPU kernels executed"
+      [[ "${kernels}" -gt 0 ]] || {
+        echo "EPW mandatory-offload stage ran without GPU kernels: ${log}" >&2
+        return 1
+      }
+    done
+  fi
   echo "QE epw2 diagnostic mode=${mode} testcode_status=${test_rc}"
   return "${test_rc}"
 }

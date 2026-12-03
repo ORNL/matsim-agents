@@ -99,32 +99,30 @@ def survey_configurations(
     except ValueError:
         if not omit_impossible_antiferromagnetic:
             raise
-        alternatives = (
-            gen.seeded_collinear_alternatives(
+        alternatives, _ = (
+            gen.enumerate_bounded_collinear_states(
                 parent,
                 structure_id,
                 moments,
-                n=survey.alternative_states,
-                seed=survey.seed,
+                limit=survey.alternative_states,
             )
             if survey.alternative_states
-            else []
+            else ([], False)
         )
         return [
             nonmagnetic,
             _with_polarization(ferromagnetic, survey),
             *[_with_polarization(config, survey) for config in alternatives],
         ]
-    alternatives = (
-        gen.seeded_collinear_alternatives(
+    alternatives, _ = (
+        gen.enumerate_bounded_collinear_states(
             parent,
             structure_id,
             moments,
-            n=survey.alternative_states,
-            seed=survey.seed,
+            limit=survey.alternative_states,
         )
         if survey.alternative_states
-        else []
+        else ([], False)
     )
     return [
         nonmagnetic,

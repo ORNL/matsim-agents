@@ -19,6 +19,10 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="${REPO:-$(cd "${SCRIPT_DIR}/../../.." && pwd)}"
+export REPO
+
 if [[ $# -lt 6 ]]; then
   echo "Usage: $0 <work_dir> <pw_bin> <input_file> <nodes> <ranks_per_node> <threads_per_rank>" >&2
   exit 2
@@ -103,7 +107,7 @@ fi
 echo "[qe-step] srun ${STEP_SHARE[*]} -N ${NNODES} -n ${TOTAL_RANKS} -c ${THREADS_PER_RANK}" \
   "${GPU_ARGS[*]} ${STEP_ENV[*]} ${PW_BIN} -in ${INPUT}"
 echo "[step] gpu_args=${GPU_ARGS[*]} placed_devices=${MATSIM_DEVICE_MASK:-all}"
-exec srun \
+RUNNER=(srun \
   "${STEP_SHARE[@]}" \
   "${NODE_ARGS[@]}" \
   -N "${NNODES}" \
@@ -111,4 +115,11 @@ exec srun \
   -c "${THREADS_PER_RANK}" \
   "${GPU_ARGS[@]}" \
   "${STEP_ENV[@]}" \
-  "${PW_BIN}" -in "${INPUT}"
+  "${PW_BIN}" -in "${INPUT}")
+if [[ -n "${MATSIM_QE_GPU_TELEMETRY_DIR:-}" ]]; then
+  source "${REPO}/deployments/common/qe_gpu_telemetry.sh"
+  telemetry_log="${MATSIM_QE_GPU_TELEMETRY_DIR}/pw-${SLURM_JOB_ID:-local}-${BASHPID}.log"
+  qe_gpu_telemetry_exec frontier "${telemetry_log}" "${RUNNER[@]}"
+else
+  "${RUNNER[@]}"
+fi

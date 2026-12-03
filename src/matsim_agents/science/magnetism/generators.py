@@ -14,7 +14,7 @@ from ase import Atoms
 from ase.neighborlist import neighbor_list
 
 from matsim_agents.core.seeding import numpy_rng
-from matsim_agents.science.magnetism.config import MagneticConfiguration
+from matsim_agents.science.magnetism.config import MagneticConfiguration, MagneticMode
 
 Sublattices = Mapping[int, str]
 
@@ -48,7 +48,7 @@ def _label_groups(
 def _build(
     atoms: Atoms,
     structure_id: str,
-    mode: str,
+    mode: MagneticMode,
     moments_by_id: Mapping[int, float],
     subs_by_id: Mapping[int, str],
     *,
@@ -310,3 +310,179 @@ def seeded_collinear_alternatives(
             seen.add(key)
             out.append(cfg)
     return out
+
+
+def _magnetic_symmetry_permutations(
+    atoms: Atoms,
+    magnetic_atom_ids: Sequence[int],
+    *,
+    symprec_A: float,
+) -> list[tuple[int, ...]]:
+    """Site permutations preserving the periodic structure and magnetic species."""
+    identity = tuple(range(len(magnetic_atom_ids)))
+    if not atoms.pbc.all() or len(magnetic_atom_ids) < 2:
+        return [identity]
+
+    import spglib
+
+    fractional = atoms.get_scaled_positions(wrap=True)
+    symmetry = spglib.get_symmetry(
+        (atoms.cell.array, fractional, atoms.numbers),
+        symprec=symprec_A,
+    )
+    if symmetry is None:
+        raise ValueError("spglib could not determine crystal symmetry for magnetic enumeration")
+
+    id_to_index = {atom_id: index for index, atom_id in enumerate(_atom_ids(atoms))}
+    magnetic_indices = [id_to_index[atom_id] for atom_id in magnetic_atom_ids]
+    magnetic_position = {atom_index: i for i, atom_index in enumerate(magnetic_indices)}
+    permutations: set[tuple[int, ...]] = set()
+    for rotation, translation in zip(symmetry["rotations"], symmetry["translations"], strict=True):
+        permutation: list[int] = []
+        valid = True
+        for magnetic_index in magnetic_indices:
+            transformed = rotation @ fractional[magnetic_index] + translation
+            same_species = np.flatnonzero(atoms.numbers == atoms.numbers[magnetic_index])
+            delta = fractional[same_species] - transformed
+            delta -= np.rint(delta)
+            cartesian = delta @ atoms.cell.array
+            distances = np.linalg.norm(cartesian, axis=1)
+            nearest = int(np.argmin(distances))
+            target_index = int(same_species[nearest])
+            if distances[nearest] > symprec_A or target_index not in magnetic_position:
+                valid = False
+                break
+            permutation.append(magnetic_position[target_index])
+        if valid and len(set(permutation)) == len(magnetic_indices):
+            permutations.add(tuple(permutation))
+    if not permutations:
+        raise ValueError("crystal symmetry did not yield a valid magnetic-site permutation")
+    return sorted(permutations)
+
+
+def _magnetic_orbit_key(
+    signs: tuple[int, ...], permutations: Sequence[tuple[int, ...]]
+) -> tuple[int, ...]:
+    representatives: list[tuple[int, ...]] = []
+    for permutation in permutations:
+        mapped = [0] * len(signs)
+        for source, target in enumerate(permutation):
+            mapped[target] = signs[source]
+        representatives.append(tuple(mapped))
+        representatives.append(tuple(-value for value in mapped))
+    return min(representatives)
+
+
+def _symmetry_distinct_magnetic_states(
+    permutations: Sequence[tuple[int, ...]],
+) -> int:
+    """Burnside count modulo crystal symmetry and global spin reversal."""
+    n_sites = len(permutations[0])
+    fixed_collinear = 0
+    fixed_reversed = 0
+    for permutation in permutations:
+        visited: set[int] = set()
+        cycle_lengths: list[int] = []
+        for start in range(n_sites):
+            if start in visited:
+                continue
+            current = start
+            length = 0
+            while current not in visited:
+                visited.add(current)
+                length += 1
+                current = permutation[current]
+            cycle_lengths.append(length)
+        choices = 1 << len(cycle_lengths)
+        fixed_collinear += choices
+        if all(length % 2 == 0 for length in cycle_lengths):
+            fixed_reversed += choices
+    orbit_count = (fixed_collinear + fixed_reversed) // (2 * len(permutations))
+    return max(1, orbit_count)
+
+
+def enumerate_bounded_collinear_states(
+    atoms: Atoms,
+    structure_id: str,
+    magnitudes: Mapping[str, float],
+    *,
+    limit: int,
+    symprec_A: float = 1e-5,
+) -> tuple[list[MagneticConfiguration], bool]:
+    """Enumerate symmetry-distinct collinear sign assignments, capped by ``limit``.
+
+    Crystal symmetry and global spin reversal are quotiented out. Symmetry class count is
+    computed with Burnside's lemma; iteration is bounded even when the complete state space is
+    too large to materialize.
+    """
+    if limit < 1 or not math.isfinite(symprec_A) or symprec_A <= 0:
+        raise ValueError("limit and symprec_A must be positive")
+    ids = _atom_ids(atoms)
+    symbols = atoms.get_chemical_symbols()
+    if any(not math.isfinite(float(value)) or float(value) < 0 for value in magnitudes.values()):
+        raise ValueError("magnetic moment magnitudes must be finite and nonnegative")
+    magnetic = [
+        atom_id
+        for atom_id, symbol in zip(ids, symbols, strict=True)
+        if magnitudes.get(symbol, 0.0) > 0
+    ]
+    if not magnetic:
+        return ([nonmagnetic(atoms, structure_id)], True)
+
+    sym_of = dict(zip(ids, symbols, strict=True))
+    if any(
+        not math.isfinite(magnitudes[sym_of[atom_id]]) or magnitudes[sym_of[atom_id]] <= 0
+        for atom_id in magnetic
+    ):
+        raise ValueError("magnetic moment magnitudes must be finite and positive")
+    permutations = _magnetic_symmetry_permutations(
+        atoms,
+        magnetic,
+        symprec_A=symprec_A,
+    )
+    n_orbits = _symmetry_distinct_magnetic_states(permutations)
+    n_raw = 1 << (len(magnetic) - 1)
+    search_budget = min(
+        n_raw,
+        max(128, limit * max(8, 2 * len(permutations))),
+    )
+    seen: set[tuple[int, ...]] = set()
+    out: list[MagneticConfiguration] = []
+    for assignment in range(search_budget):
+        signs = (1,) + tuple(
+            -1 if assignment & (1 << bit) else 1 for bit in range(len(magnetic) - 1)
+        )
+        key = _magnetic_orbit_key(signs, permutations)
+        if key in seen:
+            continue
+        seen.add(key)
+        moments = {
+            atom_id: sign * float(magnitudes[sym_of[atom_id]])
+            for atom_id, sign in zip(magnetic, key, strict=True)
+        }
+        cfg = custom_collinear(atoms, structure_id, moments)
+        cfg = cfg.model_copy(
+            update={
+                "generation_method": "bounded_exact_collinear_enumeration",
+                "provenance": {
+                    **cfg.provenance,
+                    "symmetry_distinct_state_count": n_orbits,
+                    "search_budget_assignments": search_budget,
+                },
+            }
+        )
+        out.append(cfg)
+        if len(out) >= limit:
+            break
+    complete = len(out) == n_orbits
+    return [
+        cfg.model_copy(
+            update={
+                "provenance": {
+                    **cfg.provenance,
+                    "enumeration_complete": complete,
+                }
+            }
+        )
+        for cfg in out
+    ], complete

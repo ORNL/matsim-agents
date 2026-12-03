@@ -28,12 +28,13 @@ MAGNETISM_LIMITATION = (
     "triplet O2, are therefore only as good as the chosen state."
 )
 CHARGE_LIMITATION = (
-    "Only neutral defects are treated: charged defects need Fermi-level referencing and "
-    "finite-size electrostatic corrections, which are not implemented."
+    "Charged-defect energies require explicit Fermi-level, band-edge and finite-size "
+    "electrostatic evidence; isotropic Makov-Payne and caller-supplied potential alignment "
+    "are supported, while anisotropic higher-order corrections are not generated."
 )
 FINITE_SIZE_LIMITATION = (
-    "Neutral-defect energies use the supplied periodic supercell; no elastic/image correction "
-    "or supercell-size extrapolation is applied."
+    "neutral-defect finite-size corrections require caller-supplied supercell evidence; "
+    "linear E(infinity)+A/L extrapolation is supported but elastic/image tensors are not generated."
 )
 THERMAL_LIMITATION = (
     "Static defect energies do not include vibrational free energy, zero-point energy or "

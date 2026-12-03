@@ -26,6 +26,8 @@ from matsim_agents.cli import (  # noqa: E402, F401, I001  (register commands)
     system,
     config_tools,
     tools,
+    thermodynamics,
+    numerical_convergence,
 )
 from matsim_agents.cli._app import app  # noqa: E402
 

@@ -16,6 +16,8 @@ PROJ="$(dirname "${REPO}")"
 VENV=$REPO/.venv
 RUNS_ROOT="${RUNS_ROOT:-${PROJ}/runs}"
 RUN_DIR="${RUNS_ROOT}/portability/frontier-${SLURM_JOB_ID:-$$}"
+export MATSIM_QE_GPU_TELEMETRY_DIR="${RUN_DIR}/qe-gpu-telemetry"
+mkdir -p "${MATSIM_QE_GPU_TELEMETRY_DIR}"
 QUALIFICATION="${MATSIM_PORTABILITY_QUALIFICATION:-contract}"
 ARGS=(--facility frontier --suite all --backend qe --execute
   --qualification "${QUALIFICATION}" --output "${RUN_DIR}")

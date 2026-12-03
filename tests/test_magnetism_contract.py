@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from ase.build import bulk
 
+from matsim_agents.science.magnetism.advanced import DLMEnsembleRequest, SpinSpiralRequest
 from matsim_agents.science.magnetism.config import (
     MagneticConfiguration,
     qe_polarization_from_moment,
@@ -100,10 +101,66 @@ def test_group_must_not_mix_assignments():
 
 
 def test_unsupported_magnetism_is_rejected_explicitly():
-    for kind in ("noncollinear", "spin_orbit", "spin_spiral", "dlm"):
+    for kind in ("spin_spiral", "dlm", "disordered_local_moment"):
         with pytest.raises(ValueError, match="not supported"):
             reject_unsupported(kind)
     reject_unsupported("collinear")
+    reject_unsupported("noncollinear")
+    reject_unsupported("spin_orbit")
+
+
+def test_vector_magnetism_models_require_explicit_vectors():
+    for model in ("noncollinear", "spin_orbit"):
+        base = _config("custom_collinear", [1.0]).model_dump()
+        base.update(
+            {
+                "magnetism_model": model,
+                "initial_moment_vectors_muB": ((1.0, 0.0, 0.0),),
+            }
+        )
+        assert MagneticConfiguration.model_validate(base).magnetism_model == model
+
+        missing = dict(base)
+        missing.pop("initial_moment_vectors_muB")
+        with pytest.raises(ValueError, match="initial_moment_vectors_muB"):
+            MagneticConfiguration.model_validate(missing)
+
+        wrong_spin = dict(base)
+        wrong_spin["spin_polarized"] = False
+        with pytest.raises(ValueError, match="spin_polarized=True"):
+            MagneticConfiguration.model_validate(wrong_spin)
+
+
+def test_spin_spiral_and_dlm_requests_are_explicit_but_not_executable():
+    spiral = SpinSpiralRequest(
+        structure_id="s1",
+        method_signature="qe:test",
+        atom_ids=(0, 1),
+        moment_magnitudes_muB=(2.0, 2.0),
+        q_vector_reciprocal_lattice=(0.0, 0.25, 0.0),
+        rotation_axis=(0.0, 0.0, 1.0),
+    )
+    dlm = DLMEnsembleRequest(
+        structure_id="s1",
+        method_signature="qe:test",
+        atom_ids=(0, 1),
+        species=("Fe", "Fe"),
+        moment_magnitudes_muB=(2.0, 2.0),
+        temperature_K=600.0,
+        n_configurations=32,
+        seed=7,
+    )
+    assert SpinSpiralRequest.model_validate_json(spiral.model_dump_json()) == spiral
+    assert DLMEnsembleRequest.model_validate_json(dlm.model_dump_json()) == dlm
+    with pytest.raises(NotImplementedError, match="no numerically qualified backend"):
+        spiral.require_backend_support()
+    with pytest.raises(NotImplementedError, match="no qualified backend"):
+        dlm.require_backend_support()
+
+    with pytest.raises(ValueError, match="q-vector must be nonzero"):
+        SpinSpiralRequest.model_validate(
+            {**spiral.model_dump(), "q_vector_reciprocal_lattice": (0.0, 0.0, 0.0)}
+        )
 
 
 def test_json_round_trip_preserves_everything():

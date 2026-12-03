@@ -13,6 +13,7 @@ Where to start:
 Results are evaluated starting states, never a claim of the global magnetic ground state.
 """
 
+from matsim_agents.science.magnetism.advanced import DLMEnsembleRequest, SpinSpiralRequest
 from matsim_agents.science.magnetism.config import (
     MAGNETIC_MODES,
     UNSUPPORTED_MAGNETISM,
@@ -29,6 +30,8 @@ __all__ = [
     "MagneticConfiguration",
     "MagneticMode",
     "QualificationStatus",
+    "DLMEnsembleRequest",
+    "SpinSpiralRequest",
     "qe_polarization_from_moment",
     "reject_unsupported",
 ]

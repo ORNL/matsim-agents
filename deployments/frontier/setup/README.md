@@ -28,7 +28,7 @@ workflow provides a separate model-level tier. The report is saved to
 
 ## Quantum ESPRESSO GPU Smoke Test
 
-Build and install the QE GPU executables, then submit a small Si SCF calculation
+Build and install the QE GPU executables, then submit an 8-atom Si SCF calculation
 with OpenMP offload required (so it fails rather than silently running on CPU):
 
 ```bash
@@ -37,8 +37,11 @@ sbatch deployments/frontier/jobs/job-qe-gpu-smoke-frontier.sh
 ```
 
 The smoke job requires the installed `external/quantum-espresso/install-gpu/bin/pw.x`
-and uses the bundled `Si_r.upf` pseudopotential. Results are written under
-`.hpc-build/frontier/qe-smoke/<job-id>/`.
+and uses the bundled `Si_r.upf` pseudopotential. It records `rocm-smi` GPU
+utilization and memory activity alongside the SCF output, and fails if no
+nonzero GPU activity is observed. Results are written under
+`.hpc-build/frontier/qe-smoke/<job-id>/`; QE launcher-based test jobs record one
+telemetry log per `pw.x` step under their `qe-gpu-telemetry/` directory.
 
 ## LAMMPS
 

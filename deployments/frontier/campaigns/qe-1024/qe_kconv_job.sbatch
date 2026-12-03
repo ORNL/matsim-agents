@@ -24,6 +24,11 @@ module load PrgEnv-cray craype-accel-amd-gfx90a rocm/7.2.0 cray-fftw
 export OMP_NUM_THREADS=7
 export OMP_TARGET_OFFLOAD=MANDATORY
 export MPICH_GPU_SUPPORT_ENABLED=1
+if [[ -n "${SLURM_JOB_ID:-}${MATSIM_QE_GPU_TELEMETRY_REQUIRED:-}" ]]; then
+  source "${REPO}/deployments/common/qe_gpu_telemetry.sh"
+  MATSIM_QE_GPU_TELEMETRY_DIR="${MATSIM_QE_GPU_TELEMETRY_DIR:-${KCONV_DIR}/qe-gpu-telemetry}"
+  mkdir -p "${MATSIM_QE_GPU_TELEMETRY_DIR}"
+fi
 
 NRANKS=$(( SLURM_JOB_NUM_NODES * 8 ))
 NPOOL="${NPOOL:-16}"
@@ -33,9 +38,15 @@ failed=0
 for mesh in 4 6 8; do
   cd "${KCONV_DIR}/k${mesh}" || exit 2
   echo "[kconv] mesh ${mesh} start $(date)"
-  srun -N"${SLURM_JOB_NUM_NODES}" -n"${NRANKS}" -c7 --threads-per-core=1 --cpu-bind=cores \
+  RUNNER=(srun -N"${SLURM_JOB_NUM_NODES}" -n"${NRANKS}" -c7 --threads-per-core=1 --cpu-bind=cores \
     --gpus-per-node=8 --gpu-bind=closest \
-    "${PW_BIN}" -npool "${NPOOL}" -in pw.in > pw.out 2> pw.err
+    "${PW_BIN}" -npool "${NPOOL}" -in pw.in)
+  if [[ -n "${MATSIM_QE_GPU_TELEMETRY_DIR:-}" ]]; then
+    qe_gpu_telemetry_exec frontier "${MATSIM_QE_GPU_TELEMETRY_DIR}/k${mesh}.log" \
+      "${RUNNER[@]}" > pw.out 2> pw.err
+  else
+    "${RUNNER[@]}" > pw.out 2> pw.err
+  fi
   rc=$?
   if (( rc == 0 )) && grep -q 'convergence has been achieved' pw.out \
       && grep -q 'JOB DONE' pw.out; then

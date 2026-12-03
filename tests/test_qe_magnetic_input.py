@@ -97,6 +97,22 @@ def test_ferromagnetic_deck(tmp_path):
     assert re.search(r"ntyp\s*=\s*1\b", text)
 
 
+def test_vector_magnetism_is_rejected_by_collinear_qe_writer(tmp_path):
+    atoms = _atoms()
+    data = gen.ferromagnetic(atoms, "s", {"Fe": 2.0}).model_dump(mode="json")
+    data.update(
+        {
+            "magnetism_model": "noncollinear",
+            "initial_moment_vectors_muB": [[0.0, 0.0, 2.0] for _ in atoms],
+            "qe_starting_magnetization": [0.1 for _ in atoms],
+        }
+    )
+    vector_config = gen.MagneticConfiguration.model_validate(data)
+
+    with pytest.raises(ValueError, match="supports collinear configurations only"):
+        _write(tmp_path, atoms, vector_config)
+
+
 def test_afm_deck_has_two_types_and_labelled_positions(tmp_path):
     atoms = _atoms()
     text = _write(tmp_path, atoms, _polar(gen.bcc_afm(atoms, "s", A, {"Fe": 2.0})))

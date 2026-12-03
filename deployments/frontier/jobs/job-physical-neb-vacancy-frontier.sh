@@ -36,6 +36,7 @@ PW_BIN="${PW_BIN:-${QE_PREFIX}/install-gpu/bin/pw.x}"
 NEB_BIN="${NEB_BIN:-${QE_PREFIX}/install-gpu/bin/neb.x}"
 PSEUDO_DIR="${MATSIM_PSEUDO_DIR:-${PROJ}/cache/pseudopotentials/sssp-1.3.0-pbe-precision}"
 WORK_DIR="${PHYS_NEB_DIR:-${REPO}/.hpc-build/frontier/physical-neb-vacancy/${SLURM_JOB_ID:-local}}"
+export MATSIM_QE_GPU_TELEMETRY_DIR="${WORK_DIR}/qe-gpu-telemetry"
 RANKS="${PHYS_NEB_RANKS:-8}"
 THREADS="${OMP_NUM_THREADS:-7}"
 STRUCTURE="${MATSIM_NEB_STRUCTURE:-fcc}"
@@ -53,6 +54,7 @@ PYTHON="${REPO}/.venv/bin/python"
 [[ -x "${PYTHON}" ]] || { echo "python not found: ${PYTHON}" >&2; exit 2; }
 [[ -f "${PSEUDO_DIR}/${PSEUDO_FILE}" ]] || { echo "pseudopotential not found: ${PSEUDO_DIR}/${PSEUDO_FILE}" >&2; exit 2; }
 mkdir -p "$(dirname "${WORK_DIR}")"
+mkdir -p "${MATSIM_QE_GPU_TELEMETRY_DIR}"
 
 echo "Vacancy-migration NEB on $(hostname), job ${SLURM_JOB_ID:-local}"
 echo "system: ${ELEMENT} ${STRUCTURE}; pw.x: ${PW_BIN}; neb.x: ${NEB_BIN}"

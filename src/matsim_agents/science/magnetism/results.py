@@ -58,7 +58,8 @@ class MagneticResult:
     spin_polarized: bool = field(default=True)
     # Only collinear moments are parsed; a noncollinear or spin-orbit run is recorded as such
     # with no moments, so every check that needs moments fails closed.
-    magnetism_model: Literal["collinear", "noncollinear"] = "collinear"
+    magnetism_model: Literal["collinear", "noncollinear", "spin_orbit"] = "collinear"
+    local_magnetic_vectors_muB: tuple[tuple[float, float, float], ...] = ()
 
 
 def validate_magnetic_result(result: MagneticResult) -> MagneticResult:
@@ -69,7 +70,7 @@ def validate_magnetic_result(result: MagneticResult) -> MagneticResult:
         raise ValueError("magnetic result spin_polarized must be a boolean")
     if result.moment_method not in ("qe_integrated_site", "projwfc_lowdin", "external"):
         raise ValueError("magnetic result moment_method is invalid")
-    if result.magnetism_model not in ("collinear", "noncollinear"):
+    if result.magnetism_model not in ("collinear", "noncollinear", "spin_orbit"):
         raise ValueError("magnetic result magnetism_model is invalid")
     for name, value in (
         ("total_magnetization_muB", result.total_magnetization_muB),
@@ -84,13 +85,24 @@ def validate_magnetic_result(result: MagneticResult) -> MagneticResult:
         for value in result.local_moments_muB
     ):
         raise ValueError("magnetic result local moments contain non-finite numbers")
+    if result.local_magnetic_vectors_muB:
+        if len(result.local_magnetic_vectors_muB) != len(result.atom_ids):
+            raise ValueError("magnetic result vectors and atom IDs must have matching coverage")
+        for vector in result.local_magnetic_vectors_muB:
+            if len(vector) != 3 or any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not np.isfinite(value)
+                for value in vector
+            ):
+                raise ValueError("magnetic result vectors must contain three finite components")
     if any(
         isinstance(atom_id, bool) or not isinstance(atom_id, int) for atom_id in result.atom_ids
     ):
         raise ValueError("magnetic result atom IDs must be integers")
     if len(set(result.atom_ids)) != len(result.atom_ids):
         raise ValueError("magnetic result atom IDs must be unique")
-    if len(result.local_moments_muB) != len(result.atom_ids):
+    if result.local_moments_muB and len(result.local_moments_muB) != len(result.atom_ids):
         raise ValueError("magnetic result moments and atom IDs must have matching coverage")
     return result
 
@@ -179,6 +191,35 @@ def result_from_moments(
     )
 
 
+def result_from_vectors(
+    vectors_muB: Sequence[Sequence[float]],
+    atom_ids: Sequence[int],
+    *,
+    magnetism_model: Literal["noncollinear", "spin_orbit"] = "noncollinear",
+    moment_method: MomentMethod = "external",
+    converged: bool = True,
+) -> MagneticResult:
+    """Wrap externally analyzed 3-component moments without inventing scalar moments."""
+    if len(vectors_muB) != len(atom_ids):
+        raise ValueError("vectors and atom_ids must have the same length")
+    if any(len(vector) != 3 for vector in vectors_muB):
+        raise ValueError("each magnetic vector must have exactly three components")
+    vectors = tuple(
+        (float(vector[0]), float(vector[1]), float(vector[2])) for vector in vectors_muB
+    )
+    return MagneticResult(
+        converged=converged,
+        total_magnetization_muB=None,
+        absolute_magnetization_muB=None,
+        local_moments_muB=tuple(),
+        atom_ids=tuple(int(i) for i in atom_ids),
+        moment_method=moment_method,
+        spin_polarized=True,
+        magnetism_model=magnetism_model,
+        local_magnetic_vectors_muB=vectors,
+    )
+
+
 def classify_moments(
     result: MagneticResult, tol: ClassificationTolerances | None = None
 ) -> MagneticClassification:
@@ -228,11 +269,17 @@ def compare_with_request(
 ) -> StateComparison:
     """Compare converged sign pattern with the requested initial pattern."""
     tol = tol or ClassificationTolerances()
-    cls = classify_moments(result, tol)
+    cls: MagneticClassification = classify_moments(result, tol)
     if cls in ("not_converged", "insufficient_evidence"):
         return StateComparison(cls, config.mode, "indeterminate", result.notes)
     if not config.spin_polarized:
-        relation = "same_arrangement" if cls == "nonmagnetic" else "different_arrangement"
+        relation: Literal[
+            "same_arrangement",
+            "same_up_to_global_reversal",
+            "collapsed_to_nonmagnetic",
+            "different_arrangement",
+            "indeterminate",
+        ] = "same_arrangement" if cls == "nonmagnetic" else "different_arrangement"
         return StateComparison(cls, config.mode, relation)
     if cls == "nonmagnetic":
         return StateComparison(cls, config.mode, "collapsed_to_nonmagnetic")

@@ -35,6 +35,7 @@ from matsim_agents.backends.dft.pseudo_validation import load_manifest
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file as _sha256
+from matsim_agents.core.methods import method_signature
 from matsim_agents.execution.budget import BudgetLedger
 from matsim_agents.science.defects.gas import (
     GasComplexSpec,
@@ -64,6 +65,149 @@ LEDGER_CATEGORY = "defect"
 NUMERICAL_NOTE = (
     "k-mesh and cutoffs are not convergence-tested for this alloy; no result is validated"
 )
+
+
+def _gas_numerical_status(
+    cfg: FullSupercellCampaign,
+    structure_hash: str,
+    settings: Mapping[str, Any],
+    composition: Mapping[str, int],
+    pseudopotential_hashes: Mapping[str, str],
+    pseudopotentials: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    report_path = cfg.numerical_qualification.convergence_report
+    if not report_path:
+        return {"status": "not_run", "reason": NUMERICAL_NOTE}
+    path = Path(report_path)
+    if not path.is_file():
+        return {"status": "incomplete", "reason": f"convergence report is missing: {path}"}
+    try:
+        report = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"status": "incomplete", "reason": f"cannot read convergence report: {exc}"}
+    if report.get("label"):
+        return {
+            "status": "software_verification_only",
+            "reason": f"convergence report is labelled {report['label']!r}, not production data",
+            "report_sha256": _sha256(path),
+        }
+    campaign_method_signature = method_signature(
+        {
+            "backend": "qe",
+            "functional": cfg.qe.functional,
+            "pseudopotentials": dict(pseudopotentials or cfg.qe.pseudopotentials),
+            "pseudo_manifest": cfg.qe.pseudo_manifest,
+            "hubbard_u_eV": dict(cfg.qe.hubbard_u_eV),
+            "hubbard_manifold": dict(cfg.qe.hubbard_manifold),
+            "hubbard_projector": cfg.qe.hubbard_projector,
+        }
+    )
+    report_method_signature = report.get("method_signature")
+    if report_method_signature and report_method_signature != campaign_method_signature:
+        return {
+            "status": "incomplete",
+            "reason": "gas convergence report method_signature differs from gas settings",
+            "report_sha256": _sha256(path),
+        }
+    if report.get("status") != "qualified":
+        return {
+            "status": report.get("status", "not_converged"),
+            "reason": "cutoff and k-point scans must be qualified",
+            "report_sha256": _sha256(path),
+        }
+    scans = {
+        item.get("parameter"): item for item in report.get("scans", []) if isinstance(item, Mapping)
+    }
+    if any(
+        scans.get(parameter, {}).get("status") != "qualified" for parameter in ("cutoff", "kpoints")
+    ):
+        return {
+            "status": "not_converged",
+            "reason": "both cutoff and k-point scans must be present and qualified",
+            "report_sha256": _sha256(path),
+        }
+    report_cases = report.get("case_structure_sha256", {})
+    case_name = next(
+        (name for name, digest in report_cases.items() if digest == structure_hash),
+        None,
+    )
+    if case_name is None:
+        return {
+            "status": "incomplete",
+            "reason": "gas structure is absent from the convergence report",
+            "report_sha256": _sha256(path),
+        }
+    magnetic = report.get("case_magnetic_treatment", {}).get(case_name)
+    if not isinstance(magnetic, Mapping) or magnetic.get("spin_polarized") is not False:
+        return {
+            "status": "incomplete",
+            "reason": "gas convergence case is not explicitly non-spin-polarized",
+            "report_sha256": _sha256(path),
+        }
+
+    accepted = report.get("accepted_settings", {})
+    settings_to_match = (
+        "ecutwfc_ry",
+        "ecutrho_ry",
+        "kpts",
+        "functional",
+        "smearing",
+        "degauss_ry",
+        "conv_thr_ry",
+        "hubbard_u_eV",
+        "hubbard_manifold",
+        "hubbard_projector",
+    )
+    for parameter in ("cutoff", "kpoints"):
+        options = accepted.get(parameter, {}).get(case_name, [])
+        if not options:
+            return {
+                "status": "incomplete",
+                "reason": f"accepted {parameter} settings are missing for {case_name}",
+                "report_sha256": _sha256(path),
+            }
+        if not any(
+            _gas_settings_match(
+                option, settings, composition, pseudopotential_hashes, settings_to_match
+            )
+            for option in options
+        ):
+            return {
+                "status": "incomplete",
+                "reason": f"accepted {parameter} settings differ from gas campaign settings",
+                "report_sha256": _sha256(path),
+            }
+    return {"status": "qualified", "report_sha256": _sha256(path)}
+
+
+def _gas_settings_match(
+    observed: Mapping[str, Any],
+    expected: Mapping[str, Any],
+    composition: Mapping[str, int],
+    pseudopotential_hashes: Mapping[str, str],
+    settings_to_match: Sequence[str],
+) -> bool:
+    for setting in settings_to_match:
+        wanted = expected.get(setting)
+        actual = observed.get(setting)
+        if setting in ("hubbard_u_eV", "hubbard_manifold"):
+            wanted = {
+                element: value
+                for element, value in (wanted or {}).items()
+                if element in composition
+            }
+        if setting in ("ecutwfc_ry", "ecutrho_ry", "degauss_ry", "conv_thr_ry"):
+            if wanted is None or actual is None:
+                return False
+            if not math.isclose(float(wanted), float(actual), rel_tol=1e-12, abs_tol=0.0):
+                return False
+        elif actual != wanted:
+            return False
+    return observed.get("pseudopotential_sha256") == {
+        element: digest
+        for element, digest in pseudopotential_hashes.items()
+        if element in composition
+    }
 
 
 class GasCampaignError(ValueError):
@@ -162,7 +306,9 @@ def build_gas_examples(cfg: FullSupercellCampaign) -> list[GasExample]:
     ]
 
     trans = cfg.transmutation
-    for item in trans.examples if trans else ():
+    trans_items = trans.examples if trans is not None else ()
+    for item in trans_items:
+        assert trans is not None
         scenario = TransmutationScenario(
             scenario_id=item.name.lower(),
             parent_alloy_id=parent_id,
@@ -250,6 +396,7 @@ def prepare_gas_campaign(
     resource_blockers = resource_problems(request, limits)
     settings = {
         "calculation": "scf",
+        "functional": cfg.qe.functional,
         "ecutwfc_ry": cfg.qe.ecutwfc_ry,
         "ecutrho_ry": cfg.qe.ecutrho_ry,
         "occupations": "smearing",
@@ -313,9 +460,25 @@ def prepare_gas_campaign(
                 "nodes": request.nodes,
                 "walltime_hours": request.walltime_hours,
             },
+            "structure_sha256": _sha256(d / "structure.extxyz"),
             "numerical_qualification": "not_run",
             "numerical_note": NUMERICAL_NOTE,
         }
+        numerical = _gas_numerical_status(
+            cfg,
+            entry["structure_sha256"],
+            entry["settings"],
+            composition,
+            entry["pseudopotential_sha256"],
+            files,
+        )
+        entry["numerical_qualification"] = numerical["status"]
+        entry["numerical_note"] = numerical.get("reason", NUMERICAL_NOTE)
+        if numerical["status"] not in ("not_run", "qualified"):
+            entry["status"] = "NUMERICAL_BLOCKED"
+            entry["blockers"] = [numerical["reason"]]
+            entries.append(entry)
+            continue
         if not pseudo.ready:
             entry["status"] = "INPUT_BLOCKED"
             entry["blockers"] = list(pseudo.blockers)
@@ -324,6 +487,7 @@ def prepare_gas_campaign(
         qs = QESettings(
             pseudo_dir=cfg.qe.pseudo_dir,
             calculation="scf",
+            functional=cfg.qe.functional,
             ecutwfc_ry=cfg.qe.ecutwfc_ry,
             ecutrho_ry=cfg.qe.ecutrho_ry,
             occupations="smearing",
@@ -335,7 +499,7 @@ def prepare_gas_campaign(
             hubbard_u_eV=structure_hubbard_u,
             hubbard_manifold=structure_hubbard_manifold,
             hubbard_projector=cfg.qe.hubbard_projector,
-            pseudopotentials={r.species: r.file for r in pseudo.records},
+            pseudopotentials={r.species: r.file for r in pseudo.records if r.file is not None},
             pseudo_manifest=pseudo_manifest,
         )
         path = Path(

@@ -58,6 +58,20 @@ def build_bundle(output: Path, public_data: Path, reference_data: Path) -> Path:
             HERE.parents[1] / "src/matsim_agents/core/energy_references.py",
             stage / "starting_kit/energy_references.py",
         )
+        # The participant kit imports the small magnetic-label probe from energy_references.
+        # Keep that dependency inside the archive instead of requiring an installed package.
+        _copy(
+            HERE.parents[1] / "src/matsim_agents/__init__.py",
+            stage / "starting_kit/matsim_agents/__init__.py",
+        )
+        _copy(
+            HERE.parents[1] / "src/matsim_agents/core/__init__.py",
+            stage / "starting_kit/matsim_agents/core/__init__.py",
+        )
+        _copy(
+            HERE.parents[1] / "src/matsim_agents/core/magnetic_labels.py",
+            stage / "starting_kit/matsim_agents/core/magnetic_labels.py",
+        )
 
         errors = validate_bundle(stage, release=True)
         if errors:

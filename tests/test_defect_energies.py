@@ -1,8 +1,13 @@
 import pytest
 
 from matsim_agents.science.defects.bcc import generate_bcc_interstitial, generate_frenkel_pair
+from matsim_agents.science.defects.charged import (
+    ChargedDefectEvidence,
+    freysoldt_potential_alignment_from_profiles,
+)
 from matsim_agents.science.defects.classification import classify_defect_outcome
 from matsim_agents.science.defects.energies import classified_defect_formation_energy
+from matsim_agents.science.defects.finite_size import FiniteSizeExtrapolation
 from matsim_agents.science.defects.point_defects import generate_vacancy
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
 
@@ -84,6 +89,238 @@ def test_interstitial_can_introduce_a_reservoir_species_absent_from_host():
     assert dict(result.formation_energy_eV_by_vertex) == pytest.approx({"v1": 18.0, "v2": 18.0})
 
 
+def test_explicit_defect_corrections_are_applied_and_reported():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    result = _energy(
+        relaxed,
+        config,
+        outcome,
+        finite_size_correction_eV=0.20,
+        electronic_smearing_correction_eV=-0.03,
+    )
+    static = dict(result.formation_energy_eV_by_vertex)
+    corrected = dict(result.formation_free_energy_eV_by_vertex)
+    assert result.finite_size_correction_eV == pytest.approx(0.20)
+    assert result.electronic_smearing_correction_eV == pytest.approx(-0.03)
+    assert all(corrected[vertex] == static[vertex] + 0.17 for vertex in static)
+    assert all("neutral-defect energies use" not in text.lower() for text in result.limitations)
+    assert all("smearing" not in text.lower() for text in result.limitations)
+
+
+def test_finite_size_extrapolation_is_consistent_with_scalar_correction():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    base = _energy(relaxed, config, outcome)
+    evaluated_energy = dict(base.formation_energy_eV_by_vertex)["v1"]
+    length = PARENT.get_volume() ** (1.0 / 3.0)
+    extrapolation = FiniteSizeExtrapolation.fit(
+        (length, 2.0 * length, 3.0 * length),
+        (evaluated_energy, evaluated_energy - 0.15, evaluated_energy - 0.2),
+    ).model_dump(mode="json")
+    result = _energy(
+        relaxed,
+        config,
+        outcome,
+        finite_size_extrapolation=extrapolation,
+    )
+    assert result.finite_size_extrapolation is not None
+    assert result.finite_size_correction_eV == pytest.approx(-0.3)
+
+    with pytest.raises(ValueError, match="disagrees"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            finite_size_correction_eV=-0.2,
+            finite_size_extrapolation=extrapolation,
+        )
+
+    unrelated = FiniteSizeExtrapolation.fit(
+        (length, 2.0 * length, 3.0 * length),
+        (evaluated_energy + 5.0, evaluated_energy + 2.5, evaluated_energy + 5.0 / 3.0),
+    )
+    with pytest.raises(ValueError, match="sample energy does not match"):
+        _energy(relaxed, config, outcome, finite_size_extrapolation=unrelated)
+
+
+def test_explicit_vibrational_free_energies_and_reservoir_terms_are_added():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    species = PARENT.symbols[10]
+    result = _energy(
+        relaxed,
+        config,
+        outcome,
+        temperature_K=300.0,
+        host_vibrational_free_energy_eV=-10.0,
+        defect_vibrational_free_energy_eV=-9.5,
+        reservoir_vibrational_free_energy_eV_by_species={species: -0.1},
+        host_vibrational_entropy_eV_K=0.01,
+        defect_vibrational_entropy_eV_K=0.02,
+        reservoir_vibrational_entropy_eV_K_by_species={species: 0.002},
+    )
+    assert result.vibrational_free_energy_correction_eV == pytest.approx(0.4)
+    assert result.vibrational_entropy_correction_eV_K == pytest.approx(0.012)
+    assert all("vibrational" not in text.lower() for text in result.limitations)
+
+
+def test_partial_vibrational_spectrum_is_rejected():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    with pytest.raises(ValueError, match="expected .* real 3D bulk modes"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            temperature_K=300.0,
+            host_vibrational_frequencies_hz=(1e12,) * len(PARENT),
+            defect_vibrational_frequencies_hz=(1e12,) * len(relaxed),
+        )
+
+
+def test_charged_defect_evidence_is_added_and_validated():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    charged = {
+        "charge": 1,
+        "method_id": "mlip-x",
+        "valence_band_max_eV": -6.0,
+        "conduction_band_min_eV": -4.0,
+        "fermi_level_from_vbm_eV": 0.5,
+        "dielectric_constant": 10.0,
+        "supercell_volume_A3": float(relaxed.get_volume()),
+        "potential_alignment_eV": -0.1,
+    }
+    result = _energy(relaxed, config, outcome, charge=1, charged_evidence=charged)
+    assert result.charge == 1
+    assert result.charged_formation_correction_eV != 0.0
+    assert all("charged defects need" not in text.lower() for text in result.limitations)
+
+    with pytest.raises(ValueError, match="charge evidence has q"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            charge=-1,
+            charged_evidence=charged,
+        )
+    with pytest.raises(ValueError, match="method mismatch"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            charge=1,
+            charged_evidence={**charged, "method_id": "dft-y"},
+        )
+
+
+def test_charged_evidence_must_match_the_evaluated_defect_cell():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    evidence = {
+        "charge": 1,
+        "method_id": "mlip-x",
+        "valence_band_max_eV": -6.0,
+        "conduction_band_min_eV": -4.0,
+        "fermi_level_from_vbm_eV": 0.5,
+        "dielectric_constant": 10.0,
+        "supercell_length_A": 2.0 * (relaxed.get_volume() ** (1.0 / 3.0)),
+    }
+
+    with pytest.raises(ValueError, match="does not match the evaluated defect cell"):
+        _energy(relaxed, config, outcome, charge=1, charged_evidence=evidence)
+
+
+def test_complete_spectrum_accepts_reservoir_entropy():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    species = PARENT.symbols[10]
+
+    result = _energy(
+        relaxed,
+        config,
+        outcome,
+        temperature_K=300.0,
+        host_vibrational_frequencies_hz=(1e12,) * (3 * len(PARENT) - 3),
+        defect_vibrational_frequencies_hz=(1e12,) * (3 * len(relaxed) - 3),
+        reservoir_vibrational_free_energy_eV_by_species={species: -0.1},
+        reservoir_vibrational_entropy_eV_K_by_species={species: 0.002},
+    )
+
+    assert result.vibrational_entropy_correction_eV_K != 0.0
+
+
+def test_charged_evidence_can_be_built_from_potential_profiles():
+    alignment = freysoldt_potential_alignment_from_profiles(
+        (1.0, 1.1, 0.9, 1.0),
+        (0.8, 0.9, 0.7, 0.8),
+        (0, 1, 2, 3),
+    )
+    evidence = ChargedDefectEvidence.from_potential_profiles(
+        charge=1,
+        method_id="mlip-x",
+        valence_band_max_eV=-6.0,
+        conduction_band_min_eV=-4.0,
+        fermi_level_from_vbm_eV=0.5,
+        dielectric_constant=10.0,
+        host_potential_profile_eV=(1.0, 1.1, 0.9, 1.0),
+        defect_potential_profile_eV=(0.8, 0.9, 0.7, 0.8),
+        bulk_grid_indices=(0, 1, 2, 3),
+        supercell_length_A=10.0,
+    )
+    assert alignment == pytest.approx(0.2)
+    assert evidence.potential_alignment_eV == pytest.approx(0.2)
+    assert evidence.makov_payne_correction_eV() > 0
+
+
+def test_charged_and_incomplete_vibrational_evidence_are_rejected():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    with pytest.raises(ValueError, match="charged defects"):
+        _energy(relaxed, config, outcome, charge=1)
+    with pytest.raises(ValueError, match="temperature_K requires complete host and defect"):
+        _energy(relaxed, config, outcome, temperature_K=300.0)
+
+
+def test_thermal_free_energy_inputs_require_complete_finite_evidence():
+    relaxed, config = generate_vacancy(PARENT, "p", 10)
+    outcome = _prepare(relaxed, config)
+    species = PARENT.symbols[10]
+    common = {
+        "temperature_K": 300.0,
+        "reservoir_vibrational_free_energy_eV_by_species": {species: -0.1},
+    }
+    with pytest.raises(ValueError, match="finite number"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            **common,
+            host_vibrational_free_energy_eV=float("nan"),
+            defect_vibrational_free_energy_eV=-9.5,
+        )
+    with pytest.raises(ValueError, match="nonnegative"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            **{**common, "temperature_K": -1.0},
+            host_vibrational_free_energy_eV=-10.0,
+            defect_vibrational_free_energy_eV=-9.5,
+        )
+    with pytest.raises(ValueError, match="host and defect vibrational entropies"):
+        _energy(
+            relaxed,
+            config,
+            outcome,
+            **common,
+            host_vibrational_free_energy_eV=-10.0,
+            defect_vibrational_free_energy_eV=-9.5,
+            host_vibrational_entropy_eV_K=0.01,
+        )
+
+
 def test_frenkel_pair_is_stoichiometry_conserving_and_vertex_independent():
     relaxed, config = generate_frenkel_pair(PARENT, "p", 5, 0, A)
     result = _energy(relaxed, config, _prepare(relaxed, config), defect_energy_eV=-596.5)
@@ -121,7 +358,7 @@ def test_evidence_from_another_configuration_structure_or_method_is_rejected():
         _energy(relaxed, other_config, outcome)
     with pytest.raises(ValueError, match="does not match the classified outcome"):
         _energy(other_relaxed, config, outcome)
-    with pytest.raises(ValueError, match="different methods"):
+    with pytest.raises(ValueError, match="method mismatch"):
         _energy(relaxed, config, outcome, defect_method="dft-y")
     with pytest.raises(ValueError, match="method"):
         _energy(relaxed, config, outcome, host_method="", defect_method="")
