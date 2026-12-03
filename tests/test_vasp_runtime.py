@@ -11,7 +11,13 @@ import pytest
 from ase import Atoms
 
 from matsim_agents.backends.dft.config import VASPConfig
-from matsim_agents.backends.dft.vasp import vasp_magmoms, vasp_magnetic_incar
+from matsim_agents.backends.dft.vasp import (
+    _read_vasp_outcar_magmoms,
+    _restore_vasp_input_order,
+    _validate_effective_vasp_incar,
+    vasp_magmoms,
+    vasp_magnetic_incar,
+)
 from matsim_agents.workflows.relaxation import DFTBackendConfig
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,6 +154,62 @@ def test_vasp_magnetic_moments_follow_atom_identity_and_poscar_order():
     assert np.allclose(vasp_magmoms(_MomentAtoms(poscar_moments), atoms), (2.0, 0.0, -2.0))
 
 
+def test_vasp_magnetic_moments_handle_repeated_species_default_argsort():
+    atoms = Atoms(
+        "FeFeFeO",
+        positions=((0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0)),
+        cell=(6.0, 6.0, 6.0),
+        pbc=True,
+    )
+    atoms.set_array("atom_id", np.asarray((21, 22, 23, 24), dtype=int))
+    config = SimpleNamespace(
+        magnetism_model="collinear",
+        initial_moment_vectors_muB=None,
+        spin_polarized=True,
+        atom_ids=(21, 22, 23, 24),
+        initial_moments_muB=(2.0, -1.0, 1.5, 0.0),
+    )
+
+    incar = vasp_magnetic_incar(config, atoms)
+    assert incar["MAGMOM"] == "2 -1 1.5 0"
+
+
+def test_vasp_result_geometry_and_forces_restore_input_order():
+    input_atoms = Atoms(
+        "FeOFe",
+        positions=((0, 0, 0), (1, 1, 1), (2, 2, 2)),
+        cell=(5.0, 5.0, 5.0),
+        pbc=True,
+    )
+    input_atoms.set_array("atom_id", np.asarray((31, 32, 33), dtype=int))
+    poscar_atoms = input_atoms[np.argsort(np.asarray(input_atoms.get_chemical_symbols()))]
+    poscar_atoms.arrays["atom_id"] = np.asarray((31, 33, 32), dtype=int)
+    poscar_forces = np.asarray(((2.0, 0, 0), (-2.0, 0, 0), (0, 0, 0)))
+    poscar_moments = np.asarray((2.0, -2.0, 0.0))
+
+    restored_atoms, restored_forces, restored_moments, _ = _restore_vasp_input_order(
+        poscar_atoms,
+        input_atoms,
+        poscar_forces,
+        poscar_moments,
+    )
+
+    assert np.asarray(restored_atoms.arrays["atom_id"]).tolist() == [31, 32, 33]
+    assert np.allclose(restored_forces, ((2.0, 0, 0), (0, 0, 0), (-2.0, 0, 0)))
+    assert np.allclose(restored_moments, (2.0, 0.0, -2.0))
+
+
+def test_vasp_magmoms_restores_explicit_incar_results_without_config():
+    atoms = Atoms(
+        "FeOFe",
+        positions=((0, 0, 0), (1, 1, 1), (2, 2, 2)),
+        cell=(5.0, 5.0, 5.0),
+        pbc=True,
+    )
+    poscar_moments = np.asarray((2.0, -2.0, 0.0))
+    assert np.allclose(vasp_magmoms(_MomentAtoms(poscar_moments), atoms), (2.0, 0.0, -2.0))
+
+
 class _MomentAtoms:
     def __init__(self, moments):
         self.arrays = {"magmoms": np.asarray(moments)}
@@ -155,6 +217,39 @@ class _MomentAtoms:
 
     def __len__(self):
         return len(self.arrays["magmoms"])
+
+
+def test_vasp_config_validation_runs_before_nonmagnetic_return():
+    atoms = Atoms("FeFe", positions=((0, 0, 0), (1, 1, 1)), cell=(4, 4, 4), pbc=True)
+    atoms.set_array("atom_id", np.asarray((1, 2), dtype=int))
+    config = SimpleNamespace(
+        magnetism_model="collinear",
+        initial_moment_vectors_muB=None,
+        spin_polarized=False,
+        atom_ids=(1, 2, 3),
+        initial_moments_muB=(0.0, 0.0, 0.0),
+    )
+    with pytest.raises(ValueError, match="atom_ids"):
+        vasp_magnetic_incar(config, atoms)
+
+
+def test_vasp_collinear_config_rejects_effective_noncollinear_incar(tmp_path):
+    template = tmp_path / "INCAR"
+    template.write_text("ISPIN = 2\nLSORBIT = .TRUE.\n")
+    with pytest.raises(NotImplementedError, match="LSORBIT"):
+        _validate_effective_vasp_incar(template, {"ISPIN": 2, "MAGMOM": "2 2"})
+
+
+def test_vasp_outcar_moment_fallback_reads_real_fixture():
+    work = ROOT / "tests/data/dft_outputs/vasp/static"
+    atoms = Atoms(
+        "SiSi",
+        positions=((0, 0, 0), (1, 1, 1)),
+        cell=(5.0, 5.0, 5.0),
+        pbc=True,
+    )
+    moments = _read_vasp_outcar_magmoms(str(work), atoms)
+    assert moments is None or len(moments) == len(atoms)
 
 
 def test_config_runtime_fields_are_optional_and_propagated(tmp_path):

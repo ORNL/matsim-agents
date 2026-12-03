@@ -27,8 +27,27 @@ def _vasp_poscar_indices(atoms: Any) -> Any:
     """POSCAR indices used by ASE write_vasp(..., sort=True)."""
     import numpy as np
 
-    symbols = np.asarray(atoms.get_chemical_symbols(), dtype=str)
-    return np.argsort(symbols, kind="stable")
+    symbols = np.asarray(atoms.get_chemical_symbols())
+    return np.argsort(symbols)
+
+
+def _validate_magnetic_config_against_atoms(config: Any, atoms: Any) -> None:
+    validate = getattr(config, "validate_against", None)
+    if callable(validate):
+        validate(atoms)
+        return
+    atom_ids = tuple(getattr(config, "atom_ids", ()))
+    if "atom_id" not in getattr(atoms, "arrays", {}):
+        raise ValueError("VASP magnetic config requires atom_id arrays in the input atoms")
+    input_ids = tuple(int(value) for value in atoms.arrays["atom_id"])
+    if set(input_ids) != set(atom_ids) or len(input_ids) != len(atom_ids):
+        raise ValueError("VASP magnetic atom_ids do not match the input atoms")
+    if hasattr(config, "species"):
+        position = {atom_id: index for index, atom_id in enumerate(atom_ids)}
+        symbols = atoms.get_chemical_symbols()
+        for index, atom_id in enumerate(input_ids):
+            if config.species[position[atom_id]] != symbols[index]:
+                raise ValueError(f"species mismatch for atom_id {atom_id}")
 
 
 def vasp_magnetic_incar(config: Any | None, atoms: Any | None = None) -> dict[str, object]:
@@ -41,6 +60,8 @@ def vasp_magnetic_incar(config: Any | None, atoms: Any | None = None) -> dict[st
         )
     if getattr(config, "initial_moment_vectors_muB", None) is not None:
         raise NotImplementedError("VASP dispatch rejects vector magnetic moments")
+    if atoms is not None:
+        _validate_magnetic_config_against_atoms(config, atoms)
 
     atom_count = len(getattr(config, "atom_ids", ()))
     if not getattr(config, "spin_polarized", False):
@@ -70,6 +91,82 @@ def vasp_magnetic_incar(config: Any | None, atoms: Any | None = None) -> dict[st
     return {"ISPIN": 2, "MAGMOM": " ".join(f"{float(value):.12g}" for value in ordered_moments)}
 
 
+def _restore_vasp_input_order(
+    parsed_atoms: Any,
+    input_atoms: Any,
+    parsed_forces: Any,
+    parsed_magmoms: Any,
+    parsed_stress: Any = None,
+) -> tuple[Any, Any, Any, Any]:
+    """Restore ASE POSCAR-sorted per-atom outputs to the original input order."""
+    import numpy as np
+
+    poscar_indices = _vasp_poscar_indices(input_atoms)
+    inverse = np.empty(len(poscar_indices), dtype=int)
+    inverse[poscar_indices] = np.arange(len(poscar_indices))
+
+    restored_atoms = parsed_atoms.copy() if parsed_atoms is not None else None
+    if restored_atoms is not None:
+        restored_atoms = restored_atoms[inverse]
+        if "atom_id" in getattr(input_atoms, "arrays", {}):
+            restored_atoms.arrays["atom_id"] = np.asarray(
+                input_atoms.arrays["atom_id"], dtype=int
+            ).copy()
+
+    restored_forces = None
+    if parsed_forces is not None:
+        forces = np.asarray(parsed_forces, dtype=float)
+        if forces.shape == (len(input_atoms), 3):
+            restored_forces = forces[inverse]
+
+    restored_magmoms = None
+    if parsed_magmoms is not None:
+        moments = np.asarray(parsed_magmoms, dtype=float)
+        if moments.shape == (len(input_atoms),):
+            restored_magmoms = moments[inverse]
+
+    restored_stress = parsed_stress
+    return restored_atoms, restored_forces, restored_magmoms, restored_stress
+
+
+def _validate_effective_vasp_incar(template: Any, extra: Any) -> None:
+    values: dict[str, str] = {}
+    try:
+        text = os.fspath(template)
+        with open(text, encoding="utf-8") as handle:
+            for line in handle:
+                if "=" not in line or line.lstrip().startswith("#"):
+                    continue
+                key, value = line.split("=", 1)
+                values[key.strip().upper()] = value.strip()
+    except (OSError, TypeError):
+        pass
+    for key, value in (extra or {}).items():
+        values[str(key).upper()] = str(value).strip()
+    for key in ("LSORBIT", "LNONCOLLINEAR"):
+        value = values.get(key, "")
+        if value.upper() in {".TRUE.", "T", "TRUE", "1"}:
+            raise NotImplementedError(
+                f"VASP collinear dispatch rejects {key}=.TRUE. noncollinear spin settings"
+            )
+
+
+def _read_vasp_outcar_magmoms(work_dir: str, input_atoms: Any) -> Any | None:
+    """Fallback to ASE OUTCAR parsing when vasprun.xml lacks per-site moments."""
+    import os
+
+    from ase.io import read as ase_read
+
+    outcar = os.path.join(work_dir, "OUTCAR")
+    if not os.path.isfile(outcar):
+        return None
+    try:
+        atoms = ase_read(outcar, index=-1, format="vasp-out")
+    except Exception:
+        return None
+    return vasp_magmoms(atoms, None)
+
+
 def vasp_magmoms(atoms: Any, input_atoms: Any | None = None) -> Any | None:
     """Read collinear moments from ASE calculator results or atom arrays."""
     import numpy as np
@@ -86,10 +183,7 @@ def vasp_magmoms(atoms: Any, input_atoms: Any | None = None) -> Any | None:
         return None
     if input_atoms is None:
         return moments
-    if "atom_id" not in getattr(input_atoms, "arrays", {}):
-        return moments
     poscar_indices = _vasp_poscar_indices(input_atoms)
-
     inverse = np.empty(len(poscar_indices), dtype=int)
     inverse[poscar_indices] = np.arange(len(poscar_indices))
     return moments[inverse]
@@ -113,6 +207,9 @@ class VASPBackend:
             **(spec.extra or {}),
             **magnetic_incar,
         }
+
+        if spec.magnetic_config is not None:
+            _validate_effective_vasp_incar(cfg.incar_template, extra_incar)
 
         prepare_vasp_workdir(
             spec.atoms,
@@ -151,20 +248,29 @@ class VASPBackend:
         elapsed = time.time() - t0
 
         parsed = parse_vasp_workdir(spec.work_dir, return_code=rc)
-        magmoms = None
+        parsed_magmoms = None
         if parsed.final_atoms is not None:
-            magmoms = vasp_magmoms(parsed.final_atoms, spec.atoms)
+            parsed_magmoms = vasp_magmoms(parsed.final_atoms, None)
+        if parsed_magmoms is None:
+            parsed_magmoms = _read_vasp_outcar_magmoms(spec.work_dir, spec.atoms)
+        final_atoms, forces, magmoms, stress = _restore_vasp_input_order(
+            parsed.final_atoms,
+            spec.atoms,
+            parsed.forces_eV_per_A,
+            parsed_magmoms,
+            parsed.stress_eV_per_A3,
+        )
         return DFTResult(
             backend=self.name,
             work_dir=parsed.work_dir,
             return_code=parsed.return_code,
             converged=parsed.converged,
             energy_eV=parsed.energy_eV,
-            forces_eV_per_A=parsed.forces_eV_per_A,
-            stress_eV_per_A3=parsed.stress_eV_per_A3,
+            forces_eV_per_A=forces,
+            stress_eV_per_A3=stress,
             n_atoms=parsed.n_atoms,
             wall_time_sec=parsed.wall_time_sec if parsed.wall_time_sec is not None else elapsed,
-            final_atoms=parsed.final_atoms,
+            final_atoms=final_atoms,
             magmoms_muB=magmoms,
             notes=parsed.notes,
         )
