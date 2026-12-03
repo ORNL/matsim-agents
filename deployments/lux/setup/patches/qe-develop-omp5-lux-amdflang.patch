@@ -474,6 +474,97 @@ index ae406de38..bf18471f2 100644
  
  ###########################################################
  
+diff --git a/HP/src/hp_dnsq.f90 b/HP/src/hp_dnsq.f90
+index 30bee9b76..0576d4ec7 100644
+--- a/HP/src/hp_dnsq.f90
++++ b/HP/src/hp_dnsq.f90
+@@ -47,6 +47,9 @@ SUBROUTINE hp_dnsq (lmetq0, iter, conv_root, dnsq)
+   USE efermi_shift,         ONLY : def
+   USE noncollin_module,     ONLY : noncolin, npol, nspin_mag, domag
+   USE qpoint_aux,           ONLY : ikmks
++#if defined(__OPENMP_GPU)
++  USE hubbard_omp,          ONLY : zgemm_dev
++#endif
+   !
+   IMPLICIT NONE
+   !
+@@ -137,6 +140,13 @@ SUBROUTINE hp_dnsq (lmetq0, iter, conv_root, dnsq)
+         ! Loop on Hubbard atoms
+         proj1 = (0.d0, 0.d0) 
+         proj2 = (0.d0, 0.d0) 
++#if defined(__OPENMP_GPU)
++        ! The same products over plane waves on the device, for all projectors.
++        CALL zgemm_dev('C', 'N', nbnd_occ(ikk), nwfcU, npwx*npol, (1.0d0, 0.0d0), &
++             evc,  npwx*npol, swfcatomk, npwx*npol, (0.0d0, 0.0d0), proj1, nbnd)
++        CALL zgemm_dev('C', 'N', nbnd_occ(ikk), nwfcU, npwx*npol, (1.d0, 0.d0), &
++              dpsi,  npwx*npol, swfcatomkpq, npwx*npol, (0.0d0, 0.0d0), proj2, nbnd)
++#else
+         DO na = 1, nat
+            nt = ityp(na)
+            IF (is_hubbard(nt)) THEN
+@@ -154,6 +164,7 @@ SUBROUTINE hp_dnsq (lmetq0, iter, conv_root, dnsq)
+            ENDIF
+            !
+         ENDDO
++#endif
+ 
+         !
+         CALL mp_sum(proj1, intra_pool_comm)  
+diff --git a/HP/src/hp_dvpsi_pert.f90 b/HP/src/hp_dvpsi_pert.f90
+index ac04afbac..744a14e67 100644
+--- a/HP/src/hp_dvpsi_pert.f90
++++ b/HP/src/hp_dvpsi_pert.f90
+@@ -6,6 +6,12 @@
+ ! or http://www.gnu.org/copyleft/gpl.txt .
+ !
+ !
++! With OpenMP offload, the products over plane waves run on the device.
++#if defined(__OPENMP_GPU)
++#define ZGEMM_NPW zgemm_dev
++#else
++#define ZGEMM_NPW ZGEMM
++#endif
+ !----------------------------------------------------------------------
+ subroutine hp_dvpsi_pert (ik, nrec)
+   !----------------------------------------------------------------------
+@@ -42,6 +48,9 @@ subroutine hp_dvpsi_pert (ik, nrec)
+   USE qpoint_aux,           ONLY : ikmks, ikmkmqs
+   USE io_global,            ONLY : stdout
+   USE mp_bands,             ONLY : intra_bgrp_comm
++#if defined(__OPENMP_GPU)
++  USE hubbard_omp,          ONLY : zgemm_dev
++#endif
+   !
+   IMPLICIT NONE
+   !
+@@ -93,12 +102,12 @@ subroutine hp_dvpsi_pert (ik, nrec)
+         ldim = (2 * Hubbard_l(nt) + 1) * npol 
+         IF (noncolin) then
+            ihubst = offsetU(na) + 1  ! I m index
+-           CALL ZGEMM('C','N', ldim, nbnd, npwx*npol, (1.d0,0.d0), &
++           CALL ZGEMM_NPW('C','N', ldim, nbnd, npwx*npol, (1.d0,0.d0), &
+                     swfcatomk(1,ihubst), npwx*npol, evc, npwx*npol,&
+                     (0.d0,0.d0), proj(ihubst,1), nwfcU)
+         ELSE
+            ihubst = offsetU(na) + 1   ! I m index
+-           CALL ZGEMM('C','N', ldim, nbnd, npwx*npol, (1.d0, 0.0d0), &
++           CALL ZGEMM_NPW('C','N', ldim, nbnd, npwx*npol, (1.d0, 0.0d0), &
+                     swfcatomk(1,ihubst), npwx*npol, evc, npwx*npol,&
+                     (0.d0, 0.0d0), proj(ihubst, 1), nwfcU)
+         ENDIF
+@@ -115,10 +124,10 @@ subroutine hp_dvpsi_pert (ik, nrec)
+         ldim = (2 * Hubbard_l(nt) + 1) * npol
+         ihubst = offsetU(na) + 1
+         IF (noncolin) THEN
+-            CALL ZGEMM('N', 'N', 2*npwx, nbnd, ldim, (1.0d0, 0.0d0), swfcatomkpq(1, ihubst), npwx*npol, &
++            CALL ZGEMM_NPW('N', 'N', 2*npwx, nbnd, ldim, (1.0d0, 0.0d0), swfcatomkpq(1, ihubst), npwx*npol, &
+                                          proj(ihubst, 1), nwfcU, (1.0d0, 0.0d0), dvpsi, npwx*npol)
+         ELSE
+-            CALL ZGEMM('N', 'N', npwx, nbnd, ldim, (1.0d0, 0.0d0), swfcatomkpq(1, ihubst), npwx*npol, &
++            CALL ZGEMM_NPW('N', 'N', npwx, nbnd, ldim, (1.0d0, 0.0d0), swfcatomkpq(1, ihubst), npwx*npol, &
+                                          proj(ihubst, 1), nwfcU, (1.0d0, 0.0d0), dvpsi, npwx*npol)
+         END IF
+      END IF
 diff --git a/HP/src/hp_main.f90 b/HP/src/hp_main.f90
 index c81f63e82..3ce77e3c8 100644
 --- a/HP/src/hp_main.f90
@@ -546,6 +637,80 @@ index 910074fff..5b86a23cd 100644
  	qe_lax
          qe_openacc_fortran
          qe_utilx
+diff --git a/LR_Modules/adddvhubscf.f90 b/LR_Modules/adddvhubscf.f90
+index 87e5dac40..7ed3f96f2 100644
+--- a/LR_Modules/adddvhubscf.f90
++++ b/LR_Modules/adddvhubscf.f90
+@@ -49,6 +49,9 @@ SUBROUTINE adddvhubscf (ipert, ik)
+   USE qpoint,        ONLY : xq, ikks, ikqs
+   USE units_lr,      ONLY : iuatswfc
+   USE noncollin_module,     ONLY : npol
++#if defined(__OPENMP_GPU)
++  USE hubbard_omp,   ONLY : zgemm_dev
++#endif
+   !  
+   IMPLICIT NONE
+   !
+@@ -63,6 +66,9 @@ SUBROUTINE adddvhubscf (ipert, ik)
+   INTEGER ::  i, j, k, nt, l, ih, n, ig, ihubst, ihubst1, ihubst2, &
+               nah, m, m1, m2, ibnd, ldim
+   COMPLEX(DP), ALLOCATABLE :: dvhubscf(:,:), dvqi(:,:), proj1(:, :)
++#if defined(__OPENMP_GPU)
++  COMPLEX(DP), ALLOCATABLE :: coeff(:,:)
++#endif
+   COMPLEX(DP), EXTERNAL :: ZDOTC
+   !
+   CALL start_clock ( 'adddvhubscf' )
+@@ -99,6 +105,41 @@ SUBROUTINE adddvhubscf (ipert, ik)
+   CALL get_buffer (swfcatomk, nwordwfcU, iuatswfc, ikk)
+   IF (.NOT.lgamma) CALL get_buffer (swfcatomkpq, nwordwfcU, iuatswfc, ikq)
+   !
++#if defined(__OPENMP_GPU)
++  !
++  ! The same sums with the two products over plane waves on the device:
++  ! proj1 = <psi|S*phi(k)> for all projectors, then
++  ! dvpsi = dvpsi + S*phi(k+q) * coeff, where coeff collects, for every
++  ! projector m1, the sum over m2 of the Hubbard factors times CONJG(proj1).
++  !
++  ALLOCATE (coeff(nwfcU,nbnd))
++  coeff = (0.d0, 0.d0)
++  proj1 = (0.d0, 0.d0)
++  CALL zgemm_dev('C', 'N', nbnd, nwfcU, npw, (1.0d0, 0.0d0), &
++                 evc, npwx*npol, swfcatomk, npwx*npol, &
++                 (0.0d0, 0.0d0), proj1, nbnd)
++  CALL mp_sum (proj1, intra_bgrp_comm)
++  !
++  DO nah = 1, nat
++     nt = ityp(nah)
++     DO m1 = 1, 2*Hubbard_l(nt)+1
++        ihubst1 = offsetU(nah) + m1
++        DO m2 = 1, 2*Hubbard_l(nt)+1
++           ihubst2 = offsetU(nah) + m2
++           IF (is_hubbard(nt)) coeff(ihubst1,:) = coeff(ihubst1,:) - effU(nt) * &
++                 dnsscf(m1,m2,current_spin,nah,ipert) * CONJG(proj1(:,ihubst2))
++           IF (Hubbard_J0(nt).NE.0.d0) coeff(ihubst1,:) = coeff(ihubst1,:) + Hubbard_J0(nt) * &
++                 dnsscf(m1,m2,op_spin,nah,ipert) * CONJG(proj1(:,ihubst2))
++        ENDDO
++     ENDDO
++  ENDDO
++  !
++  CALL zgemm_dev('N', 'N', npwq, nbnd, nwfcU, (1.0d0, 0.0d0), &
++                 swfcatomkpq, npwx*npol, coeff, nwfcU, &
++                 (1.0d0, 0.0d0), dvpsi, npwx*npol)
++  DEALLOCATE (coeff)
++  !
++#else
+   DO nah = 1, nat
+      !
+      nt = ityp(nah)
+@@ -198,6 +239,7 @@ SUBROUTINE adddvhubscf (ipert, ik)
+         dvpsi(ig,ibnd) = dvpsi(ig,ibnd) + dvhubscf(ig,ibnd)  
+      ENDDO
+   ENDDO
++#endif
+   !
+   DEALLOCATE (proj1)
+   DEALLOCATE (dvhubscf)
 diff --git a/NEB/CMakeLists.txt b/NEB/CMakeLists.txt
 index 71be7c405..29b684b92 100644
 --- a/NEB/CMakeLists.txt
@@ -649,6 +814,56 @@ index f7bdaccd8..812ba19ed 100644
          qe_phonon_ph)
  
  ###########################################################
+diff --git a/PHonon/PH/dnsq_scf.f90 b/PHonon/PH/dnsq_scf.f90
+index e3542a6f4..b57cbc4c3 100644
+--- a/PHonon/PH/dnsq_scf.f90
++++ b/PHonon/PH/dnsq_scf.f90
+@@ -49,6 +49,9 @@ SUBROUTINE dnsq_scf (npe, lmetq0)
+   USE lr_two_chem,   ONLY : def_val,def_cond
+   USE two_chem,      ONLY : twochem
+   USE control_flags, ONLY : iverbosity
++#if defined(__OPENMP_GPU)
++  USE hubbard_omp,   ONLY : zgemm_dev
++#endif
+   !
+   IMPLICIT NONE
+   !
+@@ -62,6 +65,9 @@ SUBROUTINE dnsq_scf (npe, lmetq0)
+   INTEGER  :: nt, ihubst, ihubst1, ihubst2, nah, m, m1, m2, ibnd, is, &
+               ipert, nrec, ldim, npw, npwq, ik , ikk, ikq
+   COMPLEX(DP), ALLOCATABLE :: dpsi(:,:)
++#if defined(__OPENMP_GPU)
++  COMPLEX(DP), ALLOCATABLE :: projt(:,:)
++#endif
+   REAL(DP) :: weight, wdelta, w1
+   REAL(DP), EXTERNAL :: w0gauss 
+   !
+@@ -108,6 +114,17 @@ SUBROUTINE dnsq_scf (npe, lmetq0)
+         ! proj1 (ibnd, ihubst) = < S_{k}\phi_(k,I,m) | psi(ibnd,k) >
+         ! proj2 (ibnd, ihubst) = < S_{k+q}\phi_(k+q,I,m)) | dpsi(ipert,ibnd,k+q) >
+         ! 
++#if defined(__OPENMP_GPU)
++        ! The same products over plane waves on the device, for all projectors.
++        ALLOCATE (projt(nwfcU,nbnd))
++        CALL zgemm_dev('C', 'N', nwfcU, nbnd_occ(ikk), npw, (1.d0,0.d0), swfcatomk, &
++                       SIZE(swfcatomk,1), evc, SIZE(evc,1), (0.d0,0.d0), projt, nwfcU)
++        proj1(1:nbnd_occ(ikk),:) = TRANSPOSE(projt(:,1:nbnd_occ(ikk)))
++        CALL zgemm_dev('C', 'N', nwfcU, nbnd_occ(ikk), npwq, (1.d0,0.d0), swfcatomkpq, &
++                       SIZE(swfcatomkpq,1), dpsi, SIZE(dpsi,1), (0.d0,0.d0), projt, nwfcU)
++        proj2(1:nbnd_occ(ikk),:) = TRANSPOSE(projt(:,1:nbnd_occ(ikk)))
++        DEALLOCATE (projt)
++#else
+         DO nah = 1, nat
+            !
+            nt = ityp(nah)
+@@ -130,6 +147,7 @@ SUBROUTINE dnsq_scf (npe, lmetq0)
+            ENDIF
+            !
+         ENDDO
++#endif
+         !
+         CALL mp_sum (proj1, intra_bgrp_comm)  
+         CALL mp_sum (proj2, intra_bgrp_comm)
 diff --git a/PP/CMakeLists.txt b/PP/CMakeLists.txt
 index 75edbd249..2de98a93e 100644
 --- a/PP/CMakeLists.txt
@@ -916,12 +1131,236 @@ index 3f10f875a..0f16382e5 100644
        ENDIF
        !
        ! compute the phase factors for this k and put the result 
+diff --git a/PW/src/stres_hub.f90 b/PW/src/stres_hub.f90
+index d8dd2f972..450b00be6 100644
+--- a/PW/src/stres_hub.f90
++++ b/PW/src/stres_hub.f90
+@@ -6,6 +6,15 @@
+ ! or http://www.gnu.org/copyleft/gpl.txt .
+ !
+ !
++! With OpenMP offload, the products over plane waves run on the device
++! (module hubbard_omp); the rest of this file runs on the host.
++#if defined(__OPENMP_GPU)
++#define ZGEMM_NPW zgemm_dev
++#define CALBEC_NPW calbec_dev
++#else
++#define ZGEMM_NPW MYZGEMM
++#define CALBEC_NPW calbec
++#endif
+ !----------------------------------------------------------------------
+ SUBROUTINE stres_hub ( sigmah )
+    !----------------------------------------------------------------------
+@@ -42,6 +51,10 @@ SUBROUTINE stres_hub ( sigmah )
+                                   us_dy, us_dj
+    USE uspp_init,          ONLY : init_us_2, gen_us_dj, gen_us_dy
+    USE constants,          ONLY : eps16
++#if defined(__OPENMP_GPU)
++   USE hubbard_omp,        ONLY : zgemm_dev, calbec_dev
++   USE control_flags,      ONLY : offload_type2
++#endif
+    !
+    IMPLICIT NONE
+    !
+@@ -173,8 +186,15 @@ SUBROUTINE stres_hub ( sigmah )
+       ! Compute spsi = S * psi
+       CALL allocate_bec_type_acc ( nkb, nbnd, becp)
+       !
++#if defined(__OPENMP_GPU)
++      !$omp target data map(to:vkb,evc) map(from:spsi)
++      CALL calbec( offload_type2, npw, vkb, evc, becp )
++      CALL s_psi_omp( npwx, npw, nbnd, evc, spsi )
++      !$omp end target data
++#else
+       CALL calbec( offload_type, npw, vkb, evc, becp )
+       CALL s_psi_acc( npwx, npw, nbnd, evc, spsi )
++#endif
+       !
+       CALL deallocate_bec_type_acc (becp)
+       !
+@@ -186,7 +206,7 @@ SUBROUTINE stres_hub ( sigmah )
+       IF (noncolin) THEN
+          !$acc data create(projkd)
+          !$acc host_data use_device(spsi,wfcU,projkd)
+-         CALL MYZGEMM ('C', 'N', nwfcU, nbnd, npwx*npol, (1.0_DP, 0.0_DP), wfcU, &
++         CALL ZGEMM_NPW ('C', 'N', nwfcU, nbnd, npwx*npol, (1.0_DP, 0.0_DP), wfcU, &
+                     npwx*npol, spsi, npwx*npol, (0.0_DP, 0.0_DP),  projkd, nwfcU)
+          CALL mp_sum( projkd( :, 1:nbnd ), intra_bgrp_comm )
+          !$acc end host_data
+@@ -195,12 +215,12 @@ SUBROUTINE stres_hub ( sigmah )
+       ELSE
+          IF (gamma_only) THEN
+             !$acc data create(projrd)
+-            CALL calbec( offload_type, npw, wfcU, spsi, projrd )
++            CALL CALBEC_NPW( offload_type, npw, wfcU, spsi, projrd )
+             !$acc update self(projrd)
+             !$acc end data
+          ELSE
+             !$acc data create(projkd)
+-            CALL calbec( offload_type, npw, wfcU, spsi, projkd )
++            CALL CALBEC_NPW( offload_type, npw, wfcU, spsi, projkd )
+             !$acc update self(projkd)
+             !$acc end data
+          ENDIF
+@@ -1351,6 +1371,9 @@ SUBROUTINE dprojdepsilon_k ( spsi, ik, ipol, jpol, nb_s, nb_e, mykey, dproj )
+    USE mp_bands,             ONLY : intra_bgrp_comm
+    USE mp,                   ONLY : mp_sum
+    USE noncollin_module,     ONLY : noncolin, npol
++#if defined(__OPENMP_GPU)
++   USE hubbard_omp,          ONLY : zgemm_dev, calbec_dev
++#endif
+    IMPLICIT NONE
+    !
+    ! I/O variables 
+@@ -1550,7 +1573,7 @@ SUBROUTINE dprojdepsilon_k ( spsi, ik, ipol, jpol, nb_s, nb_e, mykey, dproj )
+       END IF
+       !
+       !$acc host_data use_device(dwfca, swfcatom, doverlap)
+-      CALL MYZGEMM('C','N', natomwfc, natomwfc, npwx*npol, (1.0_dp,0.0_dp), &
++      CALL ZGEMM_NPW('C','N', natomwfc, natomwfc, npwx*npol, (1.0_dp,0.0_dp), &
+            dwfca, npwx*npol, swfcatom, npwx*npol, (0.0_dp,0.0_dp), &
+            doverlap, natomwfc) 
+       ! Sum over G vectors
+@@ -1599,7 +1622,7 @@ SUBROUTINE dprojdepsilon_k ( spsi, ik, ipol, jpol, nb_s, nb_e, mykey, dproj )
+             offpmU = offsetU(na)
+             offpm  = oatwfc(na)
+             !$acc host_data use_device(wfcatom, doverlap_inv, dwfcU)
+-            CALL MYZGEMM('N','N', npwx*npol, ldim_u(nt)*npol, natomwfc, (1.d0,0.d0), &
++            CALL ZGEMM_NPW('N','N', npwx*npol, ldim_u(nt)*npol, natomwfc, (1.d0,0.d0), &
+                   wfcatom, npwx*npol, doverlap_inv(:,offpm+1:offpm+ldim_u(nt)*npol), &
+                   natomwfc, (1.d0,0.d0), dwfcU(:,offpmU+1:offpmU+ldim_u(nt)*npol), npwx*npol)
+             !$acc end host_data
+@@ -1616,13 +1639,13 @@ SUBROUTINE dprojdepsilon_k ( spsi, ik, ipol, jpol, nb_s, nb_e, mykey, dproj )
+    ! Compute dproj = <dwfc|S|psi> = <dwfc|spsi>
+    IF (noncolin) THEN
+       !$acc host_data use_device(dwfcU,spsi,dproj)
+-      CALL MYZGEMM('C','N', nwfcU, nbnd, npwx*npol, (1.d0,0.d0), &
++      CALL ZGEMM_NPW('C','N', nwfcU, nbnd, npwx*npol, (1.d0,0.d0), &
+             dwfcU, npwx*npol, spsi, npwx*npol, (0.d0,0.d0), &
+             dproj, nwfcU)   
+       CALL mp_sum( dproj, intra_bgrp_comm )
+       !$acc end host_data
+    ELSE   
+-      CALL calbec( offload_type, npw, dwfcU, spsi, dproj )
++      CALL CALBEC_NPW( offload_type, npw, dwfcU, spsi, dproj )
+    ENDIF
+    !
+    !$acc end data
+@@ -1681,6 +1704,9 @@ SUBROUTINE matrix_element_of_dSdepsilon (ik, ipol, jpol, lA, A, lB, B, A_dS_B, l
+    USE mp,                   ONLY : mp_sum
+    USE noncollin_module,     ONLY : noncolin, npol
+    USE ldaU,                 ONLY : offsetU, Hubbard_l, is_hubbard
++#if defined(__OPENMP_GPU)
++   USE hubbard_omp,          ONLY : zgemm_dev, calbec_dev
++#endif
+    !
+    IMPLICIT NONE
+    !
+@@ -1815,7 +1841,7 @@ SUBROUTINE matrix_element_of_dSdepsilon (ik, ipol, jpol, lA, A, lB, B, A_dS_B, l
+                ! dbetaB(:,1+nh(nt): nh(nt)*npol) = spin down
+                ! dbetaB=(0.0,0.0)
+                !$acc host_data use_device(aux, A, B, Adbeta, dbetaB)
+-               CALL MYZGEMM ('C', 'N', nh(nt)*npol, lB, npwx*npol, (1.0_DP, 0.0_DP), aux, &
++               CALL ZGEMM_NPW ('C', 'N', nh(nt)*npol, lB, npwx*npol, (1.0_DP, 0.0_DP), aux, &
+                           npwx*npol, B, npwx*npol, (0.0_DP, 0.0_DP), dbetaB, nh(nt)*npol)
+                CALL mp_sum( dbetaB(:, 1:lB) , intra_bgrp_comm )               
+                !
+@@ -1823,16 +1849,16 @@ SUBROUTINE matrix_element_of_dSdepsilon (ik, ipol, jpol, lA, A, lB, B, A_dS_B, l
+                ! Adbeta(:,1       : nh(nt))      = spin up
+                ! Adbeta(:,1+nh(nt): nh(nt)*npol) = spin down      
+                !Adbeta=(0.0,0.0)
+-               CALL MYZGEMM ('C', 'N', lA, nh(nt)*npol, npwx*npol, (1.0_DP, 0.0_DP), A, &
++               CALL ZGEMM_NPW ('C', 'N', lA, nh(nt)*npol, npwx*npol, (1.0_DP, 0.0_DP), A, &
+                           npwx*npol, aux, npwx*npol, (0.0_DP, 0.0_DP), Adbeta, lA)
+                CALL mp_sum( Adbeta(:, 1:nh(nt)*npol) , intra_bgrp_comm )
+                !$acc end host_data 
+             ELSE        
+                ! Calculate dbetaB = <dbeta|B> 
+-               CALL calbec(offload_type, npw, aux, B, dbetaB )
++               CALL CALBEC_NPW(offload_type, npw, aux, B, dbetaB )
+                !
+                ! Calculate Adbeta = <A|dbeta>
+-               CALL calbec(offload_type, npw, A, aux, Adbeta )
++               CALL CALBEC_NPW(offload_type, npw, A, aux, Adbeta )
+             ENDIF   
+             !
+             ! aux is now used as a work space to store vkb
+@@ -1850,7 +1876,7 @@ SUBROUTINE matrix_element_of_dSdepsilon (ik, ipol, jpol, lA, A, lB, B, A_dS_B, l
+                 !
+                 !Abeta=(0.0,0.0)
+                 !$acc host_data use_device(aux, A, B, Abeta, betaB)
+-                CALL MYZGEMM ('C', 'N', lA, nh(nt)*npol, npwx*npol, (1.0_DP, 0.0_DP), A, &
++                CALL ZGEMM_NPW ('C', 'N', lA, nh(nt)*npol, npwx*npol, (1.0_DP, 0.0_DP), A, &
+                            npwx*npol, aux, npwx*npol, (0.0_DP, 0.0_DP), Abeta, lA)
+                 CALL mp_sum( Abeta(:, 1:nh(nt)*npol) , intra_bgrp_comm )
+                 !
+@@ -1858,16 +1884,16 @@ SUBROUTINE matrix_element_of_dSdepsilon (ik, ipol, jpol, lA, A, lB, B, A_dS_B, l
+                 ! (same as dbetaB)
+                 !
+                 !betaB=(0.0,0.0)
+-                CALL MYZGEMM ('C', 'N', nh(nt)*npol, lB, npwx*npol, (1.0_DP, 0.0_DP), aux, &
++                CALL ZGEMM_NPW ('C', 'N', nh(nt)*npol, lB, npwx*npol, (1.0_DP, 0.0_DP), aux, &
+                            npwx*npol, B, npwx*npol, (0.0_DP, 0.0_DP), betaB, nh(nt)*npol)
+                 CALL mp_sum( betaB(:, 1:lB) , intra_bgrp_comm )
+                !$acc end host_data 
+              ELSE
+                ! Calculate Abeta = <A|beta>
+-               CALL calbec( offload_type, npw, A, aux, Abeta )
++               CALL CALBEC_NPW( offload_type, npw, A, aux, Abeta )
+                !
+                ! Calculate betaB = <beta|B>
+-               CALL calbec( offload_type, npw, aux, B, betaB )
++               CALL CALBEC_NPW( offload_type, npw, aux, B, betaB )
+              ENDIF
+             !
+             !$acc end data
+@@ -2044,6 +2070,9 @@ SUBROUTINE dprojdepsilon_gamma ( spsi, ik, ipol, jpol, nb_s, nb_e, mykey, dproj
+    USE becmod,               ONLY : becp, calbec
+    USE control_flags,        ONLY : offload_type
+    USE force_mod,            ONLY : at_dy, at_dj, us_dy, us_dj
++#if defined(__OPENMP_GPU)
++   USE hubbard_omp,          ONLY : calbec_dev
++#endif
+    !
+    IMPLICIT NONE
+    !
+@@ -2165,7 +2194,7 @@ SUBROUTINE dprojdepsilon_gamma ( spsi, ik, ipol, jpol, nb_s, nb_e, mykey, dproj
+       !$acc end kernels
+    ENDIF
+    !
+-   CALL calbec ( offload_type, npw, dwfc, spsi, dproj )
++   CALL CALBEC_NPW ( offload_type, npw, dwfc, spsi, dproj )
+    !
+    !$acc end data
+    !
+@@ -2207,8 +2236,8 @@ SUBROUTINE dprojdepsilon_gamma ( spsi, ik, ipol, jpol, nb_s, nb_e, mykey, dproj
+                   ENDDO
+                ENDIF   
+                !
+-               CALL calbec(offload_type, npw, dbeta, evc, dbetapsi )
+-               CALL calbec(offload_type, npw, wfcU, dbeta, wfatdbeta )
++               CALL CALBEC_NPW(offload_type, npw, dbeta, evc, dbetapsi )
++               CALL CALBEC_NPW(offload_type, npw, wfcU, dbeta, wfatdbeta )
+                !
+                ! dbeta is now used as work space to store vkb
+                !$acc parallel loop collapse(2)
+@@ -2218,8 +2247,8 @@ SUBROUTINE dprojdepsilon_gamma ( spsi, ik, ipol, jpol, nb_s, nb_e, mykey, dproj
+                   ENDDO
+                ENDDO
+                !
+-               CALL calbec(offload_type, npw, wfcU, dbeta, wfatbeta )
+-               CALL calbec(offload_type, npw, dbeta, evc, betapsi0 )
++               CALL CALBEC_NPW(offload_type, npw, wfcU, dbeta, wfatbeta )
++               CALL CALBEC_NPW(offload_type, npw, dbeta, evc, betapsi0 )
+                !
+                ! here starts band parallelization
+                ! beta is here used as work space to calculate dbetapsi
 diff --git a/PW/src/vhpsi_omp.f90 b/PW/src/vhpsi_omp.f90
 new file mode 100644
-index 000000000..eaf2bd63e
+index 000000000..dc42c4489
 --- /dev/null
 +++ b/PW/src/vhpsi_omp.f90
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,533 @@
 +!
 +! Copyright (C) 2001-2025 Quantum ESPRESSO Foundation
 +! This file is distributed under the terms of the
@@ -946,6 +1385,11 @@ index 000000000..eaf2bd63e
 +  PRIVATE
 +  !
 +  PUBLIC :: wfcU_d, sync_wfcU_d, hub_proj_omp_k, hub_proj_omp_gamma
++  PUBLIC :: zgemm_dev, calbec_dev
++  !
++  INTERFACE calbec_dev
++     MODULE PROCEDURE calbec_dev_k, calbec_dev_gamma
++  END INTERFACE
 +  !
 +  COMPLEX(DP), ALLOCATABLE :: wfcU_d(:,:)
 +  !! copy of wfcU that is mapped on the device; the host side records what
@@ -1048,6 +1492,116 @@ index 000000000..eaf2bd63e
 +    !$omp end target data
 +    !
 +  END SUBROUTINE hub_proj_omp_gamma
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE zgemm_dev( transa, transb, m, n, k, alpha, a, lda, b, ldb, &
++                        beta, c, ldc )
++    !---------------------------------------------------------------------
++    !! ZGEMM on the device for operands that live on the host: a and b are
++    !! uploaded and c is downloaded at every call. Meant for the products
++    !! over plane waves in routines that otherwise run on the host.
++    !
++    IMPLICIT NONE
++    !
++    CHARACTER(LEN=1), INTENT(IN) :: transa, transb
++    INTEGER, INTENT(IN) :: m, n, k, lda, ldb, ldc
++    COMPLEX(DP), INTENT(IN) :: alpha, beta
++    COMPLEX(DP), INTENT(IN) :: a(lda,*), b(ldb,*)
++    COMPLEX(DP), INTENT(INOUT) :: c(ldc,*)
++    !
++    INTEGER :: na, nb, ra, rb
++    !
++    IF ( m <= 0 .OR. n <= 0 ) RETURN
++    IF ( k <= 0 ) THEN
++       CALL ZGEMM( transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc )
++       RETURN
++    ENDIF
++    ! rows and columns of a and b that the product reads
++    ra = k
++    na = m
++    IF ( transa == 'N' .OR. transa == 'n' ) THEN
++       ra = m
++       na = k
++    ENDIF
++    rb = n
++    nb = k
++    IF ( transb == 'N' .OR. transb == 'n' ) THEN
++       rb = k
++       nb = n
++    ENDIF
++    ! Callers pass array elements as the start of a block, so only the
++    ! storage the product touches is mapped.
++    CALL zgemm_dev_mapped( transa, transb, m, n, k, alpha, a, lda*(na-1)+ra, lda, &
++                           b, ldb*(nb-1)+rb, ldb, beta, c, ldc*(n-1)+m, ldc )
++    !
++  END SUBROUTINE zgemm_dev
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE zgemm_dev_mapped( transa, transb, m, n, k, alpha, a, la, lda, &
++                               b, lb, ldb, beta, c, lc, ldc )
++    !---------------------------------------------------------------------
++    !! Maps the la, lb and lc elements that the product touches and calls
++    !! the device ZGEMM.
++    !
++    IMPLICIT NONE
++    !
++    CHARACTER(LEN=1), INTENT(IN) :: transa, transb
++    INTEGER, INTENT(IN) :: m, n, k, la, lda, lb, ldb, lc, ldc
++    COMPLEX(DP), INTENT(IN) :: alpha, beta
++    COMPLEX(DP), INTENT(IN) :: a(la), b(lb)
++    COMPLEX(DP), INTENT(INOUT) :: c(lc)
++    !
++    !$omp target data map(always,to:a,b) map(always,tofrom:c)
++    CALL MYZGEMM2( transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, .TRUE. )
++    !$omp end target data
++    !
++  END SUBROUTINE zgemm_dev_mapped
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE calbec_dev_k( offload, npw, beta, psi, betapsi )
++    !---------------------------------------------------------------------
++    !! \(\texttt{calbec}\) on the device for beta and psi that live on the
++    !! host (uploaded at every call). The first argument only keeps the
++    !! argument list of the host call.
++    !
++    USE kinds,         ONLY : offload_kind_cpu
++    USE becmod,        ONLY : calbec
++    USE control_flags, ONLY : offload_omp
++    !
++    IMPLICIT NONE
++    !
++    TYPE(offload_kind_cpu), INTENT(IN) :: offload
++    INTEGER, INTENT(IN) :: npw
++    COMPLEX(DP), INTENT(IN) :: beta(:,:), psi(:,:)
++    COMPLEX(DP), INTENT(OUT) :: betapsi(:,:)
++    !
++    !$omp target data map(always,to:beta,psi)
++    CALL calbec( offload_omp, npw, beta, psi, betapsi )
++    !$omp end target data
++    !
++  END SUBROUTINE calbec_dev_k
++  !
++  !-----------------------------------------------------------------------
++  SUBROUTINE calbec_dev_gamma( offload, npw, beta, psi, betapsi )
++    !---------------------------------------------------------------------
++    !! Gamma-point version of \(\texttt{calbec_dev_k}\).
++    !
++    USE kinds,         ONLY : offload_kind_cpu
++    USE becmod,        ONLY : calbec
++    USE control_flags, ONLY : offload_omp
++    !
++    IMPLICIT NONE
++    !
++    TYPE(offload_kind_cpu), INTENT(IN) :: offload
++    INTEGER, INTENT(IN) :: npw
++    COMPLEX(DP), INTENT(IN) :: beta(:,:), psi(:,:)
++    REAL(DP), INTENT(OUT) :: betapsi(:,:)
++    !
++    !$omp target data map(always,to:beta,psi)
++    CALL calbec( offload_omp, npw, beta, psi, betapsi )
++    !$omp end target data
++    !
++  END SUBROUTINE calbec_dev_gamma
 +  !
 +END MODULE hubbard_omp
 +!

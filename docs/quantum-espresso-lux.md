@@ -49,8 +49,11 @@ frequencies, and Hubbard parameters agree with a CPU build of the same source
   Hubbard potential is applied on the GPU and the projections for the
   occupation matrices are computed there, in addition to the Hubbard forces
   that QE's branch already had on the GPU (see
-  [GPU code added by the patch](#gpu-code-added-by-the-patch)). The Hubbard
-  stress and the Hubbard terms of `ph.x` and `hp.x` still run on the CPU.
+  [GPU code added by the patch](#gpu-code-added-by-the-patch)). The plane-wave
+  sums of the Hubbard stress and of the Hubbard terms in the self-consistent
+  response of `ph.x` and `hp.x` also run on the GPU. The other Hubbard terms
+  of `ph.x` (the bare perturbation and the dynamical-matrix terms) still run
+  on the CPU.
   `Hubbard_projectors = 'pseudo'` does not use this code; it goes through the
   nonlocal pseudopotential.
 - `ph.x`, `hp.x`, and the post-processing tools were run on one GPU with one
@@ -267,6 +270,16 @@ branch still ran on the CPU:
   The patch keeps its own copy on the GPU and, before every use, compares
   every element of the CPU projectors with what was last uploaded; it uploads
   them again if any differs, so that no caller has to refresh the copy.
+- **Hubbard stress (`stres_hub`).** The products over plane waves (the
+  overlaps of the wavefunctions with the projectors and with their strain
+  derivatives, and the application of S) run on the GPU with rocBLAS. The
+  arrays are uploaded for each product; the loops over atoms and strain
+  components stay on the CPU.
+- **Hubbard terms of the self-consistent response.** In `adddvhubscf`
+  (`ph.x` and `hp.x`), `dnsq_scf` (`ph.x`), `hp_dnsq`, and `hp_dvpsi_pert`
+  (`hp.x`), the projections of the wavefunctions and of their response on
+  the Hubbard projectors, and the sum that adds the Hubbard term to the
+  perturbed potential, run on the GPU in the same way.
 
 The CPU routines are unchanged, so the CPU build remains an independent
 reference for this code.
@@ -503,6 +516,20 @@ time of the 34 `hp.x` and `ph.x` chain steps did not increase (2071 s, against
 input was found for which the six-row check missed a change: a single-k-point
 cell with its shortest reciprocal vectors along one axis, relaxed
 perpendicular to it, did not trigger it (job 458142).
+
+With the Hubbard stress and the response terms on the GPU as well (patch
+`6cdf41fb…`), the same 17 `pw_lda+U` inputs, 24 `hp.x` steps, and 10
+`ph_U_*` steps were run from `build-gpu` (job 458128). Twelve of the
+`pw_lda+U` inputs compute the stress (U, U+J, U+V, background states,
+Γ-only, noncollinear, atomic and ortho-atomic projectors); every component
+of their stress tensors equals the CPU build to the eight printed decimals
+in Ry/bohr³, and the other quantities agree as before (one force component
+differs by 6e-8 Ry/bohr and one Hubbard energy by 1e-8 Ry). Hubbard U and V
+from `hp.x` agree with the CPU build within 1e-4 eV, and the `ph_U_*`
+frequencies within 0.08 cm⁻¹; the Fe SCF again took 27 iterations. These
+runs were not traced, so the number of GPU kernels dispatched by the new
+code was not recorded, and the recipe was not rerun into a fresh
+installation with this patch.
 
 Post-processing tools (job 457692): four chains (Si norm-conserving; Ni
 ultrasoft and Ni PAW, both spin-polarized; Pt ultrasoft with spin-orbit) of
