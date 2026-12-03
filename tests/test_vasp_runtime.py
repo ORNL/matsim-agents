@@ -15,6 +15,7 @@ from matsim_agents.backends.dft.vasp import (
     _read_vasp_outcar_magmoms,
     _restore_vasp_input_order,
     _validate_effective_vasp_incar,
+    vasp_effective_incar,
     vasp_job_incar,
     vasp_magmoms,
     vasp_magnetic_incar,
@@ -660,6 +661,7 @@ def test_vasp_spinor_magnetic_incar_writes_vectors_in_poscar_order(tmp_path, mod
     config = _vector_config((11, 12, 13), ("Fe", "O", "Fe"), VECTORS, model)
     magnetic = vasp_magnetic_incar(config, _feofe())
     assert magnetic == {
+        "ISPIN": 1,
         "LNONCOLLINEAR": ".TRUE.",
         "LSORBIT": lsorbit,
         "LSPIRAL": ".FALSE.",
@@ -673,6 +675,12 @@ def test_vasp_spinor_magnetic_incar_writes_vectors_in_poscar_order(tmp_path, mod
         "0 0 1",
         magnetic["MAGMOM"],
     )
+    # VASP 6.5 and later refuse ISPIN = 2 with LNONCOLLINEAR, wherever it was inherited from.
+    assert vasp_job_incar({"ispin": "2"}, None, magnetic)["ISPIN"] == 1
+    assert vasp_job_incar(None, {"ISPIN": 2}, magnetic)["ISPIN"] == 1
+    spin_polarized = tmp_path / "INCAR.ispin2"
+    spin_polarized.write_text("ENCUT = 400\nISPIN = 2\n")
+    assert vasp_effective_incar(spin_polarized, merged)["ISPIN"] == "1"
     assert merged["LORBIT"] == 11
     assert merged.get("ISYM") == (-1 if model == "spin_orbit" else None)
     assert vasp_job_incar({"isym": "0"}, None, magnetic)["ISYM"] == "0"
@@ -850,3 +858,47 @@ def test_vasp_explicit_spinor_incar_keeps_the_configured_binary(tmp_path, monkey
     assert calls[0][0][3] == str(tmp_path / "vasp_std")
     assert result.magmoms_muB is None
     assert result.magmom_vectors_muB.shape == (3, 3)
+
+
+def test_vasp_explicit_spinor_incar_with_another_saxis_leaves_moments_unresolved(
+    tmp_path, monkeypatch
+):
+    """With SAXIS off z the printed components are not Cartesian, so no vectors are returned."""
+    backend, atoms, _ = _spinor_backend(
+        tmp_path, monkeypatch, extra_incar={"LNONCOLLINEAR": ".TRUE.", "SAXIS": "1 0 0"}
+    )
+    result = backend.run_one(_spinor_spec(tmp_path, atoms, None))
+    assert result.magmoms_muB is None and result.magmom_vectors_muB is None
+
+
+def test_dft_identities_track_the_spinor_executable(tmp_path):
+    from matsim_agents.backends.dft.config import DFTConfig
+    from matsim_agents.execution.placement import ProcessLaunch
+    from matsim_agents.workflows.active_learning.dft_protocol import (
+        dft_execution_signature,
+        dft_method_signature,
+    )
+
+    (tmp_path / "Fe").mkdir()
+    (tmp_path / "Fe" / "POTCAR").write_text("PAW_PBE Fe\n")
+    for name in ("vasp_std", "vasp_ncl", "vasp_ncl_other"):
+        (tmp_path / name).write_text(name)
+    launch = ProcessLaunch(hosts=("node",), devices=(), ranks_per_node=1, threads_per_rank=1)
+
+    def identities(**fields):
+        block = {
+            "vasp_bin": tmp_path / "vasp_std",
+            "vasp_wrapper": tmp_path / "wrapper.sh",
+            "incar_template": ROOT / "examples/active_learning/INCAR.template",
+            "potcar_dir": tmp_path,
+            **fields,
+        }
+        cfg = DFTConfig.model_validate({"backend": "vasp", "vasp": block})
+        return dft_method_signature(cfg, {"Fe"}), dft_execution_signature(cfg, launch)
+
+    plain = identities()
+    spinor = identities(vasp_ncl_bin=tmp_path / "vasp_ncl")
+    other = identities(vasp_ncl_bin=tmp_path / "vasp_ncl_other")
+    pinned = identities(vasp_ncl_bin=tmp_path / "vasp_ncl", vasp_ncl_expected_sha256="b" * 64)
+    assert len({plain[0], spinor[0], other[0]}) == 3
+    assert pinned[0] == spinor[0] and pinned[1] != spinor[1]

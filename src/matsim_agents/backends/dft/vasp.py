@@ -81,7 +81,8 @@ def vasp_magnetic_incar(config: Any | None, atoms: Any | None = None) -> dict[st
 
     Collinear: ``ISPIN`` and one ``MAGMOM`` value per atom. Noncollinear and spin-orbit: the
     spinor flags and three Cartesian ``MAGMOM`` components per atom, with ``SAXIS`` pinned to
-    ``0 0 1`` so that the spinor basis of ``MAGMOM`` and of the printed moments is Cartesian.
+    ``0 0 1`` so that the spinor basis of ``MAGMOM`` and of the printed moments is Cartesian,
+    and ``ISPIN = 1`` because VASP 6.5 and later refuse an inherited ``ISPIN = 2`` there.
     Values follow the atom order of the POSCAR.
     """
     if config is None:
@@ -100,6 +101,7 @@ def vasp_magnetic_incar(config: Any | None, atoms: Any | None = None) -> dict[st
         if any(len(vector) != 3 for vector in ordered_vectors):
             raise ValueError("VASP moment vectors need three Cartesian components per atom")
         return {
+            "ISPIN": 1,
             "LNONCOLLINEAR": ".TRUE.",
             "LSORBIT": ".TRUE." if model == "spin_orbit" else ".FALSE.",
             "LSPIRAL": ".FALSE.",
@@ -215,6 +217,15 @@ def _incar_int(values: dict[str, str], key: str, default: int) -> int:
         return default
 
 
+def _saxis_is_cartesian(values: dict[str, str]) -> bool:
+    """True when SAXIS is ``0 0 1``, the only frame in which printed moments are Cartesian."""
+    try:
+        axis = [float(word) for word in values.get("SAXIS", "0 0 1").split()[:3]]
+    except ValueError:
+        return False
+    return axis == [0.0, 0.0, 1.0]
+
+
 def vasp_incar_is_spinor(values: dict[str, str]) -> bool:
     return any(_vasp_flag_is_true(values.get(key)) for key in SPINOR_FLAGS)
 
@@ -240,7 +251,7 @@ def _validate_effective_vasp_incar(template: Any, extra: Any, model: str = "coll
         raise ValueError(f"VASP {model} dispatch got a contradicting LSORBIT setting")
     if _incar_int(values, "LORBIT", 0) < 10:
         raise NotImplementedError("VASP spinor dispatch requires LORBIT >= 10 for site moments")
-    if values.get("SAXIS", "0 0 1").split() != ["0", "0", "1"]:
+    if not _saxis_is_cartesian(values):
         raise ValueError("VASP spinor dispatch requires SAXIS = 0 0 1 (Cartesian moments)")
     if _vasp_flag_is_true(values.get("LSPIRAL")):
         if model == "spin_orbit":
@@ -371,7 +382,8 @@ class VASPBackend:
             _validate_effective_vasp_incar(
                 cfg.incar_template, extra_incar, vasp_magnetism_model(spec.magnetic_config)
             )
-        spinor = vasp_incar_is_spinor(vasp_effective_incar(cfg.incar_template, extra_incar))
+        effective_incar = vasp_effective_incar(cfg.incar_template, extra_incar)
+        spinor = vasp_incar_is_spinor(effective_incar)
         # A spinor state requested through the magnetic contract needs the spinor binary; an
         # INCAR that only the user made spinor runs with whichever binary the user configured.
         vasp_bin = cfg.executable(
@@ -417,7 +429,9 @@ class VASPBackend:
         parsed = parse_vasp_workdir(spec.work_dir, return_code=rc)
         parsed_magmoms = None
         if spinor:
-            parsed_magmoms = read_vasp_outcar_moment_vectors(spec.work_dir, len(spec.atoms))
+            # With another SAXIS the printed components are not Cartesian; leave them unresolved.
+            if _saxis_is_cartesian(effective_incar):
+                parsed_magmoms = read_vasp_outcar_moment_vectors(spec.work_dir, len(spec.atoms))
         else:
             if parsed.final_atoms is not None:
                 parsed_magmoms = vasp_magmoms(parsed.final_atoms, None)

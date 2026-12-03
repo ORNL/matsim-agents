@@ -35,7 +35,13 @@ def scientific_dft_payload(cfg: DFTConfig, elements: set[str]) -> dict[str, Any]
     if cfg.backend == "vasp":
         assert cfg.vasp is not None
         block = cfg.vasp
+        spinor = (
+            {}
+            if block.vasp_ncl_bin is None
+            else {"spinor_executable": path_identity(block.vasp_ncl_bin)}
+        )
         return {
+            **spinor,
             "backend": "vasp",
             "executable": path_identity(block.vasp_bin),
             "incar_template": path_identity(block.incar_template),
@@ -146,5 +152,7 @@ def dft_execution_signature(cfg: DFTConfig, launch: ProcessLaunch) -> str:
         expected = cfg.vasp.vasp_expected_sha256 or os.environ.get("VASP_EXPECTED_SHA256")
         if expected is not None:
             payload["expected_executable_sha256"] = expected
+        if cfg.vasp.vasp_ncl_expected_sha256 is not None:
+            payload["expected_spinor_executable_sha256"] = cfg.vasp.vasp_ncl_expected_sha256
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
