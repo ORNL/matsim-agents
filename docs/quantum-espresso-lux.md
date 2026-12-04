@@ -436,7 +436,9 @@ The `pw.x`, `neb.x`, and `ph.x` runs used the executables installed by the
 recipe with patch SHA-256 `edc1c1e1…`. A later revision (`049c9d2b…`) adds
 the other executables and builds the same three bit for bit; the `hp.x`,
 post-processing, and CPU-tool runs used it. The Hubbard runs below name the
-patch they used; the current patch is `6cdf41fb…`. All runs used one OpenMP thread
+patch they used; the current patch is `56e1d619…`, which differs from
+`f4474567…` only in code compiled in the CPU build (an empty `hubbard_omp`
+module, without which the CPU build fails from clean sources). All runs used one OpenMP thread
 per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
 patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
 from QE's `test-suite` or `NEB/examples`.
@@ -539,6 +541,25 @@ recipe. Separately, the recipe was run from pristine sources into a new
 prefix (job 458175): it applied this patch and built all eight GPU
 executables in 561 s. The runs above were not repeated with those
 executables.
+
+Two MPI ranks on two GPUs without pools exposed an error in QE's own
+`dndtau_k` (`PW/src/force_hub.f90`): for a Hubbard background channel with
+ultrasoft pseudopotentials, the ultrasoft term of the projection derivative
+was added on the GPU without being copied there. For QE's
+`lda+U_background_one_channel` input the total force then changed from run
+to run (0.048696, 0.068123, and 0.078227 Ry/bohr; the CPU build gives
+0.071841 with the same layout, jobs 458175, 458228, and 459155), while one
+rank and `-nk 2` gave the CPU value. Patch `f4474567…` adds the copy: three
+runs of that input on two ranks without pools each give 0.071841 Ry/bohr
+(`build-gpu`, job 459176). In the same job the 17 `pw_lda+U` inputs agree
+with the CPU build within the tolerances above when both use the same
+layout: 17 of 17 on one rank, 17 of 17 on two ranks without pools, and 16
+of 16 on two ranks with `-nk 2` (the Γ-only input has one k-point). The CPU
+build on two ranks differs from the CPU build on one rank by more than those
+tolerances (Hubbard energy up to 7e-7 Ry, different SCF iteration counts),
+so a GPU run is compared with a CPU run of the same layout. The recipe was
+not rerun with this patch; the `release` executables and the environment
+module still come from patch `6cdf41fb…`.
 
 Post-processing tools (job 457692): four chains (Si norm-conserving; Ni
 ultrasoft and Ni PAW, both spin-polarized; Pt ultrasoft with spin-orbit) of
