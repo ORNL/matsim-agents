@@ -249,7 +249,11 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
     from hydragnn.models.create import create_model_config
     from hydragnn.train.train_validate_test import resolve_precision
 
-    from matsim_agents.backends.mlip.hydragnn_newhead import rebuild_single_head
+    from matsim_agents.backends.mlip.hydragnn_newhead import (
+        check_recorded_ft_repo,
+        rebuild_single_head,
+        verify_ft_repo,
+    )
 
     with open(config_path) as f:
         hcfg = json.load(f)
@@ -299,6 +303,7 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
             f"{cfg.newhead_ft_config}: head_index={newhead.get('head_index')!r}; only models "
             "fine-tuned from branch-7 (OMat24) are allowed"
         )
+    check_recorded_ft_repo(logdir, verify_ft_repo(cfg.ft_repo))
     model = rebuild_single_head(model, newhead, ft_repo=cfg.ft_repo)
     torch.set_default_dtype(param_dtype)
     model = model.to(dtype=param_dtype, device=device)

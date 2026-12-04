@@ -33,6 +33,24 @@ The pin is enforced in two places:
   fine-tuning from a matsim-agents copy that is not tracked source of a git checkout is
   refused, including an installed copy inside the checkout (a wheel in its `.venv`).
 
+## Head-surgery source (`utils/update_model.py`)
+
+Fine-tuning and every rebuild of a fine-tuned head also run code from a second repository,
+`ORNL/HydraGNN_GFM_FineTuning4Materials` (`update_architecture`, `apply_freeze_mode`). It is pinned
+the same way, in `src/matsim_agents/backends/mlip/hydragnn_ft_pin.json`: repository URL, commit
+`f3fe10ebdb2886d1199611d5644ec69e52bd78a2` and the SHA-256 of `utils/update_model.py`.
+
+- `hydragnn_newhead.verify_ft_repo` refuses unless `HYDRAGNN_FT_REPO` (or `ft_repo`) is a git checkout
+  at that commit, with no changes to tracked files, and the file hashes match. `load_update_model`
+  calls it first, so training, resuming and evaluation all go through the check.
+- Fine-tuning writes the verified repository, commit and file hashes into `hydragnn-source.json`
+  under `ft_repo`.
+- `deployments/common/hydragnn-env.sh` exports `HYDRAGNN_FT_REPO` (default: sibling directory
+  `HydraGNN_GFM_FineTuning4Materials`) and fails unless it is at the pinned commit; the Lux installer
+  clones it there.
+- To change the pin, edit `hydragnn_ft_pin.json` with the same approval as the HydraGNN pin: it
+  changes every model trained afterwards.
+
 ## Clone only: preserve existing installations
 
 From the MATSIM-AGENTS repository root, use a separate, previously nonexistent

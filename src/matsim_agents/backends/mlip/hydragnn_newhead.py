@@ -295,22 +295,91 @@ def rebuild_single_head(model, newhead: dict, *, ft_repo=None):
     )
 
 
-def load_update_model(ft_repo: str | Path | None = None):
-    """Import ORNL's ``utils/update_model.py`` by file path.
+FT_PIN_PATH = Path(__file__).with_name("hydragnn_ft_pin.json")
 
-    The module name ``utils`` collides with HydraGNN's own ``utils`` on
-    ``sys.path``, so we load it directly from the repo file to avoid shadowing.
+
+def verify_ft_repo(ft_repo: str | Path | None = None) -> dict:
+    """Refuse unless the fine-tuning repo is the clean checkout pinned in ``hydragnn_ft_pin.json``.
+
+    Checks the git commit, that tracked files are unmodified, and the SHA-256 of every pinned
+    file. Returns the record that fine-tuning writes into ``hydragnn-source.json``.
     """
+    import hashlib
+    import json
+    import subprocess
+
     source = ft_repo or os.environ.get("HYDRAGNN_FT_REPO")
     if not source:
         raise ValueError("Set ft_repo or HYDRAGNN_FT_REPO to the fine-tuning repository")
     repo = Path(source).expanduser().resolve()
-    path = repo / "utils" / "update_model.py"
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"ORNL update_model.py not found at {path}. Clone "
-            "ORNL/HydraGNN_GFM_FineTuning4Materials or set HYDRAGNN_FT_REPO."
+    pin = json.loads(FT_PIN_PATH.read_text(encoding="utf-8"))
+    hint = (
+        f"Clone {pin['repository']} and check out {pin['commit']} "
+        "(docs/hydragnn-frozen-source.md); do not use another version."
+    )
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, timeout=60
+        ).stdout.strip()
+
+    try:
+        actual = git("rev-parse", "HEAD")
+        dirty = git("status", "--porcelain", "--untracked-files=no")
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise ValueError(f"{repo} is not a readable git checkout ({exc}). {hint}") from exc
+    if actual != pin["commit"]:
+        raise ValueError(
+            f"fine-tuning repo {repo} is at {actual}, not the pinned {pin['commit']}. {hint}"
         )
+    if dirty:
+        raise ValueError(
+            f"fine-tuning repo {repo} has uncommitted changes to tracked files. {hint}"
+        )
+    hashes = {}
+    for name, expected in pin["files"].items():
+        path = repo / name
+        if not path.is_file():
+            raise FileNotFoundError(f"{path} not found. {hint}")
+        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        if hashes[name] != expected:
+            raise ValueError(
+                f"{path} has SHA-256 {hashes[name]}, not the pinned {expected}. {hint}"
+            )
+    return {"repository": pin["repository"], "commit": actual, "files": hashes}
+
+
+def check_recorded_ft_repo(logdir: str | Path, verified: dict) -> None:
+    """Refuse when a logdir recorded a different surgery source than the verified checkout.
+
+    Models fine-tuned before the pin existed have no ``ft_repo`` record and are accepted.
+    """
+    import json
+
+    path = Path(logdir) / "hydragnn-source.json"
+    if not path.is_file():
+        return
+    recorded = json.loads(path.read_text(encoding="utf-8")).get("ft_repo")
+    if recorded is None:
+        return
+    if recorded.get("commit") != verified["commit"] or recorded.get("files") != verified["files"]:
+        raise ValueError(
+            f"{path} was trained with head-surgery source {recorded.get('commit')} "
+            f"{recorded.get('files')}, but the verified checkout is {verified['commit']} "
+            f"{verified['files']}; changing the pin would change this model. Check out the "
+            "recorded version or retrain."
+        )
+
+
+def load_update_model(ft_repo: str | Path | None = None):
+    """Import the pinned ``utils/update_model.py`` by file path (after :func:`verify_ft_repo`).
+
+    The module name ``utils`` collides with HydraGNN's own ``utils`` on
+    ``sys.path``, so we load it directly from the repo file to avoid shadowing.
+    """
+    verify_ft_repo(ft_repo)
+    repo = Path(ft_repo or os.environ["HYDRAGNN_FT_REPO"]).expanduser().resolve()
+    path = repo / "utils" / "update_model.py"
     spec = importlib.util.spec_from_file_location("ornl_update_model", str(path))
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
