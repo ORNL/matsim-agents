@@ -52,6 +52,36 @@ def make_mlip_calculator(cfg: Any, *, enable_mc_dropout: bool = False) -> Any:
     return parse_mlip_config(cfg).build_calculator(enable_mc_dropout=enable_mc_dropout)
 
 
+def _apply_virtual_strain(data, dtype):
+    """Attach a zero symmetric strain ``ε`` to a periodic graph for the virial ``∂E/∂ε``.
+
+    HydraGNN sees geometry only through ``pos`` and the Cartesian ``edge_shifts``
+    (edge vector = ``pos[dst] - pos[src] + edge_shift``), so mapping both through
+    ``(I + ε)`` is an exact homogeneous deformation of the crystal and the gradient
+    at ``ε = 0`` is the virial. Returns the graph (whose ``pos_unstrained`` leaf
+    gives forces) and the strain leaf.
+    """
+    import torch
+
+    strain = torch.zeros((3, 3), dtype=dtype, device=data.pos.device, requires_grad=True)
+    deform = torch.eye(3, dtype=dtype, device=data.pos.device) + 0.5 * (strain + strain.T)
+    data.pos_unstrained = data.pos
+    data.pos = data.pos @ deform
+    data.edge_shifts = data.edge_shifts.to(dtype) @ deform
+    if getattr(data, "cell", None) is not None:
+        data.cell = data.cell @ deform
+    return data, strain
+
+
+def _virial_to_voigt_stress(virial, volume: float):
+    """ASE Voigt stress ``(xx, yy, zz, yz, xz, xy)`` = ``(1/V) ∂E/∂ε`` (positive = tensile)."""
+    import numpy as np
+
+    s = np.asarray(virial, dtype=float) / float(volume)
+    s = 0.5 * (s + s.T)
+    return np.array([s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]])
+
+
 def _build_single_head_calculator(
     model,
     *,
@@ -89,7 +119,7 @@ def _build_single_head_calculator(
         )
 
     class SingleHeadHydraGNNCalculator(Calculator):
-        implemented_properties = ["energy", "forces"]
+        implemented_properties = ["energy", "forces", "stress"]
 
         def __init__(self):
             super().__init__()
@@ -115,12 +145,20 @@ def _build_single_head_calculator(
             if magnetic is not None:
                 data.magmom = data.magmom.to(param_dtype)
             data.pos.requires_grad_(True)
+            want_stress = "stress" in properties
+            if want_stress and not (atoms.pbc.all() and atoms.cell.rank == 3):
+                from ase.calculators.calculator import PropertyNotImplementedError
+
+                raise PropertyNotImplementedError("stress needs a fully periodic 3D cell")
             ctx = (
                 autocast_ctx
                 if autocast_ctx is not None
                 else hydragnn_autocast(device, autocast_dtype)
             )
             with torch.enable_grad(), ctx:
+                strain = None
+                if want_stress:
+                    data, strain = _apply_virtual_strain(data, param_dtype)
                 pred = model(data)
                 if isinstance(pred, (list, tuple)):
                     energy = pred[0]
@@ -129,9 +167,13 @@ def _build_single_head_calculator(
                 else:
                     energy = pred
                 energy = energy.squeeze(-1).sum()
-                forces = -torch.autograd.grad(energy, data.pos)[0]
+                inputs = (data.pos_unstrained, strain) if want_stress else (data.pos,)
+                grads = torch.autograd.grad(energy, inputs)
             self.results["energy"] = float(energy.detach())
-            self.results["forces"] = forces.detach().cpu().numpy()
+            self.results["forces"] = -grads[0].detach().cpu().numpy()
+            if want_stress:
+                virial = grads[1].detach().cpu().numpy()
+                self.results["stress"] = _virial_to_voigt_stress(virial, atoms.get_volume())
 
     return SingleHeadHydraGNNCalculator()
 

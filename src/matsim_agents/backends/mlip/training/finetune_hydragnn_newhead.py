@@ -263,6 +263,40 @@ def _target_scales(train_graphs) -> tuple[float, float]:
 # --------------------------------------------------------------------------- #
 
 
+def _stress_scale(train_graphs) -> float | None:
+    """RMS of the stress labels (eV/A^3) over the train split; ``None`` without any.
+
+    Floored at 1e-3 eV/A^3 (0.16 GPa) so near-zero-stress datasets cannot amplify noise.
+    """
+    import torch
+
+    labelled = [g.stress for g in train_graphs if bool(g.stress_mask.item())]
+    if not labelled:
+        return None
+    rms = float(torch.cat(labelled).double().pow(2).mean().sqrt())
+    return max(rms, 1e-3)
+
+
+def _apply_batched_virtual_strain(batch):
+    """Per-graph zero strain leaf ``(B, 3, 3)`` applied to positions and edge shifts.
+
+    The batched form of :func:`matsim_agents.backends.mlip.calculator._apply_virtual_strain`:
+    atom ``i`` and edge ``e`` move with the deformation of their own graph, so
+    ``dE_b/d eps_b`` is graph ``b``'s virial.
+    """
+    import torch
+
+    num_graphs = int(batch.num_graphs)
+    dtype, device = batch.pos.dtype, batch.pos.device
+    strain = torch.zeros((num_graphs, 3, 3), dtype=dtype, device=device, requires_grad=True)
+    deform = torch.eye(3, dtype=dtype, device=device) + 0.5 * (strain + strain.transpose(1, 2))
+    pos = batch.pos
+    batch.pos = torch.einsum("ni,nij->nj", pos, deform[batch.batch])
+    edge_graph = batch.batch[batch.edge_index[0]]
+    batch.edge_shifts = torch.einsum("ei,eij->ej", batch.edge_shifts.to(dtype), deform[edge_graph])
+    return pos, strain
+
+
 def _batch_loss_single_head(
     model,
     batch,
@@ -271,6 +305,8 @@ def _batch_loss_single_head(
     *,
     f_scale=1.0,
     e_scale=1.0,
+    s_w=0.0,
+    s_scale=1.0,
     autocast_dtype=None,
     readout=GRAPH_READOUT,
 ):
@@ -278,18 +314,37 @@ def _batch_loss_single_head(
 
     with hydragnn_autocast(batch.pos.device, autocast_dtype):
         return _batch_loss_single_head_impl(
-            model, batch, e_w, f_w, f_scale=f_scale, e_scale=e_scale, readout=readout
+            model,
+            batch,
+            e_w,
+            f_w,
+            f_scale=f_scale,
+            e_scale=e_scale,
+            s_w=s_w,
+            s_scale=s_scale,
+            readout=readout,
         )
 
 
 def _batch_loss_single_head_impl(
-    model, batch, e_w, f_w, *, f_scale=1.0, e_scale=1.0, readout=GRAPH_READOUT
+    model,
+    batch,
+    e_w,
+    f_w,
+    *,
+    f_scale=1.0,
+    e_scale=1.0,
+    s_w=0.0,
+    s_scale=1.0,
+    readout=GRAPH_READOUT,
 ):
-    """Energy (per-atom) + force MSE for the single ``branch-0`` head.
+    """Energy (per-atom) + force MSE, plus stress MSE when ``s_w > 0``, for the ``branch-0`` head.
 
-    ``f_scale``/``e_scale`` normalise the residuals to ``O(1)`` so the objective
+    ``f_scale``/``e_scale``/``s_scale`` normalise the residuals to ``O(1)`` so the objective
     is well-conditioned and balanced (see :func:`_target_scales`); with the
-    scales at ``1.0`` this reduces to the raw eV / eV-per-atom loss.
+    scales at ``1.0`` this reduces to the raw eV / eV-per-atom loss. The stress is
+    ``(1/V) dE/d eps`` of a per-graph virtual strain (the calculator's definition), taken
+    only over graphs whose ``stress_mask`` is set.
     """
     import torch
     import torch.nn.functional as F
@@ -297,22 +352,37 @@ def _batch_loss_single_head_impl(
     num_graphs = int(batch.num_graphs)
     batch.pos.requires_grad_(True)
     node_counts = torch.bincount(batch.batch, minlength=num_graphs)
+    use_stress = s_w > 0 and bool(batch.stress_mask.any())
+    if use_stress:
+        pos, strain = _apply_batched_virtual_strain(batch)
+        inputs = (pos, strain)
+    else:
+        inputs = (batch.pos,)
 
     pred = model(batch)
     energy = structure_energies(pred, batch.batch, num_graphs, readout)
 
-    forces_pred = -torch.autograd.grad(
+    grads = torch.autograd.grad(
         energy,
-        batch.pos,
+        inputs,
         grad_outputs=torch.ones_like(energy),
         create_graph=True,
-    )[0]
+    )
+    forces_pred = -grads[0]
 
     # Labels already contain total-cell formation energies; normalize only.
     e_target = batch.energy.view(num_graphs)
     e_loss = F.mse_loss((energy / node_counts) / e_scale, (e_target / node_counts) / e_scale)
     f_loss = F.mse_loss(forces_pred / f_scale, batch.forces / f_scale)
-    return e_w * e_loss + f_w * f_loss
+    loss = e_w * e_loss + f_w * f_loss
+    if use_stress:
+        cells = batch.cell.view(num_graphs, 3, 3).to(grads[1].dtype)
+        volume = torch.linalg.det(cells).abs().view(num_graphs, 1, 1)
+        stress_pred = grads[1] / volume
+        mask = batch.stress_mask.view(num_graphs)
+        target = batch.stress.view(num_graphs, 3, 3)
+        loss = loss + s_w * F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
+    return loss
 
 
 @dataclass(frozen=True)
@@ -325,6 +395,8 @@ class _LossSpec:
     e_scale: float
     autocast_dtype: Any
     readout: str = GRAPH_READOUT
+    s_w: float = 0.0
+    s_scale: float = 1.0
 
     def __call__(self, model, batch):
         return _batch_loss_single_head(
@@ -334,6 +406,8 @@ class _LossSpec:
             self.f_w,
             f_scale=self.f_scale,
             e_scale=self.e_scale,
+            s_w=self.s_w,
+            s_scale=self.s_scale,
             autocast_dtype=self.autocast_dtype,
             readout=self.readout,
         )
@@ -563,6 +637,7 @@ def finetune_hydragnn_newhead(
     seed: int,
     energy_weight: float | None = None,
     force_weight: float | None = None,
+    stress_weight: float = 0.0,
     normalize: bool = True,
     grad_clip: float = 10.0,
     warmup_frac: float = 0.05,
@@ -809,6 +884,22 @@ def finetune_hydragnn_newhead(
         f_scale, e_scale = _target_scales(train_graphs)
     else:
         f_scale, e_scale = 1.0, 1.0
+    s_w = float(stress_weight)
+    if s_w < 0:
+        raise ValueError(f"stress_weight must be >= 0; got {s_w}")
+    s_scale = 1.0
+    n_stress = sum(bool(g.stress_mask.item()) for g in train_graphs)
+    if s_w > 0:
+        if n_stress == 0:
+            raise ValueError("stress_weight > 0 but no training frame carries a stress label")
+        s_scale = _stress_scale(train_graphs) if normalize else 1.0
+    log.info(
+        "Stress: %d/%d train frames labelled; s_w=%.3f s_scale=%.5f eV/A^3",
+        n_stress,
+        len(train_graphs),
+        s_w,
+        s_scale,
+    )
     log.info(
         "Loss normalisation: normalize=%s f_scale=%.4f eV/A e_scale=%.4f eV/atom "
         "(e_w=%.3f f_w=%.3f)",
@@ -845,6 +936,9 @@ def finetune_hydragnn_newhead(
             "normalize": normalize,
             "f_scale": f_scale,
             "e_scale": e_scale,
+            "stress_weight": s_w,
+            "s_scale": s_scale,
+            "n_train_stress_frames": n_stress,
             "protocol": f"newhead-finetune-{strategy}",
             "energy_readout": readout,
             "energy_labels": energy_labels,
@@ -855,7 +949,7 @@ def finetune_hydragnn_newhead(
         },
     )
 
-    loss_spec = _LossSpec(e_w, f_w, f_scale, e_scale, autocast_dtype, readout)
+    loss_spec = _LossSpec(e_w, f_w, f_scale, e_scale, autocast_dtype, readout, s_w, s_scale)
     if not run:
         loader = DataLoader(train_graphs, batch_size=min(batch_size, len(train_graphs)))
         batch = next(iter(loader)).to(dev)
@@ -918,6 +1012,8 @@ def finetune_hydragnn_newhead(
             "normalize": normalize,
             "f_scale": f_scale,
             "e_scale": e_scale,
+            "stress_weight": s_w,
+            "s_scale": s_scale,
             "energy_convention": (
                 HYDRAGNN_PRETRAINING_LABEL
                 if energy_labels == "pretraining"
@@ -1027,6 +1123,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--energy-weight", type=float, default=None)
     parser.add_argument("--force-weight", type=float, default=None)
     parser.add_argument(
+        "--stress-weight",
+        type=float,
+        default=0.0,
+        help="Weight of the stress MSE (frames with an info['stress'] label); 0 disables it.",
+    )
+    parser.add_argument(
         "--no-normalize",
         dest="normalize",
         action="store_false",
@@ -1064,6 +1166,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         energy_weight=args.energy_weight,
         force_weight=args.force_weight,
+        stress_weight=args.stress_weight,
         normalize=args.normalize,
         grad_clip=args.grad_clip,
         warmup_frac=args.warmup_frac,

@@ -1,0 +1,61 @@
+# Experimental references for scripts/diagnostics/mlip_physics_eval.py --reference.
+# Keys match the evaluator's flattened output. Units: Å, GPa, THz, 1e-6/K.
+# Sources and conditions are in README.md, which uses the same R-numbers.
+W:
+  a_A: 3.1613             # 0 K, zero-point corrected (R1)
+  B_EOS_GPa: 327.5        # 0 K, ZP-corrected (R1)
+  C11_GPa: 532.6          # 0 K (R8)
+  C12_GPa: 205.0
+  C44_GPa: 163.1
+  nu_H_max_THz: 5.50      # INS 295 K, Larose & Brockhouse 1976, digitized from R3
+  nu_N_max_THz: 6.75
+  nu_P_max_THz: 5.54
+  alpha_L_300K_1e-6_per_K: 4.5   # CRC via R5
+Mo:
+  a_A: 3.1419
+  B_EOS_GPa: 276.2
+  C11_GPa: 464            # RT, CRC via R3 (R8 Mo sample disputed)
+  C12_GPa: 159
+  C44_GPa: 109
+  nu_H_max_THz: 5.53      # INS 295 K (R12)
+  nu_N_max_THz: 8.24
+  nu_P_max_THz: 6.46
+  alpha_L_300K_1e-6_per_K: 4.8
+Ta:
+  a_A: 3.2978
+  B_EOS_GPa: 202.7
+  C11_GPa: 266.3          # 0 K (R8)
+  C12_GPa: 158.2
+  C44_GPa: 87.4
+  nu_H_max_THz: 5.03      # INS 296 K (R13)
+  nu_N_max_THz: 4.35
+  nu_P_max_THz: 3.78
+  alpha_L_300K_1e-6_per_K: 6.3
+V:
+  a_A: 3.0228
+  B_EOS_GPa: 165.8
+  C11_GPa: 232.4          # 4.2 K (R9)
+  C12_GPa: 119.4
+  C44_GPa: 46.0
+  nu_H_max_THz: 7.83      # IXS, digitized (R14)
+  nu_N_max_THz: 6.82
+  nu_P_max_THz: 6.14
+  alpha_L_300K_1e-6_per_K: 8.4
+Cr:                       # SDW antiferromagnet, T_N 311 K; NM models are expected to be stiffer
+  a_A: 2.8701
+  B_EOS_GPa: 204.6
+  C11_GPa: 391            # 77 K (R10)
+  C12_GPa: 89.6
+  C44_GPa: 103.2
+  nu_H_max_THz: 7.6       # INS RT, digitized (R15)
+  nu_N_max_THz: 9.6
+  nu_P_max_THz: 8.4
+  alpha_L_300K_1e-6_per_K: 4.9
+Hf:                       # crystals contained 4% Zr (R11); separate a and c not found
+  B_EOS_GPa: 110.7
+  C11_GPa: 190.1          # 4 K (R11)
+  C12_GPa: 74.5
+  C13_GPa: 65.5
+  C33_GPa: 204.4
+  C44_GPa: 60.0
+  alpha_L_300K_1e-6_per_K: 5.9
