@@ -1,0 +1,4 @@
+network_id: w-exploratory
+records: [neb_run]
+attempt_frequency_hz: 1.0e13
+prefactor_note: assumed generic attempt frequency; not computed

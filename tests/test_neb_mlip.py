@@ -1,0 +1,150 @@
+"""Defect moves and the MLIP NEB route (EMT stands in for the MLIP; no GPU)."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from ase.calculators.emt import EMT
+from ase.io import read, write
+
+from matsim_agents.science.defects.catalog import CatalogSpec
+from matsim_agents.science.neb.defect_moves import (
+    generate_hop_into_vacancy,
+    vacant_sites,
+)
+from matsim_agents.workflows import neb_mlip
+from matsim_agents.workflows.defect_catalog import CatalogConfig, generate_catalog
+from matsim_agents.workflows.neb_mlip import (
+    NebMlipConfig,
+    NebMlipError,
+    build_transitions,
+    plan_neb_mlip,
+    run_neb_mlip,
+)
+
+
+@pytest.fixture(scope="module")
+def catalog(tmp_path_factory):
+    out = tmp_path_factory.mktemp("cat")
+    spec = CatalogSpec(
+        host="Cu",
+        lattice_parameter_A=2.9,
+        supercell=3,
+        vacancy_clusters={"max_size": 2},
+        sia_dumbbells={},
+    )
+    generate_catalog(CatalogConfig(catalog=spec), out)
+    return out
+
+
+def _config(catalog, transitions, **extra):
+    return NebMlipConfig.model_validate(
+        {"mlip": {"backend": "stand-in"}, "catalog": str(catalog), "transitions": transitions}
+        | extra
+    )
+
+
+def test_hops_enumerated_and_typed(catalog):
+    cfg = _config(catalog, [{"label": "v", "hops": {"entry": "V1", "max_hops": 3}}])
+    pairs = build_transitions(cfg)
+    assert 1 <= len(pairs) <= 3
+    for _, pair in pairs:
+        t = pair.transition
+        assert t.mechanism.kind == "vacancy_hop"
+        assert len(t.mechanism.moving_atom_ids) == 1
+        assert t.initial.defect_config_id != t.final.defect_config_id
+    plan = plan_neb_mlip(cfg)
+    assert plan["magnetic_verdict"] == "not_assessed"
+    assert len(plan["transitions"]) == len(pairs)
+
+
+def test_hop_validation_errors(catalog):
+    with pytest.raises(NebMlipError):
+        build_transitions(_config(catalog, [{"label": "v", "hops": {"entry": "nope"}}]))
+    with pytest.raises(ValueError):
+        _config(catalog, [{"label": "v"}])
+
+
+def test_vacant_sites_of_monovacancy(catalog):
+    from matsim_agents.workflows.neb_mlip import _open_catalog
+
+    cat = _open_catalog(_config(catalog, [{"label": "v", "hops": {"entry": "V1"}}]))
+    atoms = cat.atoms(cat.entry("V1"))
+    assert len(vacant_sites(atoms, cat.parent, 0.8)) == 1
+    with pytest.raises(ValueError):
+        generate_hop_into_vacancy(
+            atoms,
+            cat.parent,
+            mover_atom_id=-5,
+            into_site=0,
+            kind="vacancy_hop",
+            parent_id="p",
+            defect_type="vacancy",
+            initial_state="s",
+        )
+
+
+def stand_in_mlip(monkeypatch):
+    """Patch calculator, endpoint relaxation and model id: EMT checks bookkeeping, not physics."""
+    import matsim_agents.backends.mlip.calculator as calc
+    import matsim_agents.backends.mlip.pool as pool
+    import matsim_agents.backends.mlip.relaxation as relaxation
+
+    def fake_relax(args, calculators=None):
+        atoms = read(args.structure_path)
+        atoms.calc = EMT()
+        target = Path(args.output_dir) / "relaxed.extxyz"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write(target, atoms)
+        return SimpleNamespace(
+            final_energy_eV=float(atoms.get_potential_energy()),
+            final_max_force_eV_per_A=0.0,
+            converged=True,
+            optimized_structure_path=str(target),
+        )
+
+    monkeypatch.setattr(calc, "make_mlip_calculator", lambda cfg: EMT())
+    monkeypatch.setattr(pool, "release_device_memory", lambda: None)
+    monkeypatch.setattr(relaxation, "relax_with_mlip", fake_relax)
+    monkeypatch.setattr(relaxation, "RelaxStructureInput", lambda **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(relaxation, "CalculatorCache", lambda: None)
+    monkeypatch.setattr(neb_mlip, "_model_identifier", lambda mlip: "stand-in")
+
+
+def test_run_with_stand_in_calculator(catalog, tmp_path, monkeypatch):
+    stand_in_mlip(monkeypatch)
+    cfg = _config(
+        catalog,
+        [{"label": "v", "hops": {"entry": "V1", "max_hops": 1}}],
+        neb={"n_images": 5, "max_steps": 40, "interpolation": "linear", "fmax_eV_per_A": 0.3},
+    )
+    summary = json.loads(run_neb_mlip(cfg, tmp_path / "out").read_text())
+    (item,) = summary["transitions"]
+    if item["state"] == "failed":
+        pytest.fail(item["error"])
+    assert item["state"] != "qualified"
+    record = json.loads((tmp_path / "out" / item["record"]).read_text())
+    assert record["magnetic_verdict"] == "not_assessed"
+    assert record["transition"]["calculation"]["method_id"].endswith("stand-in")
+
+
+def test_cli_dry_run(catalog, tmp_path):
+    from typer.testing import CliRunner
+
+    from matsim_agents.cli import app
+
+    path = tmp_path / "c.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "mlip": {"backend": "stand-in"},
+                "catalog": str(catalog),
+                "transitions": [{"label": "v", "hops": {"entry": "V1", "max_hops": 2}}],
+            }
+        )
+    )
+    result = CliRunner().invoke(app, ["neb", "mlip", str(path)])
+    assert result.exit_code == 0, result.output
+    assert "dry" in result.output.lower()

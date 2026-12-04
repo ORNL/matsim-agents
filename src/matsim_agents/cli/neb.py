@@ -7,7 +7,7 @@ from pathlib import Path
 
 import typer
 
-from matsim_agents.cli._app import app, console
+from matsim_agents.cli._app import app, console, fail
 
 neb_app = typer.Typer(
     add_completion=False,
@@ -268,3 +268,37 @@ def neb_resume(
             console.print(f"stage {done.index}: {done.outcome}")
     except (StageError, ValueError) as exc:
         raise _fail(str(exc)) from None
+
+
+@neb_app.command("mlip")
+def neb_mlip(
+    config: Path = CONFIG_ARGUMENT,
+    out: Path | None = typer.Option(
+        None, "--out", help="Output directory (needed with --dispatch)."
+    ),
+    dispatch: bool = typer.Option(False, "--dispatch", help="Run the NEBs; default is a dry plan."),
+):
+    """Plan (default) or run (--dispatch) exploratory MLIP climbing-image NEBs."""
+
+    from matsim_agents.workflows.neb_mlip import (
+        NebMlipError,
+        load_neb_mlip_config,
+        plan_neb_mlip,
+        run_neb_mlip,
+    )
+
+    try:
+        cfg = load_neb_mlip_config(config)
+        plan = plan_neb_mlip(cfg)
+        if not dispatch:
+            console.print_json(json.dumps({"dry_run": True, **plan}))
+            console.print(
+                "Dry run only; pass --dispatch --out DIR to run. Results stay exploratory."
+            )
+            return
+        if out is None:
+            fail("--dispatch needs --out")
+        summary = run_neb_mlip(cfg, out)
+    except (NebMlipError, ValueError, OSError) as exc:
+        fail(str(exc))
+    console.print(f"Wrote {summary} (exploratory, magnetic_verdict not_assessed)")

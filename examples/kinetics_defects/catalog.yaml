@@ -1,0 +1,27 @@
+# Defect catalog for a BCC W supercell. Plan first: matsim-agents defects catalog plan catalog.yaml
+catalog:
+  host: W
+  lattice_parameter_A: 3.17   # approximate; set the value of your MLIP/DFT reference
+  supercell: 4
+  solutes: [Re, Os]
+  vacancy_clusters: {max_size: 4, max_shell: 3}
+  voids: {sizes: [9]}
+  sia_dumbbells: {}
+  sia_sites: {crowdion: true}
+  sia_clusters: {sizes: [2, 3, 4]}
+  loops: {radii_A: [4.0]}
+  vi_pairs: {}
+  solute_vacancy: {}
+  solute_sia: {}
+  solute_pairs: {}
+  gas: {species: [He, H], max_vacancies: 2}
+# Optional: add relaxation (HydraGNN branch-7) with `generate --relax`.
+relax:
+  mlip:
+    backend: hydragnn
+    logdir: ${HYDRAGNN_DIR}/examples/multidataset_hpo_sc26/multidataset_hpo-BEST6-fp64
+    checkpoint: multidataset_hpo-BEST6-fp64_epoch_97.pk
+    inference_head: OMat24
+    hydragnn_root: ${HYDRAGNN_DIR}
+    precision: fp32
+    device: cuda

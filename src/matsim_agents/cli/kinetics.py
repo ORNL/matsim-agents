@@ -1,0 +1,66 @@
+"""``matsim-agents kinetics``: NEB records -> transition network -> exploratory KMC."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import typer
+
+from matsim_agents.cli._app import app, console, fail
+
+kinetics_app = typer.Typer(
+    help="Build transition networks from NEB records and run exploratory KMC.",
+    no_args_is_help=True,
+)
+app.add_typer(kinetics_app, name="kinetics")
+
+CONFIG = typer.Argument(..., exists=True, dir_okay=False, help="YAML configuration.")
+
+
+@kinetics_app.command("build-network")
+def build_network_command(
+    config: Path = CONFIG,
+    out: Path = typer.Option(Path("network.json"), "--out", help="Network JSON to write."),
+):
+    """Fold neb-mlip records into a TransitionNetwork JSON (exploratory)."""
+
+    from matsim_agents.workflows.kinetics_run import KineticsError, build_network, load_build_config
+
+    try:
+        path, info = build_network(load_build_config(config), out)
+    except (KineticsError, ValueError, OSError) as exc:
+        fail(str(exc))
+    console.print_json(json.dumps({"network": str(path), **info}))
+
+
+@kinetics_app.command("kmc")
+def kmc_command(
+    config: Path = CONFIG,
+    out: Path = typer.Option(..., "--out", help="Directory for ensemble and summary JSON."),
+):
+    """Run ensemble KMC over a temperature list; qualified mode needs qualified evidence."""
+
+    from matsim_agents.workflows.kinetics_run import KineticsError, load_kmc_config, run_kmc
+
+    try:
+        summary = run_kmc(load_kmc_config(config), out)
+    except (KineticsError, ValueError, OSError) as exc:
+        fail(str(exc))
+    console.print(f"Wrote {summary} (exploratory)")
+
+
+@kinetics_app.command("validate")
+def validate_command(
+    network: Path = typer.Argument(..., exists=True, dir_okay=False),
+    initial_state: str = typer.Option(..., "--initial-state", help="State id or config label."),
+):
+    """Report evidence coverage and reachability of a network."""
+
+    from matsim_agents.workflows.kinetics_run import KineticsError, validate_network_file
+
+    try:
+        report = validate_network_file(network, initial_state)
+    except (KineticsError, ValueError, OSError) as exc:
+        fail(str(exc))
+    console.print_json(json.dumps(report))

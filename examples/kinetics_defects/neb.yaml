@@ -1,0 +1,15 @@
+# Dry plan:  matsim-agents neb mlip neb.yaml
+# Run:       matsim-agents neb mlip neb.yaml --dispatch --out neb_run
+mlip:
+  backend: hydragnn
+  logdir: ${HYDRAGNN_DIR}/examples/multidataset_hpo_sc26/multidataset_hpo-BEST6-fp64
+  checkpoint: multidataset_hpo-BEST6-fp64_epoch_97.pk
+  inference_head: OMat24
+  hydragnn_root: ${HYDRAGNN_DIR}
+  precision: fp32
+  device: cuda
+catalog: catalog_out        # output of `defects catalog generate`
+neb: {n_images: 7, interpolation: idpp, climbing_image: true, fmax_eV_per_A: 0.05}
+transitions:
+  - {label: vacancy, hops: {entry: V1, max_hops: 1}}
+  - {label: divacancy, mechanism: divacancy_hop, hops: {entry: V2_1nn, max_hops: 2}}
