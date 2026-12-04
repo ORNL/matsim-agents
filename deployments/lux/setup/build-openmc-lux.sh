@@ -1,10 +1,14 @@
 #!/bin/bash
 # Build OpenMC on a Lux LOGIN node with every artifact under <repo>/.hpc-build/lux/openmc/:
 #   src/ (clone and C++ build), venv/ (Python environment), data/ (cross sections, chain) and activate.sh.
-# Lux counterpart of build-openmc-frontier.sh. NOT YET RUN ON LUX: the HDF5 prefix is a site fact that must be
-# looked up (`module avail hdf5`), so it is a required input and is never guessed.
+# Lux counterpart of build-openmc-frontier.sh. Validated on Lux (login node, GCC 14.4.0, Python 3.11, Co-59
+# activation check PASS).
+# HDF5: the Lux hdf5/1.14.6 module is built with MPI; OpenMC refuses a parallel HDF5 unless it is itself built with
+# MPI, and this build is serial. So when OPENMC_HDF5_ROOT is unset, a serial HDF5 1.14 is installed from conda-forge
+# into .hpc-build/lux/hdf5-serial (login node, needs internet). A prefix you pass is checked and rejected if parallel.
 #
-# usage: OPENMC_HDF5_ROOT=<hdf5 prefix with include/hdf5.h> OPENMC_BASE_PYTHON=<python >= 3.11> \
+# usage: OPENMC_BASE_PYTHON=<python >= 3.11> [OPENMC_HDF5_ROOT=<SERIAL hdf5 prefix with include/hdf5.h>] \
+#        [LUX_CONDA=<conda or mamba executable>] \
 #        [OPENMC_CXX=<g++>] [OPENMC_CC=<gcc>] [OPENMC_DATA_DIR=<existing nuclear data>] \
 #        bash deployments/lux/setup/build-openmc-lux.sh
 # The g++ must be new enough for OpenMC; the default is the Lux GCC 14.4.0 toolchain when present.
@@ -15,7 +19,25 @@ REPO="$(CDPATH= cd -P -- "${SCRIPT_DIR}/../../.." && pwd -P)"
 ROOT="${REPO}/.hpc-build/lux/openmc"
 LUX_GCC_BIN="${LUX_GCC_BIN:-/sw/lux/gcc/14.4.0/bin}"
 
-: "${OPENMC_HDF5_ROOT:?set OPENMC_HDF5_ROOT (a module-provided or conda HDF5 prefix)}"
+if [[ -z "${OPENMC_HDF5_ROOT:-}" ]]; then
+    OPENMC_HDF5_ROOT="${REPO}/.hpc-build/lux/hdf5-serial"
+    if [[ ! -f "${OPENMC_HDF5_ROOT}/include/hdf5.h" ]]; then
+        CONDA_BIN="${LUX_CONDA:-}"
+        [[ -n "${CONDA_BIN}" ]] || CONDA_BIN="$(ls -d /sw/lux/miniforge3/*/bin/conda 2>/dev/null | tail -n 1)"
+        [[ -x "${CONDA_BIN}" ]] || {
+            echo "no serial HDF5 given and no conda found: set OPENMC_HDF5_ROOT (serial, with include/hdf5.h) or LUX_CONDA" >&2
+            exit 2
+        }
+        echo "installing serial HDF5 1.14 (conda-forge) into ${OPENMC_HDF5_ROOT}"
+        "${CONDA_BIN}" create -y -q -p "${OPENMC_HDF5_ROOT}" -c conda-forge --override-channels "hdf5=1.14.*=nompi*"
+    fi
+fi
+[[ -f "${OPENMC_HDF5_ROOT}/include/hdf5.h" ]] || { echo "no hdf5.h under ${OPENMC_HDF5_ROOT}" >&2; exit 2; }
+if grep -qE '^#define H5_HAVE_PARALLEL 1' "${OPENMC_HDF5_ROOT}/include/H5pubconf.h" 2>/dev/null; then
+    echo "OPENMC_HDF5_ROOT=${OPENMC_HDF5_ROOT} is a PARALLEL (MPI) HDF5; this serial OpenMC build needs a serial one" >&2
+    echo "(the Lux hdf5 module is parallel). Unset OPENMC_HDF5_ROOT to install a serial HDF5 automatically." >&2
+    exit 2
+fi
 BASE_PY="${OPENMC_BASE_PYTHON:?set OPENMC_BASE_PYTHON to a Python >= 3.11}"
 if [[ -x "${LUX_GCC_BIN}/g++" ]]; then
     export OPENMC_CXX="${OPENMC_CXX:-${LUX_GCC_BIN}/g++}" OPENMC_CC="${OPENMC_CC:-${LUX_GCC_BIN}/gcc}"

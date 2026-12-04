@@ -1134,6 +1134,23 @@ def test_lux_radiation_builders_parse_and_delegate_to_the_common_builder(name) -
     assert not re.search(r"^(exec )?bash x$", text, re.MULTILINE)
 
 
+def test_lux_openmc_builder_rejects_a_parallel_hdf5_prefix(tmp_path) -> None:
+    inc = tmp_path / "include"
+    inc.mkdir()
+    (inc / "hdf5.h").write_text("")
+    (inc / "H5pubconf.h").write_text("#define H5_HAVE_PARALLEL 1\n")
+    env = {**os.environ, "OPENMC_HDF5_ROOT": str(tmp_path), "OPENMC_BASE_PYTHON": "python3"}
+    result = subprocess.run(
+        ["bash", str(LUX_SETUP / "build-openmc-lux.sh")],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "PARALLEL" in result.stderr
+
+
 def test_spectra_pka_builder_reports_a_missing_compiler_before_cloning(tmp_path) -> None:
     env = {
         **os.environ,

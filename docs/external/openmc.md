@@ -114,9 +114,15 @@ The wrapper pins the Cray GCC 12.3 compilers (the system g++ 7.5 cannot build Op
 
 `deployments/lux/setup/build-openmc-lux.sh` mirrors the Frontier wrapper: it confines everything to
 `.hpc-build/lux/openmc/` (`src/`, `venv/`, `data/`, `activate.sh`) and calls the common script with the Lux GCC 14.4.0
-toolchain (`/sw/lux/gcc/14.4.0/bin`) when present. **It has not been run on Lux.** The HDF5 prefix is a site fact
-that is not guessed: set `OPENMC_HDF5_ROOT` (from `module avail hdf5`) and `OPENMC_BASE_PYTHON` (Python >= 3.11).
-Treat the first Lux build as unvalidated until the Co-59 activation check in the common script passes there.
+toolchain (`/sw/lux/gcc/14.4.0/bin`) when present. Set `OPENMC_BASE_PYTHON` (Python >= 3.11).
+
+**HDF5 must be serial.** The Lux `hdf5/1.14.6` module is built with MPI, and OpenMC stops at configure
+("Parallel HDF5 was detected, but MPI was not enabled"). Leave `OPENMC_HDF5_ROOT` unset and the wrapper installs a serial
+HDF5 1.14 from conda-forge into `.hpc-build/lux/hdf5-serial` (`LUX_CONDA` overrides the conda found under
+`/sw/lux/miniforge3`); a prefix you pass is rejected if it is parallel.
+
+Validated on a Lux login node (2026-12-04): OpenMC 0.15.3, GCC 14.4.0, Python 3.11, ENDF/B-VIII.0 data; the Co-59
+activation check passed (relative error 1.5e-3, tolerance 1e-2). Not run on a compute node.
 
 ### Other systems
 
