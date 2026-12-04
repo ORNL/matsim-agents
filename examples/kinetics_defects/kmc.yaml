@@ -1,0 +1,8 @@
+network: network.json
+initial_state: vacancy-XXXXXXXXXX   # entry_id from manifest.json (the declared state label)
+temperatures_K: [600, 800, 1000]
+n_trajectories: 200
+seeds: [0, 1]
+horizon_s: 1.0e-3
+max_events: 100000
+require: exploratory       # qualified is refused without qualified evidence

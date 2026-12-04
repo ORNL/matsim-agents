@@ -128,3 +128,15 @@ Reports the timers that VASP and Quantum ESPRESSO record in retained run
 directories. `--accounting-csv FILE` adds allocations you supply as
 `run_directory,elapsed_seconds,nodes,gpus`; the scheduler is not queried.
 
+
+## Defect catalog, MLIP NEB and kinetics
+
+| Command | Purpose |
+| --- | --- |
+| `defects catalog plan CONFIG` / `generate CONFIG --out DIR [--relax]` | Enumerate and write point-defect structures with a manifest. |
+| `neb mlip CONFIG [--dispatch --out DIR]` | Dry plan, or run exploratory MLIP climbing-image NEBs. |
+| `kinetics build-network CONFIG --out FILE` | NEB records to a transition-network JSON. |
+| `kinetics validate NETWORK --initial-state X` | Evidence coverage and reachability. |
+| `kinetics kmc CONFIG --out DIR` | Ensemble KMC over temperatures; exploratory by default. |
+
+See [Defect catalog, MLIP NEB and KMC](../workflows/kinetics-and-defect-catalog.md).
