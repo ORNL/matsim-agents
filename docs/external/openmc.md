@@ -76,6 +76,11 @@ normalization, energy coverage, tally volume, isotope composition and statistica
 before using it. Zero sampled bins are not proof of zero physical flux. The current
 SPECTRA-PKA interface does not propagate transport uncertainty. When staging the generated JSON,
 SPECTRA-PKA checks its composition and isotope fractions against the campaign's channels.
+By default the slab uses OpenMC's natural abundances, which can include isotopes the campaign's
+abundance source lacks (for example Ta-180 at 0.012 %). Declare the isotopics once with
+`model.isotope_overrides` (element -> mass number -> fraction, summing to 1, e.g.
+`isotope_overrides: {Ta: {181: 1.0}}`) and give the same `isotope_overrides` in the SPECTRA-PKA
+campaign; the guard stays strict and rejects any remaining mismatch.
 The integrated cascade runner can invoke both stages automatically with `pka.nuclear`; see
 [the integrated workflow status](../radiation-damage-status.md). That path needs an explicit
 dispatch and currently runs SPECTRA-PKA locally, not through its standalone Slurm interface.

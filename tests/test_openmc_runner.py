@@ -90,6 +90,43 @@ def test_transport_config_rejects_source_inside_sample_and_invalid_energy_grid(t
         TransportSpec.model_validate(data)
 
 
+def test_transport_isotope_overrides_are_validated(tmp_path):
+    from matsim_agents.backends.external.openmc_activation.transport import TransportSpec
+
+    data = _transport_config(tmp_path).model_dump(mode="json")
+    data["model"]["isotope_overrides"] = {"Fe": {"56": 0.9, "54": 0.1}}
+    assert TransportSpec.model_validate(data).model.isotope_overrides == {"Fe": {56: 0.9, 54: 0.1}}
+    for bad, message in (
+        ({"Ta": {"181": 1.0}}, "not in the composition"),
+        ({"Fe": {"56": 0.9}}, "must sum to 1"),
+        ({"Fe": {}}, "positive mass numbers"),
+        ({"Fe": {"56": -0.1, "54": 1.1}}, "positive mass numbers"),
+    ):
+        data["model"]["isotope_overrides"] = bad
+        with pytest.raises(ValueError, match=message):
+            TransportSpec.model_validate(data)
+
+
+def test_slab_material_uses_the_declared_isotopes(tmp_path):
+    openmc = pytest.importorskip("openmc")
+    from matsim_agents.backends.external.openmc_activation import transport
+
+    data = _transport_config(tmp_path).model_dump(mode="json")
+    data["model"]["composition"] = {"Ta": 0.5, "W": 0.5}
+    data["model"]["isotope_overrides"] = {"Ta": {"181": 1.0}}
+    config = transport.TransportSpec.model_validate(data)
+    _, cell = transport._slab_model(openmc, config.model)
+    isotopics = transport._isotopic_composition(openmc, cell.fill)
+    assert isotopics["Ta"] == {"181": pytest.approx(1.0)}  # natural Ta would add Ta180
+    assert set(isotopics["W"]) == {
+        "180",
+        "182",
+        "183",
+        "184",
+        "186",
+    }  # untouched element stays natural
+
+
 def test_transport_cli_dry_run_does_not_execute(tmp_path):
     import yaml
     from typer.testing import CliRunner

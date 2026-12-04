@@ -23,8 +23,10 @@ if [[ -z "${OPENMC_HDF5_ROOT:-}" ]]; then
     OPENMC_HDF5_ROOT="${REPO}/.hpc-build/lux/hdf5-serial"
     if [[ ! -f "${OPENMC_HDF5_ROOT}/include/hdf5.h" ]]; then
         CONDA_BIN="${LUX_CONDA:-}"
-        [[ -n "${CONDA_BIN}" ]] || CONDA_BIN="$(ls -d /sw/lux/miniforge3/*/bin/conda 2>/dev/null | tail -n 1)"
-        [[ -x "${CONDA_BIN}" ]] || {
+        [[ -n "${CONDA_BIN}" ]] || CONDA_BIN="$(ls -d /sw/lux/miniforge3/*/bin/conda 2>/dev/null | tail -n 1 || true)"
+        # A bare name such as "mamba" is resolved through PATH before the executable test.
+        [[ "${CONDA_BIN}" == */* ]] || CONDA_BIN="$(command -v "${CONDA_BIN}" 2>/dev/null || true)"
+        [[ -n "${CONDA_BIN}" && -x "${CONDA_BIN}" ]] || {
             echo "no serial HDF5 given and no conda found: set OPENMC_HDF5_ROOT (serial, with include/hdf5.h) or LUX_CONDA" >&2
             exit 2
         }
@@ -33,7 +35,11 @@ if [[ -z "${OPENMC_HDF5_ROOT:-}" ]]; then
     fi
 fi
 [[ -f "${OPENMC_HDF5_ROOT}/include/hdf5.h" ]] || { echo "no hdf5.h under ${OPENMC_HDF5_ROOT}" >&2; exit 2; }
-if grep -qE '^#define H5_HAVE_PARALLEL 1' "${OPENMC_HDF5_ROOT}/include/H5pubconf.h" 2>/dev/null; then
+[[ -r "${OPENMC_HDF5_ROOT}/include/H5pubconf.h" ]] || {
+    echo "cannot read ${OPENMC_HDF5_ROOT}/include/H5pubconf.h, so the HDF5 build mode cannot be verified as serial" >&2
+    exit 2
+}
+if grep -qE '^[[:space:]]*#[[:space:]]*define[[:space:]]+H5_HAVE_PARALLEL[[:space:]]+1' "${OPENMC_HDF5_ROOT}/include/H5pubconf.h"; then
     echo "OPENMC_HDF5_ROOT=${OPENMC_HDF5_ROOT} is a PARALLEL (MPI) HDF5; this serial OpenMC build needs a serial one" >&2
     echo "(the Lux hdf5 module is parallel). Unset OPENMC_HDF5_ROOT to install a serial HDF5 automatically." >&2
     exit 2

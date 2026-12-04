@@ -22,6 +22,10 @@ class SlabSpec(BaseModel):
 
     kind: Literal["slab"]
     composition: dict[str, float]
+    # Optional explicit isotope fractions within an element (mass number -> fraction summing
+    # to 1), shaped like the SPECTRA-PKA campaign's isotope_overrides. Elements not listed use
+    # OpenMC's natural abundances. Declare the same isotopics in both tools so they agree.
+    isotope_overrides: dict[str, dict[int, float]] = {}
     density_g_cm3: float = Field(gt=0, allow_inf_nan=False)
     dimensions_cm: tuple[float, float, float]
     domain_dimensions_cm: tuple[float, float, float]
@@ -37,6 +41,20 @@ class SlabSpec(BaseModel):
             raise ValueError("composition must contain positive finite atom fractions")
         if not math.isclose(sum(self.composition.values()), 1, abs_tol=1e-6):
             raise ValueError("composition atom fractions must sum to 1")
+        for element, isotopes in self.isotope_overrides.items():
+            if element not in self.composition:
+                raise ValueError(
+                    f"isotope_overrides names {element}, which is not in the composition"
+                )
+            if not isotopes or any(
+                mass <= 0 or not math.isfinite(value) or value <= 0
+                for mass, value in isotopes.items()
+            ):
+                raise ValueError(
+                    f"isotope_overrides for {element} needs positive mass numbers and fractions"
+                )
+            if not math.isclose(sum(isotopes.values()), 1, abs_tol=1e-6):
+                raise ValueError(f"isotope_overrides for {element} must sum to 1")
         if any(
             not math.isfinite(value) or value <= 0
             for value in (*self.dimensions_cm, *self.domain_dimensions_cm)
@@ -134,7 +152,12 @@ def load_transport_spec(path: Path) -> TransportSpec:
 def _slab_model(openmc, spec: SlabSpec):
     material = openmc.Material()
     for element, fraction in spec.composition.items():
-        material.add_element(element, fraction, percent_type="ao")
+        isotopes = spec.isotope_overrides.get(element)
+        if isotopes is None:
+            material.add_element(element, fraction, percent_type="ao")
+            continue
+        for mass, within in isotopes.items():
+            material.add_nuclide(f"{element}{mass}", fraction * within, percent_type="ao")
     material.set_density("g/cm3", spec.density_g_cm3)
     width, height, depth = spec.dimensions_cm
     region = (

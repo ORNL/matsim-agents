@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -1149,6 +1150,55 @@ def test_lux_openmc_builder_rejects_a_parallel_hdf5_prefix(tmp_path) -> None:
     )
     assert result.returncode == 2
     assert "PARALLEL" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("conf", "expected"),
+    [
+        (None, "H5pubconf.h"),
+        ("  #  define   H5_HAVE_PARALLEL   1\n", "PARALLEL"),
+    ],
+)
+def test_lux_openmc_builder_verifies_hdf5_mode_strictly(tmp_path, conf, expected) -> None:
+    inc = tmp_path / "include"
+    inc.mkdir()
+    (inc / "hdf5.h").write_text("")
+    if conf is not None:
+        (inc / "H5pubconf.h").write_text(conf)
+    env = {**os.environ, "OPENMC_HDF5_ROOT": str(tmp_path), "OPENMC_BASE_PYTHON": "python3"}
+    result = subprocess.run(
+        ["bash", str(LUX_SETUP / "build-openmc-lux.sh")],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert expected in result.stderr
+
+
+def test_lux_openmc_builder_reports_an_unresolvable_conda(tmp_path) -> None:
+    env = {
+        **os.environ,
+        "OPENMC_BASE_PYTHON": "python3",
+        "LUX_CONDA": "no-such-conda-binary",
+        "OPENMC_HDF5_ROOT": "",
+    }
+    # A copy under tmp_path makes REPO (and its hdf5-serial prefix) point at an empty tree.
+    setup = tmp_path / "deployments/lux/setup"
+    setup.mkdir(parents=True)
+    script = setup / "build-openmc-lux.sh"
+    shutil.copy(LUX_SETUP / "build-openmc-lux.sh", script)
+    result = subprocess.run(
+        ["bash", str(script)], capture_output=True, text=True, env=env, check=False
+    )
+    assert result.returncode == 2
+    assert "LUX_CONDA" in result.stderr
+
+
+def test_openmc_builder_clears_cached_hdf5_entries() -> None:
+    text = (ROOT / "deployments/common/setup/build-openmc.sh").read_text(encoding="utf-8")
+    assert "-U'HDF5_*'" in text
 
 
 def test_spectra_pka_builder_reports_a_missing_compiler_before_cloning(tmp_path) -> None:
