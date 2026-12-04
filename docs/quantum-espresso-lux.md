@@ -553,8 +553,32 @@ checked for it so far:
   again by the recipe from a fresh clone of upstream with the current
   patches (GPU 524 s, job 460381; CPU 298 s, job 460382). These are the
   executables in `release/develop_omp5-{gpu,cpu}-47ac73d3` and the
-  environment modules. The standard set, rerun with them, is queued (jobs
-  460394–460400); its results are not reported here yet.
+  environment modules. The standard set, rerun with them (jobs
+  460394–460400), gives the following:
+  - Both modules give −15.78841763 Ry for Si₂.
+  - `pw.x`: 68 of 70 pass; the 2 that do not are the CG inputs below.
+  - `ph.x`: 35 of 35 pass.
+  - `hp.x`: 24 of 24 pass.
+  - Post-processing: 31 of 31 pass.
+  - Phonon tools: 16 of 16 pass.
+  - `pw_lda+U`: 17 of 17 on one rank, 17 of 17 on two ranks, and 16 of 16
+    with `-nk 2`.
+  - The NEB cases and the silicon checks agree with the CPU build.
+  - The W-alloy benchmark takes 157 s (404 s with `QE_ROCSOLVER=0`).
+  - The g_psi inputs pass 12 of 12, also when the harness is installed from
+    the repository into a fresh directory (job 460456).
+
+  There are two other differences, and neither is a defect:
+  - The `ph_U_metal_us` Fe SCF takes 27 iterations on the GPU and 20 on
+    the CPU, and QE's benchmark takes 23. The energy, Fermi level,
+    magnetization, and the phonon frequencies that follow agree, and both
+    builds are within QE's own tolerance (±5) of the benchmark. The
+    iteration count is not repeatable on this machine (see above), so the
+    harness still flags it rather than widening its tolerance.
+  - `hse-si222.in` stops in QE's `setup` with `-nk 2` on both builds,
+    because QE does not compute hybrid-functional stress with pools. It is
+    no longer in the pools check; `hse-si222-nostress.in` covers HSE with
+    pools (−15.84465177 Ry on every build and layout, job 460399).
 
 Launcher, with telemetry and kernel trace both enabled:
 
