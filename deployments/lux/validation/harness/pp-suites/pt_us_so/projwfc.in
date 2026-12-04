@@ -1,0 +1,3 @@
+ &projwfc
+    prefix='pt_us_so', filpdos='pt_us_so', Emin=-10.0, Emax=30.0, DeltaE=0.1, degauss=0.02
+ /

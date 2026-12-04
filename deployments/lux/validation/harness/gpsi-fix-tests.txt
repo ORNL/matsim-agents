@@ -1,0 +1,12 @@
+pw_lda+U lda+U_kind1_noncollin.in
+pw_noncolin noncolin-constrain_angle.in
+pw_noncolin noncolin-constrain_atomic.in
+pw_noncolin noncolin.in
+pw_noncolin noncolin-pbe.in
+pw_noncolin noncolin-rmm.in
+pw_spinorbit spinorbit.in
+pw_spinorbit spinorbit-pbe.in
+pw_uspp uspp1.in
+pw_lda+U lda+U_force.in
+pw_lsda lsda.in
+pw_hse hse-si222.in

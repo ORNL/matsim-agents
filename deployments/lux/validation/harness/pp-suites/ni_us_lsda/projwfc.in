@@ -1,0 +1,3 @@
+ &projwfc
+    prefix='ni_us_lsda', filpdos='ni_us_lsda', Emin=-10.0, Emax=30.0, DeltaE=0.1, degauss=0.02
+ /

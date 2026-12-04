@@ -80,8 +80,13 @@ frequencies, and Hubbard parameters agree with a CPU build of the same source
   development builds. Those outputs were not kept and the input is lost, so
   the figure is not reproducible. Its replacement, the committed input
   [`deployments/lux/benchmarks/qe-walloy128-pw.in`](../deployments/lux/benchmarks/qe-walloy128-pw.in)
-  (128 atoms, W-Ta-Mo-Cr-Hf, PAW), timed with the previous release build and
-  the recipe build, is queued (job 459792); no result is reported here yet.
+  (128 atoms, W-Ta-Mo-Cr-Hf, PAW, three SCF iterations, `-nk 8` on 8 GPUs of
+  one node), takes 494 s with a build without the patch, 156 s with the patch
+  (`f90103ec…`, job 459792; `47ac73d3…`, job 460192), and 403 s with the patch
+  and `QE_ROCSOLVER=0`, so most of the gain is the rocSOLVER subspace
+  diagonalization. The total energy is the same at every SCF iteration in all
+  of these runs (−81219.65371749 Ry after the third). Average GPU utilization
+  sampled by `rocm-smi` was 17.5 % without the patch and 51.3 % with it.
 - GPU-aware MPI and batched FFTs are disabled. Spread work over GPUs with
   k-point pools or NEB images (see [Run](#run)).
 - There is no matsim-agents runtime integration (active-learning DFT step) for
@@ -195,7 +200,7 @@ changes as commits or building without the patch step:
 
 - Repository: <https://github.com/allaffa/q-e>
 - Branch `lux-gpu-port`, pinned commit
-  `dff555ad98a8121e0c50e7980dfbc3294353b646`: upstream `develop_omp5` at
+  `3c00d7f69a006e0837444be7eb72360a6999e7a0`: upstream `develop_omp5` at
   `50d1c488aa070cfcf3a3b27b74853626837c0adf`, plus
   `qe-develop-omp5-lux-amdflang.patch`, plus `qe-lux-gpu-port.patch` (one
   commit per GPU change), plus the Wannier90 submodule moved to the fork
@@ -210,7 +215,7 @@ changes as commits or building without the patch step:
   points at it, and `external/submodule_commit_hash_records` records it, as
   QE's CMake requires.
 
-A clone of the fork at `dff555ad`, with its submodules, has the same files as
+A clone of the fork at `3c00d7f6`, with its submodules, has the same files as
 upstream with all three patches applied, except `.gitmodules` and
 `external/submodule_commit_hash_records` (checked with `diff -r` on two
 trees prepared by the script). The script reports all three patches as
@@ -221,7 +226,7 @@ To build from the fork, point the script at it:
 ```bash
 QE_REPO=https://github.com/allaffa/q-e.git \
 QE_VERSION=lux-gpu-port \
-QE_COMMIT=dff555ad98a8121e0c50e7980dfbc3294353b646 \
+QE_COMMIT=3c00d7f69a006e0837444be7eb72360a6999e7a0 \
 PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh   # login node
 ```
 
@@ -231,7 +236,7 @@ script does not change the remote of an existing source tree. To clone by hand:
 
 ```bash
 git clone --branch lux-gpu-port https://github.com/allaffa/q-e.git
-cd q-e && git checkout --detach dff555ad98a8121e0c50e7980dfbc3294353b646
+cd q-e && git checkout --detach 3c00d7f69a006e0837444be7eb72360a6999e7a0
 git submodule sync
 git submodule update --init external/devxlib external/mbd external/wannier90
 ```
@@ -513,7 +518,7 @@ per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
 patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
 from QE's `test-suite` or `NEB/examples`.
 
-### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `f90103ec…`)
+### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `47ac73d3…`)
 
 The results in the rest of this section predate this patch. What has been
 checked for it so far:
@@ -528,17 +533,23 @@ checked for it so far:
   whole `laxlib_rocsolver` module was inside the GPU guard, and the fork did
   not configure until `submodule_commit_hash_records` named the Wannier90
   commit.
-- Builds from the fixed sources are running: upstream route GPU (job 459785)
-  and CPU (job 459786), fork GPU (job 459787). The standard set below, rerun
-  with the upstream-route GPU executables, is queued behind the GPU build:
-  70 `pw.x` inputs and the chained runs (job 459788), the 35 `ph.x` steps (job
-  459789), the `hp.x`, DFT+U phonon, post-processing, and phonon-tool chains
-  with the 17 `pw_lda+U` inputs on one and two GPUs (job 459790), and NEB,
-  silicon, and two-pool checks (job 459791).
-
-Until those jobs report, this patch is not validated against the standard
-set. The `release` executables and the environment module were built
-without the GPU port.
+- The standard set below, rerun with the executables of the previous patch
+  (`f90103ec…`, built by the recipe from upstream; jobs 459788–459791), found
+  a defect in that patch: noncollinear and spin-orbit SCF runs went wrong
+  (8 of the 70 `pw.x` inputs, besides the two CG inputs described below,
+  and the noncollinear DFT+U, `hp.x`, and post-processing cases). The
+  Davidson preconditioner mapped `h_diag(1:n,1:npol)` and
+  `s_diag(1:n,1:npol)` to the GPU; the arrays are allocated `(npwx,npol)`, so for `npol = 2` that section is not contiguous
+  and the second spinor component was preconditioned with the wrong data. The
+  current patch (`47ac73d3…`, fork commit `3c00d7f6`) maps the whole arrays;
+  on a development build the affected inputs then agreed with the CPU build
+  (12 of 12, job 459907).
+- On 2026-12-04 every earlier build was deleted and both builds were made
+  again by the recipe from a fresh clone of upstream with the current
+  patches (GPU 524 s, job 460381; CPU 298 s, job 460382). These are the
+  executables in `release/develop_omp5-{gpu,cpu}-47ac73d3` and the
+  environment modules. The standard set, rerun with them, is queued (jobs
+  460394–460400); its results are not reported here yet.
 
 Launcher, with telemetry and kernel trace both enabled:
 
@@ -568,7 +579,8 @@ Launcher, with telemetry and kernel trace both enabled:
 |---|---|
 | QE `neb0`, `neb1`, `neb2` (H₂+H; spin-polarized, ultrasoft, climbing image) | Barriers 0.204270, 0.187406, 0.204236 eV; within 4 µeV of QE's references |
 | H₂+H with a 2×2×2 k-point grid | All image energies agree to 1e-7 eV |
-| Si vacancy hop, 7 atoms, 2×2×2 k-points, 6 path steps | Barrier 0.696172 eV; image energies agree to 3e-6 eV |
+| Si vacancy hop, 7 atoms, 2×2×2 k-points, 6 path steps | Barrier 0.696172 eV; image energies agree to 3e-6 eV. The path is not converged after 6 steps, so `neb.x` exits with status 1 on both builds |
+| Same, `nstep_path` 60 (job 459834) | Converged in 14 steps on both builds; barrier 0.695443 eV |
 | QE `neb1` and the Si vacancy hop with `-ni 2` on 2 GPUs | Same barriers; kernels on both ranks, each on its own GPU |
 
 `ph.x` (jobs 456595–456597): 35 `pw.x` and `ph.x` steps from QE's `ph_base`,
@@ -655,8 +667,7 @@ of 16 on two ranks with `-nk 2` (the Γ-only input has one k-point). The CPU
 build on two ranks differs from the CPU build on one rank by more than those
 tolerances (Hubbard energy up to 7e-7 Ry, different SCF iteration counts),
 so a GPU run is compared with a CPU run of the same layout. The recipe was
-not rerun with this patch; the `release` executables and the environment
-module still come from patch `6cdf41fb…`.
+not rerun with this patch.
 
 Post-processing tools (job 457692): four chains (Si norm-conserving; Ni
 ultrasoft and Ni PAW, both spin-polarized; Pt ultrasoft with spin-orbit) of

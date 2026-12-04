@@ -1,0 +1,25 @@
+ &control
+    calculation='bands'
+    prefix='ni_us_lsda'
+    pseudo_dir='../../pseudo/'
+ /
+ &system
+    ibrav=2, celldm(1)=6.48, nat=1, ntyp=1,
+    nspin=2, starting_magnetization(1)=0.7,
+    ecutwfc=24.0, ecutrho=288.0, nbnd=12,
+    occupations='smearing', smearing='marzari-vanderbilt', degauss=0.02,
+ /
+ &electrons
+    conv_thr=1.0e-10
+ /
+ATOMIC_SPECIES
+ Ni 58.69 Ni.pz-nd-rrkjus.UPF
+ATOMIC_POSITIONS {alat}
+ Ni 0.0 0.0 0.0
+K_POINTS {tpiba_b}
+ 5
+ 0.0 0.0 0.0 6
+ 1.0 0.0 0.0 6
+ 1.0 0.5 0.0 6
+ 0.5 0.5 0.5 6
+ 0.0 0.0 0.0 1

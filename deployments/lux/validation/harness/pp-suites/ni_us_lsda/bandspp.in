@@ -1,0 +1,3 @@
+ &bands
+    prefix='ni_us_lsda', filband='ni_us_lsda.bands', lsym=.true., spin_component=1
+ /

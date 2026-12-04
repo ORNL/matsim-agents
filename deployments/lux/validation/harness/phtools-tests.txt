@@ -1,0 +1,18 @@
+# q2r.x, matdyn.x, and dynmat.x steps of QE's phonon suites (codes of test-suite/run-ph.sh).
+# lambda.x (ph_metal, code 5) is not built.
+ph_metal 1 pw al.scf.fit.in
+ph_metal 1 pw al.scf.in
+ph_metal 2 ph al.elph.in
+ph_metal 2 ph al.elph.notrans.in
+ph_metal 3 q2r q2r.in
+ph_metal 4 matdyn matdyn.in.freq
+ph_metal 4 matdyn matdyn.in.dos
+ph_2d 1 pw scf.in
+ph_2d 2 ph ph.in
+ph_2d 3 q2r q2r1.in
+ph_2d 8 matdyn matdyn1.in
+ph_2d 3 q2r q2r2.in
+ph_2d 8 matdyn matdyn2.in
+ph_1d 1 pw ch4.scf.in
+ph_1d 2 ph ch4.ph.in
+ph_1d 9 dynmat ch4.dynmat.in

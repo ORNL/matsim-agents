@@ -1,0 +1,6 @@
+ &inputpp
+    prefix='ni_paw_lsda', filplot='rho.dat', plot_num=0
+ /
+ &plot
+    iflag=3, output_format=6, fileout='rho.cube'
+ /

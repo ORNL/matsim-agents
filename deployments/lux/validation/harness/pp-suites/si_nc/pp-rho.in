@@ -1,0 +1,6 @@
+ &inputpp
+    prefix='si_nc', filplot='rho.dat', plot_num=0
+ /
+ &plot
+    iflag=3, output_format=6, fileout='rho.cube'
+ /

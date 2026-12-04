@@ -1,0 +1,10 @@
+pw_uspp uspp.in
+pw_uspp uspp-2.in
+pw_lsda lsda.in
+pw_lsda lsda-2.in
+pw_noncolin noncolin.in
+pw_noncolin noncolin-1.in
+pw_noncolin noncolin-2.in
+pw_spinorbit spinorbit.in
+pw_spinorbit spinorbit-1.in
+pw_spinorbit spinorbit-3.in
