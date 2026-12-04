@@ -309,12 +309,16 @@ def _fake_venv(tmp_path: Path, capture: Path, name: str = "venv") -> Path:
 def pinned_hydragnn_checkout(tmp_path, monkeypatch):
     """Make hydragnn-env.sh see the pinned commit when no HydraGNN checkout exists (CI)."""
     pin = json.loads((ROOT / "benchmarks/e4_mlip/frozen-source.json").read_text())["commit"]
+    ft_pin = json.loads(
+        (ROOT / "src/matsim_agents/backends/mlip/hydragnn_ft_pin.json").read_text()
+    )["commit"]
     shim = tmp_path / "git-shim"
     shim.mkdir()
     git = shim / "git"
     git.write_text(
         "#!/bin/bash\n"
         'case "$*" in\n'
+        f"  *FineTuning4Materials*'rev-parse HEAD'*) echo {ft_pin}; exit 0;;\n"
         f"  *'rev-parse HEAD'*) echo {pin}; exit 0;;\n"
         "  *'status --porcelain'*) exit 0;;\n"
         "esac\n"

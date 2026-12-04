@@ -56,6 +56,21 @@ git -C "${HYDRAGNN_DIR}" checkout --detach "${HYDRAGNN_REF}"
     || die "${HYDRAGNN_DIR} is not at ${HYDRAGNN_REF}; refusing to continue"
 log "HydraGNN model source ${HYDRAGNN_REF}"
 
+# ---- pinned head-surgery repo (utils/update_model.py) ------------------------------------------
+FT_PIN="${MATSIM_DIR}/src/matsim_agents/backends/mlip/hydragnn_ft_pin.json"
+HYDRAGNN_FT_REPO_URL="$(grep -o '"repository": *"[^"]*"' "${FT_PIN}" | sed 's/.*: *"//;s/"$//')"
+HYDRAGNN_FT_REF="$(grep -o '"commit": *"[0-9a-f]\{40\}"' "${FT_PIN}" | grep -o '[0-9a-f]\{40\}')"
+HYDRAGNN_FT_REPO="${HYDRAGNN_FT_REPO:-$(dirname "${MATSIM_DIR}")/HydraGNN_GFM_FineTuning4Materials}"
+if [[ ! -d "${HYDRAGNN_FT_REPO}/.git" ]]; then
+    git clone --no-checkout "${HYDRAGNN_FT_REPO_URL}" "${HYDRAGNN_FT_REPO}"
+fi
+git -C "${HYDRAGNN_FT_REPO}" cat-file -e "${HYDRAGNN_FT_REF}^{commit}" 2>/dev/null \
+    || git -C "${HYDRAGNN_FT_REPO}" fetch origin "${HYDRAGNN_FT_REF}"
+git -C "${HYDRAGNN_FT_REPO}" checkout --detach "${HYDRAGNN_FT_REF}"
+[[ "$(git -C "${HYDRAGNN_FT_REPO}" rev-parse HEAD)" == "${HYDRAGNN_FT_REF}" ]] \
+    || die "${HYDRAGNN_FT_REPO} is not at ${HYDRAGNN_FT_REF}; refusing to continue"
+log "Fine-tuning (head surgery) source ${HYDRAGNN_FT_REF}"
+
 # ---- modules ----------------------------------------------------------------------------------
 export LD_PRELOAD=""
 # shellcheck disable=SC1091
@@ -231,5 +246,5 @@ assert not bad, f"version mismatch: {bad}"
 PYEOF
 
 log "Complete. Activate with: source activate ${VENV_PATH}  (after `module load miniforge3/26.3.2-3`; set MATSIM_PY=${VENV_PATH}/bin/python for campaigns)"
-log "HydraGNN source: ${HYDRAGNN_DIR} @ $(git -C "${HYDRAGNN_DIR}" rev-parse HEAD); export HYDRAGNN_ROOT=${HYDRAGNN_DIR} for job scripts"
+log "HydraGNN source: ${HYDRAGNN_DIR} @ $(git -C "${HYDRAGNN_DIR}" rev-parse HEAD); export HYDRAGNN_ROOT=${HYDRAGNN_DIR} HYDRAGNN_FT_REPO=${HYDRAGNN_FT_REPO} for job scripts (or source deployments/common/hydragnn-env.sh)"
 log "Then verify backends with: matsim-agents capabilities check"

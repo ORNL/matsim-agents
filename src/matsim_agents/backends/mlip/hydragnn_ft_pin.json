@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/ORNL/HydraGNN_GFM_FineTuning4Materials.git",
+  "commit": "f3fe10ebdb2886d1199611d5644ec69e52bd78a2",
+  "files": {
+    "utils/update_model.py": "4a1e2a8da45660f359a1f606a25ec61095a8071538c1d27afd1f37daf020c471"
+  },
+  "note": "Head-surgery code (update_architecture, apply_freeze_mode) loaded by hydragnn_newhead.load_update_model. Changing this pin changes every fine-tuned model; see docs/hydragnn-frozen-source.md."
+}
