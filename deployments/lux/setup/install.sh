@@ -201,6 +201,14 @@ log "Installing frozen HydraGNN and matsim-agents"
 "${PYTHON}" -m pip install --upgrade-strategy only-if-needed "hatchling>=1.21"
 "${PYTHON}" -m pip install --no-build-isolation --upgrade-strategy only-if-needed "${MATSIM_DIR}[${MATSIM_EXTRAS}]"
 "${PYTHON}" -m pip install --upgrade-strategy only-if-needed hf_transfer
+# Installing HydraGNN puts a top-level `tests` package into site-packages; it shadows matsim-agents'
+# own tests (a regular package beats a namespace one), so remove it.
+SITE_PACKAGES="$("${PYTHON}" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+rm -rf "${SITE_PACKAGES}/tests"
+# pymatgen and pymatgen-core overlap; uninstalling one can delete files of the other
+# (pymatgen/core/__init__.py), so reinstall the core package last.
+"${PYTHON}" -m pip install --force-reinstall --no-deps pymatgen-core
+"${PYTHON}" -c "from pymatgen.core import Element"
 # The frozen HydraGNN's own metadata pins an older stack (numpy 1.26.4, torch 2.8.0, scipy 1.14.1,
 # torch_geometric 2.6.1, ...), so a strict `pip check` always reports it. Those pins are overridden on
 # purpose (see the package pins above); the checks below verify what matters.
