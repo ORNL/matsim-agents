@@ -1,0 +1,9 @@
+# Active learning on Lux: MLIP MD on GPUs 0-5 and HydraGNN fine-tuning on GPUs 6-7 of the first
+# node; every other node runs DFT (QE pw.x GPU build), one calculation per node.
+preview: {nodes: 3}
+resources:
+  preset: lux
+  pools:
+    mlip:     {nodes: 1, devices: [0, 1, 2, 3, 4, 5]}
+    training: {nodes: 1, devices: [6, 7]}
+    dft:      {nodes: rest, devices: all, nodes_per_job: 1}

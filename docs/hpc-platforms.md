@@ -71,6 +71,12 @@ Highlights:
 - Build script: [deployments/lux/setup/build-qe-gpu-lux.sh](../deployments/lux/setup/build-qe-gpu-lux.sh)
 - CPU companion build: [deployments/lux/setup/build-qe-cpu-lux.sh](../deployments/lux/setup/build-qe-cpu-lux.sh)
 - Launcher: [deployments/lux/launchers/run-pw-gpu-lux.sh](../deployments/lux/launchers/run-pw-gpu-lux.sh)
+  (finds `pw.x` under `install-gpu/bin`, else the newest `release/*-gpu-*/bin`)
+- Runtime integration: `lux` is a resource preset (8 devices per node, `ROCR_VISIBLE_DEVICES`
+  masks); step wrappers `_qe-step-lux.sh` (pw.x) and `_qe-neb-step-lux.sh` (neb.x launcher prefix);
+  active-learning orchestrator `run-active-learning-lux.sh` with
+  `deployments/lux/resources/active-learning.yaml`. These have been checked with stubbed `srun`
+  tests only; they have not been run on Lux hardware.
 
 Highlights:
 
@@ -84,7 +90,7 @@ Highlights:
   and Hubbard-parameter results match a CPU build (the post-processing tools
   compute on the CPU)
 - performance not yet qualified, GPU-aware MPI disabled (use k-point pools or
-  NEB images), and no matsim-agents runtime integration
+  NEB images), and matsim-agents integration not yet run on hardware
 
 ## VASP by platform
 

@@ -434,6 +434,7 @@ def test_dft_derives_ranks_threads_and_groups():
         ("perlmutter-gpu", 4, "cuda-gpu", 4, 4.0),
         ("frontier", 8, "rocm-gcd", 8, 4.0),
         ("aurora", 12, "xpu-tile", 12, 6.0),
+        ("lux", 8, "rocm-gpu", 8, 8.0),
     ],
 )
 def test_launches_count_devices_and_physical_gpus_per_facility(
@@ -575,7 +576,7 @@ def test_placement_round_trips_as_json(tmp_path):
 
 def test_layouts_are_shipped_for_every_facility():
     facilities = {path.parts[-3] for path in LAYOUTS}
-    assert {"perlmutter", "frontier", "aurora"} <= facilities
+    assert {"perlmutter", "frontier", "aurora", "lux"} <= facilities
 
 
 @pytest.mark.parametrize("path", LAYOUTS, ids=lambda path: f"{path.parts[-3]}/{path.name}")
