@@ -37,12 +37,12 @@ while read -r dir input; do
     single="${POOLS_REF:-${FT}/runs/${mode}}/${dir}/${input%.in}/out"
     last() { for key in '^!' 'Total force' 'P='; do grep -E "${key}" "$1" | tail -n 1; done | awk '{printf "%s ", $0}' | tr -s ' '; }
     printf '%s/%s exit=%s\n  pools:  %s\n  single: %s\n' "${dir}" "${input}" "${status}" "$(last out)" "$(last "${single}")"
+# pw_hse/hse-si222.in is left out: QE stops it with pools (no hybrid-functional stress with npool > 1).
 done <<'TESTS'
 pw_uspp uspp.in
 pw_pawatom paw-vcbfgs.in
 pw_lsda lsda.in
 pw_lda+U lda+U_force_stress_ortho.in
-pw_hse hse-si222.in
 pw_uspp uspp-hyb-k.in
 pw_noncolin noncolin.in
 pw_spinorbit spinorbit-paw.in
