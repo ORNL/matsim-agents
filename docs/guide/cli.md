@@ -133,7 +133,7 @@ directories. `--accounting-csv FILE` adds allocations you supply as
 
 | Command | Purpose |
 | --- | --- |
-| `defects catalog plan CONFIG` / `generate CONFIG --out DIR [--relax]` | Enumerate and write point-defect structures with a manifest. |
+| `defects catalog plan CONFIG` / `generate CONFIG --out DIR [--relax]` | Enumerate and write point-defect structures with a manifest; `--relax` can compute reference chemical potentials (`relax.references: auto`, explicit `gas_references`) and I3/I4 bundles use `sia_clusters.fallback_shell`. |
 | `neb mlip CONFIG [--dispatch --out DIR]` | Dry plan, or run exploratory MLIP climbing-image NEBs. |
 | `kinetics build-network CONFIG --out FILE` | NEB records to a transition-network JSON. |
 | `kinetics validate NETWORK --initial-state X` | Evidence coverage and reachability. |
