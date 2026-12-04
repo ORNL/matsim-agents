@@ -25,5 +25,5 @@ bash "${FT}/run-neb.sh" gpu neb1-2gpu-images "${E}/neb1.in" 2 -ni 2
 bash "${FT}/run-neb.sh" gpu si-vacancy-2gpu-images "${FT}/neb-si-vacancy.in" 2 -ni 2
 echo "== silicon checks"
 bash "${FT}/silicon-check.sh"
-echo "== 8 inputs, -nk 2 on 2 GPUs (pools vs CPU build with -nk 2)"
+echo "== 7 inputs, -nk 2 on 2 GPUs (pools vs CPU build with -nk 2)"
 POOLS_REF="${FT}/runs/cpu-pools" bash "${FT}/pools-check.sh"
