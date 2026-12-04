@@ -28,6 +28,9 @@ QE_REPO="${QE_REPO:-https://gitlab.com/QEF/q-e.git}"
 QE_COMMIT="${QE_COMMIT:-50d1c488aa070cfcf3a3b27b74853626837c0adf}"
 QE_PATCH="${QE_PATCH:-${SCRIPT_DIR}/patches/qe-develop-omp5-lux-amdflang.patch}"
 WANNIER90_PATCH="${WANNIER90_PATCH:-${SCRIPT_DIR}/patches/wannier90-lux-amdflang.patch}"
+# GPU ports of the PW hot spots (Davidson g_psi, rocSOLVER diagonalization, init_us_2,
+# usnldiag). Applied on top of the toolchain patch; inactive in the CPU build.
+QE_GPU_PATCH="${QE_GPU_PATCH:-${SCRIPT_DIR}/patches/qe-lux-gpu-port.patch}"
 QE_SUBMODULES="external/devxlib external/mbd external/wannier90"
 # gpu: OpenMP target offload. cpu: the same patched source without offload, for tools that
 # have no GPU code and as a numerical reference (see build-qe-cpu-lux.sh).
@@ -74,9 +77,11 @@ for tool in git cmake amdclang amdclang++ amdflang mpicc mpifort make; do
 done
 [[ -f "${QE_PATCH}" ]] || die "QE patch not found: ${QE_PATCH}"
 [[ -f "${WANNIER90_PATCH}" ]] || die "Wannier90 patch not found: ${WANNIER90_PATCH}"
+[[ -f "${QE_GPU_PATCH}" ]] || die "QE GPU port patch not found: ${QE_GPU_PATCH}"
 # git -C resolves a relative path from the source directory, not from here.
 QE_PATCH="$(realpath "${QE_PATCH}")"
 WANNIER90_PATCH="$(realpath "${WANNIER90_PATCH}")"
+QE_GPU_PATCH="$(realpath "${QE_GPU_PATCH}")"
 
 echo "Quantum ESPRESSO ${QE_FLAVOR} build on Lux"
 echo "Host:        $(hostname)"
@@ -121,6 +126,7 @@ apply_patch() { # <git directory> <patch> <label>
     fi
 }
 apply_patch "${SRC_DIR}" "${QE_PATCH}" "QE Lux toolchain"
+apply_patch "${SRC_DIR}" "${QE_GPU_PATCH}" "QE Lux GPU port"
 # Wannier90 is a submodule, so its fix (needed by epw.x) cannot be part of the QE patch.
 apply_patch "${SRC_DIR}/external/wannier90" "${WANNIER90_PATCH}" "Wannier90 Lux toolchain"
 
@@ -205,6 +211,7 @@ done
     printf 'Flavor: %s\n' "${QE_FLAVOR}"
     [[ "${QE_FLAVOR}" != gpu ]] || printf 'Target: %s\n' "${AMDGPU_TARGET}"
     printf 'Applied patch SHA-256: %s\n' "$(sha256sum "${QE_PATCH}" | awk '{print $1}')"
+    printf 'Applied GPU port patch SHA-256: %s\n' "$(sha256sum "${QE_GPU_PATCH}" | awk '{print $1}')"
     printf 'Applied Wannier90 patch SHA-256: %s\n' "$(sha256sum "${WANNIER90_PATCH}" | awk '{print $1}')"
     printf 'Modules:\n'
     module -t list 2>&1

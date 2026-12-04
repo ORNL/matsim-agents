@@ -188,6 +188,14 @@ and sets compiler flags for the differences in AMD LLVM Flang and its OpenMP
 runtime. A second patch,
 [`patches/wannier90-lux-amdflang.patch`](../deployments/lux/setup/patches/wannier90-lux-amdflang.patch),
 is applied to the Wannier90 submodule that `epw.x` uses.
+A third patch,
+[`patches/qe-lux-gpu-port.patch`](../deployments/lux/setup/patches/qe-lux-gpu-port.patch),
+moves the main PW hot spots to the GPU: the Davidson preconditioner, the
+subspace diagonalization (rocSOLVER; `QE_ROCSOLVER=0` disables it,
+`QE_ROCSOLVER_MIN_N` sets the size threshold, default 256), the projectors
+(`init_us_2`), and `usnldiag`. On a 128-atom W-alloy SCF with 8 GPUs it cuts the time
+for three SCF steps from 11m28 to 7m04, with identical energies. The new code is
+compiled only in the GPU build.
 
 Build and link:
 

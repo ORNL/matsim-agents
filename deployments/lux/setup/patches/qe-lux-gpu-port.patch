@@ -1,0 +1,712 @@
+diff --git a/KS_Solvers/Davidson/cegterg.f90 b/KS_Solvers/Davidson/cegterg.f90
+index 3db855ab0..c407cc35e 100644
+--- a/KS_Solvers/Davidson/cegterg.f90
++++ b/KS_Solvers/Davidson/cegterg.f90
+@@ -478,13 +478,37 @@ SUBROUTINE cegterg( h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
+                      ONE, psi(1,nb1), kdmx, .TRUE. )
+      !
+ #if defined(__OPENMP_GPU)
+-     !$omp target update from(psi,ew)
+-#endif
++     ! Lux: psi stays on the device; the host round trip is needed only for
++     ! the band-group sum. g_psi then runs on the device (psi is present).
++     IF ( nbgrp > 1 ) THEN
++        !$omp target update from(psi)
++        CALL mp_sum( psi(:,nb1:nbase+notcnv), inter_bgrp_comm )
++        !$omp target update to(psi)
++     END IF
++     ! clean up garbage if there is any
++     IF (npw < npwx) THEN
++        !$omp target teams distribute parallel do collapse(2)
++        DO n = nb1, nbase+notcnv
++           DO i = npw+1, npwx
++              psi(i,n) = ZERO
++           END DO
++        END DO
++     END IF
++     IF (npol == 2) THEN
++        !$omp target teams distribute parallel do collapse(2)
++        DO n = nb1, nbase+notcnv
++           DO i = npwx+npw+1, 2*npwx
++              psi(i,n) = ZERO
++           END DO
++        END DO
++     END IF
++#else
+      CALL mp_sum( psi(:,nb1:nbase+notcnv), inter_bgrp_comm )
+      !
+      ! clean up garbage if there is any
+      IF (npw < npwx) CALL dev_memset(psi, ZERO, [npw+1,npwx], 1, [nb1, nbase+notcnv])
+      IF (npol == 2)  CALL dev_memset(psi, ZERO, [npwx+npw+1,2*npwx], 1, [nb1, nbase+notcnv])
++#endif
+      !
+      !$acc end host_data
+      CALL stop_clock( 'cegterg:update' )
+@@ -502,7 +526,6 @@ SUBROUTINE cegterg( h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
+      !$acc parallel vector_length(96) 
+      !$acc loop gang private(nbn)
+ #if defined(__OPENMP_GPU)
+-     !$omp target update to(psi,ew)
+      !$omp target teams distribute private(nbn)
+ #endif
+      DO n = 1, notcnv
+@@ -1182,12 +1205,11 @@ SUBROUTINE pcegterg(h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
+      !
+      ! ... approximate inverse iteration
+      !
+-#if defined(__OPENMP_GPU)
+-     !$omp target update from(psi(:,nb1:))
+-#endif
++     ! Lux: g_psi runs on the device (psi is present); the host copy is
++     ! then refreshed for the host ddot below.
+      CALL g_psi_ptr( npwx, npw, notcnv, npol, psi(1,nb1), ew(nb1) )
+ #if defined(__OPENMP_GPU)
+-     !$omp target update to(psi(:,nb1:))
++     !$omp target update from(psi(:,nb1:))
+ #endif
+      !
+      ! ... "normalize" correction vectors psi(:,nb1:nbase+notcnv) in
+diff --git a/KS_Solvers/Davidson/regterg.f90 b/KS_Solvers/Davidson/regterg.f90
+index abea91c20..8053d4cd5 100644
+--- a/KS_Solvers/Davidson/regterg.f90
++++ b/KS_Solvers/Davidson/regterg.f90
+@@ -445,18 +445,22 @@ SUBROUTINE regterg(  h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
+         CALL MYDGEMM2( 'N','N', npw2, notcnv, my_n, 1.D0, hpsi(1,n_start), npwx2, vr(n_start,1),&
+                        nvecx, 1.D0, psi(1,nb1), npwx2, .TRUE. )
+ #if defined(__OPENMP_GPU)
+-     !$omp target update from(psi)
+-#endif
++     ! Lux: psi stays on the device; host round trip only for the band-group
++     ! sum. g_psi then runs on the device (psi is present).
++     IF ( nbgrp > 1 ) THEN
++        !$omp target update from(psi)
++        CALL mp_sum( psi(:,nb1:nbase+notcnv), inter_bgrp_comm )
++        !$omp target update to(psi)
++     END IF
++#else
+      CALL mp_sum( psi(:,nb1:nbase+notcnv), inter_bgrp_comm )
++#endif
+      !$acc end host_data
+      !
+      CALL stop_clock( 'regterg:update' )
+      !
+      ! ... approximate inverse iteration
+      !
+-#if defined(__OPENMP_GPU)
+-     !$omp target update from(ew)
+-#endif
+      CALL g_psi_ptr( npwx, npw, notcnv, 1, psi(1,nb1), ew(nb1) )
+      !
+      ! ... "normalize" correction vectors psi(:,nb1:nbase+notcnv) in
+@@ -468,7 +472,6 @@ SUBROUTINE regterg(  h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
+      !$acc parallel vector_length(96)
+      !$acc loop gang private(nbn)
+ #if defined(__OPENMP_GPU)
+-     !$omp target update to(psi,ew)
+      !$omp target teams distribute parallel do private(nbn)
+ #endif
+      DO n = 1, notcnv
+@@ -1196,12 +1199,11 @@ SUBROUTINE pregterg(h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
+      !
+      ! ... approximate inverse iteration
+      !
+-#if defined(__OPENMP_GPU)
+-     !$omp target update from(psi)
+-#endif
++     ! Lux: g_psi runs on the device (psi is present); refresh the host copy
++     ! for the host ddot below.
+      CALL g_psi_ptr( npwx, npw, notcnv, 1, psi(1,nb1), ew(nb1) )
+ #if defined(__OPENMP_GPU)
+-     !$omp target update to(psi)
++     !$omp target update from(psi)
+ #endif
+      !
+      ! ... "normalize" correction vectors psi(:,nb1:nbase+notcnv) in
+diff --git a/LAXlib/CMakeLists.txt b/LAXlib/CMakeLists.txt
+index 12e6da2bc..30b894f99 100644
+--- a/LAXlib/CMakeLists.txt
++++ b/LAXlib/CMakeLists.txt
+@@ -10,7 +10,8 @@ set(src_lax
+     rdiaghg.f90
+     transto.f90
+     zhpev_drv.f90
+-    cdiaghg.f90)
++    cdiaghg.f90
++    la_rocsolver.f90)
+ qe_enable_cuda_fortran("${src_lax}")
+ 
+ qe_add_library(qe_lax ${src_lax})
+@@ -45,6 +46,12 @@ if(QE_ENABLE_CUDA)
+             CUDA::cublas)
+ endif()
+ 
++if(QE_ENABLE_ROCM)
++    # Lux: rocSOLVER generalized eigensolver for laxlib_[cr]diaghg (la_rocsolver.f90)
++    find_package(rocsolver CONFIG REQUIRED)
++    target_link_libraries(qe_lax PRIVATE roc::rocsolver roc::rocblas)
++endif()
++
+ # LAX relies on header files that should be preprocessed
+ # and renamed *.h -> *.fh due to the fact that those
+ # headers use preprocessor directives but they are included 
+diff --git a/LAXlib/cdiaghg.f90 b/LAXlib/cdiaghg.f90
+index 1637dbfa7..2c8a78094 100644
+--- a/LAXlib/cdiaghg.f90
++++ b/LAXlib/cdiaghg.f90
+@@ -23,6 +23,9 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+   !!
+   !
+   USE laxlib_parallel_include
++#if defined(__OPENMP_GPU) && defined(__ROCBLAS)
++  USE laxlib_rocsolver, ONLY : lax_rocsolver_use, lax_rocsolver_zhegvd
++#endif
+   IMPLICIT NONE
+   include 'laxlib_kinds.fh'
+   !
+@@ -48,6 +51,7 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+   !! intra band group communicator
+   !
+   INTEGER                  :: lwork, nb, mm, info, i, j
++  LOGICAL :: gpu_done
+     ! mm = number of calculated eigenvectors
+   REAL(DP)                 :: abstol
+   INTEGER,     ALLOCATABLE :: iwork(:), ifail(:)
+@@ -65,6 +69,17 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+   ! ... only the first processor diagonalizes the matrix
+   !
+   IF ( me_bgrp == root_bgrp ) THEN
++     !
++     ! ... Lux: large problems on the GPU with rocSOLVER (h, s unchanged),
++     ! ... LAPACK below for small n or if rocSOLVER reports an error
++     gpu_done = .FALSE.
++#if defined(__OPENMP_GPU) && defined(__ROCBLAS)
++     IF ( lax_rocsolver_use( n ) ) THEN
++        CALL lax_rocsolver_zhegvd( n, m, h, s, ldh, e, v, info )
++        gpu_done = ( info == 0 )
++     END IF
++#endif
++     IF ( .NOT. gpu_done ) THEN
+      !
+      ! ... save the diagonal of input S (it will be overwritten)
+      !
+@@ -185,6 +200,7 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+      !
+      DEALLOCATE( sdiag )
+      !
++     END IF ! .NOT. gpu_done
+   END IF
+   !
+   ! ... broadcast eigenvectors and eigenvalues to all other processors
+diff --git a/LAXlib/la_rocsolver.f90 b/LAXlib/la_rocsolver.f90
+new file mode 100644
+index 000000000..31f40c0fd
+--- /dev/null
++++ b/LAXlib/la_rocsolver.f90
+@@ -0,0 +1,183 @@
++!
++! Lux (MI355X) port: GPU generalized Hermitian/symmetric eigensolver through
++! rocSOLVER for the OpenMP-offload build (__OPENMP_GPU + __ROCBLAS, i.e. QE_ENABLE_ROCM).
++!
++! laxlib_cdiaghg / laxlib_rdiaghg keep their host interface (h, s, v host
++! arrays, both h and s unchanged on output). Here the n x n blocks are packed,
++! moved to the device, solved with rocsolver_zhegvd / rocsolver_dsygvd (all
++! eigenpairs, divide and conquer), and the first m eigenvectors are copied
++! back. Falls back to LAPACK (returns use=.FALSE.) for small n or when
++! disabled.
++!
++! Environment:
++!   QE_ROCSOLVER=0          disable (always LAPACK)
++!   QE_ROCSOLVER_MIN_N=<n>  smallest matrix order solved on the GPU (default 256)
++!
++#if defined(__OPENMP_GPU) && defined(__ROCBLAS)
++MODULE laxlib_rocsolver
++  USE iso_c_binding
++  IMPLICIT NONE
++  PRIVATE
++  include 'laxlib_kinds.fh'
++  !
++  PUBLIC :: lax_rocsolver_use, lax_rocsolver_zhegvd, lax_rocsolver_dsygvd
++  !
++  INTEGER(c_int), PARAMETER :: rocblas_fill_upper = 121
++  INTEGER(c_int), PARAMETER :: rocblas_evect_original = 211
++  INTEGER(c_int), PARAMETER :: rocblas_eform_ax = 221
++  !
++  TYPE(c_ptr), SAVE :: handle = c_null_ptr
++  LOGICAL,     SAVE :: initialized = .FALSE.
++  LOGICAL,     SAVE :: enabled = .TRUE.
++  INTEGER,     SAVE :: min_n = 256
++  !
++  INTERFACE
++     FUNCTION rocblas_create_handle_( h ) BIND(C, NAME="rocblas_create_handle")
++       IMPORT :: c_ptr, c_int
++       TYPE(c_ptr) :: h
++       INTEGER(c_int) :: rocblas_create_handle_
++     END FUNCTION
++     FUNCTION hipDeviceSynchronize_( ) BIND(C, NAME="hipDeviceSynchronize")
++       IMPORT :: c_int
++       INTEGER(c_int) :: hipDeviceSynchronize_
++     END FUNCTION
++     FUNCTION rocsolver_zhegvd_( h, itype, evect, uplo, n, A, lda, B, ldb, D, E, info ) &
++          BIND(C, NAME="rocsolver_zhegvd")
++       IMPORT :: c_ptr, c_int
++       TYPE(c_ptr),    VALUE :: h
++       INTEGER(c_int), VALUE :: itype, evect, uplo, n, lda, ldb
++       TYPE(c_ptr),    VALUE :: A, B, D, E, info
++       INTEGER(c_int) :: rocsolver_zhegvd_
++     END FUNCTION
++     FUNCTION rocsolver_dsygvd_( h, itype, evect, uplo, n, A, lda, B, ldb, D, E, info ) &
++          BIND(C, NAME="rocsolver_dsygvd")
++       IMPORT :: c_ptr, c_int
++       TYPE(c_ptr),    VALUE :: h
++       INTEGER(c_int), VALUE :: itype, evect, uplo, n, lda, ldb
++       TYPE(c_ptr),    VALUE :: A, B, D, E, info
++       INTEGER(c_int) :: rocsolver_dsygvd_
++     END FUNCTION
++  END INTERFACE
++  !
++CONTAINS
++  !
++  SUBROUTINE init_( )
++    CHARACTER(len=32) :: val
++    INTEGER :: ln, st, ios
++    IF ( initialized ) RETURN
++    initialized = .TRUE.
++    CALL get_environment_variable( 'QE_ROCSOLVER', val, ln, st )
++    IF ( st == 0 .AND. ln > 0 ) THEN
++       IF ( val(1:1) == '0' .OR. val(1:1) == 'n' .OR. val(1:1) == 'N' &
++            .OR. val(1:1) == 'f' .OR. val(1:1) == 'F' ) enabled = .FALSE.
++    END IF
++    CALL get_environment_variable( 'QE_ROCSOLVER_MIN_N', val, ln, st )
++    IF ( st == 0 .AND. ln > 0 ) THEN
++       READ( val(1:ln), *, IOSTAT=ios ) min_n
++       IF ( ios /= 0 ) min_n = 256
++    END IF
++    IF ( enabled ) THEN
++       IF ( rocblas_create_handle_( handle ) /= 0 ) THEN
++          enabled = .FALSE.
++          WRITE(*,'(5X,"laxlib_rocsolver: rocblas_create_handle failed, using LAPACK")')
++       END IF
++    END IF
++  END SUBROUTINE init_
++  !
++  LOGICAL FUNCTION lax_rocsolver_use( n )
++    INTEGER, INTENT(IN) :: n
++    CALL init_( )
++    lax_rocsolver_use = enabled .AND. ( n >= min_n )
++  END FUNCTION lax_rocsolver_use
++  !
++  !----------------------------------------------------------------------------
++  SUBROUTINE lax_rocsolver_zhegvd( n, m, h, s, ldh, e, v, info )
++    !! H v = e S v, Hermitian, upper triangle used. h, s unchanged.
++    INTEGER,     INTENT(IN)  :: n, m, ldh
++    COMPLEX(DP), INTENT(IN)  :: h(ldh,n), s(ldh,n)
++    REAL(DP),    INTENT(OUT) :: e(n)
++    COMPLEX(DP), INTENT(OUT) :: v(ldh,m)
++    INTEGER,     INTENT(OUT) :: info
++    !
++    COMPLEX(DP), ALLOCATABLE, TARGET :: a(:,:), b(:,:)
++    REAL(DP),    ALLOCATABLE, TARGET :: w(:), wk(:)
++    INTEGER(c_int), ALLOCATABLE, TARGET :: dinfo(:)
++    INTEGER(c_int) :: stat, nn
++    INTEGER :: i, j
++    !
++    nn = INT( n, c_int )
++    ALLOCATE( a(n,n), b(n,n), w(n), wk(n), dinfo(1) )
++    DO j = 1, n
++       DO i = 1, n
++          a(i,j) = h(i,j)
++          b(i,j) = s(i,j)
++       END DO
++    END DO
++    dinfo(1) = 0
++    !$omp target data map(tofrom:a) map(to:b) map(from:w) map(alloc:wk) map(tofrom:dinfo)
++    !$omp target data use_device_addr(a, b, w, wk, dinfo)
++    stat = rocsolver_zhegvd_( handle, rocblas_eform_ax, rocblas_evect_original, &
++                              rocblas_fill_upper, nn, c_loc(a), nn, c_loc(b), nn, &
++                              c_loc(w), c_loc(wk), c_loc(dinfo) )
++    !$omp end target data
++    IF ( hipDeviceSynchronize_( ) /= 0 .AND. stat == 0 ) stat = -1
++    !$omp end target data
++    !
++    info = INT( dinfo(1) )
++    IF ( stat /= 0 ) info = -1000 - INT( stat )
++    IF ( info == 0 ) THEN
++       e(1:n) = w(1:n)
++       DO j = 1, m
++          v(1:n,j) = a(1:n,j)
++          IF ( ldh > n ) v(n+1:ldh,j) = ( 0.0_DP, 0.0_DP )
++       END DO
++    END IF
++    DEALLOCATE( a, b, w, wk, dinfo )
++  END SUBROUTINE lax_rocsolver_zhegvd
++  !
++  !----------------------------------------------------------------------------
++  SUBROUTINE lax_rocsolver_dsygvd( n, m, h, s, ldh, e, v, info )
++    !! H v = e S v, real symmetric, upper triangle used. h, s unchanged.
++    INTEGER,  INTENT(IN)  :: n, m, ldh
++    REAL(DP), INTENT(IN)  :: h(ldh,n), s(ldh,n)
++    REAL(DP), INTENT(OUT) :: e(n)
++    REAL(DP), INTENT(OUT) :: v(ldh,m)
++    INTEGER,  INTENT(OUT) :: info
++    !
++    REAL(DP), ALLOCATABLE, TARGET :: a(:,:), b(:,:), w(:), wk(:)
++    INTEGER(c_int), ALLOCATABLE, TARGET :: dinfo(:)
++    INTEGER(c_int) :: stat, nn
++    INTEGER :: i, j
++    !
++    nn = INT( n, c_int )
++    ALLOCATE( a(n,n), b(n,n), w(n), wk(n), dinfo(1) )
++    DO j = 1, n
++       DO i = 1, n
++          a(i,j) = h(i,j)
++          b(i,j) = s(i,j)
++       END DO
++    END DO
++    dinfo(1) = 0
++    !$omp target data map(tofrom:a) map(to:b) map(from:w) map(alloc:wk) map(tofrom:dinfo)
++    !$omp target data use_device_addr(a, b, w, wk, dinfo)
++    stat = rocsolver_dsygvd_( handle, rocblas_eform_ax, rocblas_evect_original, &
++                              rocblas_fill_upper, nn, c_loc(a), nn, c_loc(b), nn, &
++                              c_loc(w), c_loc(wk), c_loc(dinfo) )
++    !$omp end target data
++    IF ( hipDeviceSynchronize_( ) /= 0 .AND. stat == 0 ) stat = -1
++    !$omp end target data
++    !
++    info = INT( dinfo(1) )
++    IF ( stat /= 0 ) info = -1000 - INT( stat )
++    IF ( info == 0 ) THEN
++       e(1:n) = w(1:n)
++       DO j = 1, m
++          v(1:n,j) = a(1:n,j)
++          IF ( ldh > n ) v(n+1:ldh,j) = 0.0_DP
++       END DO
++    END IF
++    DEALLOCATE( a, b, w, wk, dinfo )
++  END SUBROUTINE lax_rocsolver_dsygvd
++  !
++END MODULE laxlib_rocsolver
++#endif
+diff --git a/LAXlib/rdiaghg.f90 b/LAXlib/rdiaghg.f90
+index 674eec3bb..7b0a8385e 100644
+--- a/LAXlib/rdiaghg.f90
++++ b/LAXlib/rdiaghg.f90
+@@ -19,6 +19,9 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+   !! LAPACK version - uses both DSYGV and DSYGVX
+   !
+   USE laxlib_parallel_include
++#if defined(__OPENMP_GPU) && defined(__ROCBLAS)
++  USE laxlib_rocsolver, ONLY : lax_rocsolver_use, lax_rocsolver_dsygvd
++#endif
+   !
+   IMPLICIT NONE
+   include 'laxlib_kinds.fh'
+@@ -45,6 +48,7 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+   !! intra band group communicator
+   !
+   INTEGER               :: lwork, nb, mm, info, i, j
++  LOGICAL :: gpu_done
+     ! mm = number of calculated eigenvectors
+   REAL(DP)              :: abstol
+   REAL(DP), PARAMETER   :: one = 1_DP
+@@ -60,6 +64,17 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+   ! ... only the first processor diagonalize the matrix
+   !
+   IF ( me_bgrp == root_bgrp ) THEN
++     !
++     ! ... Lux: large problems on the GPU with rocSOLVER (h, s unchanged),
++     ! ... LAPACK below for small n or if rocSOLVER reports an error
++     gpu_done = .FALSE.
++#if defined(__OPENMP_GPU) && defined(__ROCBLAS)
++     IF ( lax_rocsolver_use( n ) ) THEN
++        CALL lax_rocsolver_dsygvd( n, m, h, s, ldh, e, v, info )
++        gpu_done = ( info == 0 )
++     END IF
++#endif
++     IF ( .NOT. gpu_done ) THEN
+      !
+      ! ... save the diagonal of input S (it will be overwritten)
+      !
+@@ -166,6 +181,7 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+      !
+      DEALLOCATE( sdiag )
+      !
++     END IF ! .NOT. gpu_done
+   END IF
+   !
+   ! ... broadcast eigenvectors and eigenvalues to all other processors
+diff --git a/PW/src/g_psi.f90 b/PW/src/g_psi.f90
+index d3f3afb8f..ef24ff6f3 100644
+--- a/PW/src/g_psi.f90
++++ b/PW/src/g_psi.f90
+@@ -12,6 +12,10 @@ subroutine g_psi (lda, n, m, npol, psi, e)
+   !---------------------------------------------------------------------
+   USE kinds
+   USE g_psi_mod, ONLY : h_diag, s_diag
++#if defined(__OPENMP_GPU)
++  USE omp_lib,       ONLY : omp_target_is_present, omp_get_default_device
++  USE iso_c_binding, ONLY : c_loc
++#endif
+   !
+   IMPLICIT NONE
+   !
+@@ -23,7 +27,7 @@ subroutine g_psi (lda, n, m, npol, psi, e)
+   !! number of bands
+   INTEGER, intent(in) :: npol
+   !! number of polarizations
+-  COMPLEX(DP), intent(inout) :: psi(lda, npol, m)
++  COMPLEX(DP), intent(inout), TARGET :: psi(lda, npol, m)
+   !! wavefunctions (psi)
+   REAL(DP), intent(in) :: e(m)
+   !! Kohn-Sham eigenvalues
+@@ -41,6 +45,25 @@ subroutine g_psi (lda, n, m, npol, psi, e)
+   !
+   call start_clock_gpu ('g_psi')
+   !
++#if defined(__OPENMP_GPU)
++  ! Lux: when psi is already on the device (Davidson), precondition it there
++  ! instead of on the host; otherwise fall through to the host loop below.
++  IF ( omp_target_is_present( c_loc(psi), omp_get_default_device() ) /= 0 ) THEN
++     !$omp target teams distribute parallel do collapse(3) private(x, denm) &
++     !$omp&   map(to:h_diag(1:n,1:npol), s_diag(1:n,1:npol))
++     do ipol=1,npol
++        do k = 1, m
++           do i = 1, n
++              x = (h_diag(i,ipol) - e(k)*s_diag(i,ipol))*scala
++              denm = 0.5_dp*(1.d0+x+sqrt(1.d0+(x-1)*(x-1.d0)))/scala
++              psi (i, ipol, k) = psi (i, ipol, k) * (1.0_dp / denm)  ! real recip.: no __divdc3 on device
++           enddo
++        enddo
++     enddo
++     call stop_clock ('g_psi')
++     RETURN
++  END IF
++#endif
+   !$acc parallel loop collapse(3) present(h_diag, s_diag, psi, e)
+   do ipol=1,npol
+      do k = 1, m
+diff --git a/PW/src/init_us_2.f90 b/PW/src/init_us_2.f90
+index 9c782b688..95b5514ab 100644
+--- a/PW/src/init_us_2.f90
++++ b/PW/src/init_us_2.f90
+@@ -9,6 +9,9 @@ MODULE uspp_init
+   !
+   PRIVATE
+   PUBLIC :: init_us_2, gen_us_dj, gen_us_dy
++#if defined(__OPENMP_GPU)
++  PUBLIC :: vkb_on_device
++#endif
+   !
+ CONTAINS
+   !
+@@ -48,6 +51,17 @@ CONTAINS
+     !
+     CALL start_clock( 'init_us_2' )
+     !
++#if defined(__OPENMP_GPU)
++    ! Lux: if vkb_ is mapped on the device, build it there and copy it back,
++    ! so the host copy (authoritative in the OpenMP build) stays valid.
++    IF ( nkb > 0 .AND. npw_ > 0 ) THEN
++     IF ( vkb_on_device( vkb_ ) ) THEN
++       CALL init_us_2_omp( npw_, igk_, q_, vkb_ )
++       CALL stop_clock( 'init_us_2' )
++       RETURN
++     END IF
++    END IF
++#endif
+     !$acc data present_or_copyin ( igk_(1:npw_) ) &
+     !$acc      present ( mill(:,:),g(:,:),eigts1(:,:),eigts2(:,:), eigts3(:,:) ) &
+     !$acc      present_or_copyout( vkb_(1:npwx,1:nkb) )
+@@ -68,6 +82,115 @@ CONTAINS
+     !
+   END SUBROUTINE init_us_2
+   !
++#if defined(__OPENMP_GPU)
++  !----------------------------------------------------------------------
++  LOGICAL FUNCTION vkb_on_device( vkb_ )
++    !----------------------------------------------------------------------
++    USE kinds,         ONLY : DP
++    USE omp_lib,       ONLY : omp_target_is_present, omp_get_default_device
++    USE iso_c_binding, ONLY : c_loc
++    IMPLICIT NONE
++    COMPLEX(DP), INTENT(IN), TARGET :: vkb_(:,:)
++    vkb_on_device = ( omp_target_is_present( c_loc(vkb_), omp_get_default_device() ) /= 0 )
++  END FUNCTION vkb_on_device
++  !
++  !----------------------------------------------------------------------
++  SUBROUTINE init_us_2_omp( npw_, igk_, q_, vkb_ )
++    !----------------------------------------------------------------------
++    !! Same result as init_us_2_acc. Y_lm(q+G) and the interpolated beta(|q+G|)
++    !! are computed on the host (cheap, once per type); the projectors with
++    !! structure factors for all atoms (the expensive part) on the device.
++    !! vkb_ must be mapped on the device; on return host and device agree.
++    !
++    USE kinds,        ONLY : DP
++    USE constants,    ONLY : tpi
++    USE ions_base,    ONLY : nat, ityp, tau
++    USE cell_base,    ONLY : tpiba
++    USE gvect,        ONLY : eigts1, eigts2, eigts3, mill, g
++    USE wvfct,        ONLY : npwx
++    USE uspp,         ONLY : nkb, nhtol, nhtolm, indv
++    USE uspp_param,   ONLY : lmaxkb, nbetam, nhm, nh, nsp
++    USE beta_mod,     ONLY : interp_beta
++    !
++    IMPLICIT NONE
++    !
++    INTEGER, INTENT(IN) :: npw_
++    INTEGER, INTENT(IN) :: igk_(npw_)
++    REAL(DP), INTENT(IN) :: q_(3)
++    COMPLEX(DP), INTENT(INOUT) :: vkb_(npwx,nkb)
++    !
++    INTEGER :: ig, na, nt, ih, jkb, lmx, l
++    REAL(DP) :: arg
++    INTEGER,     ALLOCATABLE :: mk(:,:), ofs(:)
++    REAL(DP),    ALLOCATABLE :: gk(:,:), qg(:), ylm(:,:), vq(:,:), vqa(:,:,:)
++    COMPLEX(DP), ALLOCATABLE :: phase(:)
++    COMPLEX(DP) :: prefl(0:3)
++    !
++    IF ( lmaxkb < 0 ) RETURN
++    lmx = (lmaxkb+1)**2
++    ALLOCATE( gk(3,npw_), qg(npw_), ylm(npw_,lmx), vq(npw_,nbetam), &
++              vqa(npw_,nbetam,nsp), mk(3,npw_), ofs(nat), phase(nat) )
++    !
++    DO ig = 1, npw_
++       gk(:,ig) = q_(:) + g(:,igk_(ig))
++       qg(ig)   = SUM( gk(:,ig)**2 )
++       mk(:,ig) = mill(:,igk_(ig))
++    END DO
++    CALL ylmr2( lmx, npw_, gk, qg, ylm )
++    qg(:) = SQRT( qg(:) ) * tpiba
++    DO nt = 1, nsp
++       CALL interp_beta( nt, npw_, qg, vq )
++       vqa(:,:,nt) = vq(:,:)
++    END DO
++    !
++    ! same projector ordering as init_us_2_acc: all atoms of type 1, then type 2...
++    jkb = 0
++    DO nt = 1, nsp
++       DO na = 1, nat
++          IF ( ityp(na) == nt ) THEN
++             ofs(na) = jkb
++             jkb = jkb + nh(nt)
++          END IF
++       END DO
++    END DO
++    DO na = 1, nat
++       arg = SUM( q_(:) * tau(:,na) ) * tpi
++       phase(na) = CMPLX( COS(arg), -SIN(arg), KIND=DP )
++    END DO
++    prefl = [ (1.0_DP,0.0_DP), (0.0_DP,-1.0_DP), (-1.0_DP,0.0_DP), (0.0_DP,1.0_DP) ] ! (-i)^l
++    !
++    !$omp target data map(to:ylm, vqa, mk, ofs, phase, prefl, ityp, nh, nhtol, nhtolm, indv, &
++    !$omp&                   eigts1, eigts2, eigts3)
++    !$omp target teams distribute parallel do collapse(3) private(nt, l)
++    DO na = 1, nat
++       DO ih = 1, nhm
++          DO ig = 1, npw_
++             nt = ityp(na)
++             IF ( ih <= nh(nt) ) THEN
++                l = MOD( nhtol(ih,nt), 4 )
++                vkb_(ig, ofs(na)+ih) = ylm(ig, nhtolm(ih,nt)) * vqa(ig, indv(ih,nt), nt) * &
++                     eigts1(mk(1,ig),na) * eigts2(mk(2,ig),na) * eigts3(mk(3,ig),na) * &
++                     phase(na) * prefl(l)
++             END IF
++          END DO
++       END DO
++    END DO
++    IF ( npw_ < npwx ) THEN
++       !$omp target teams distribute parallel do collapse(2)
++       DO jkb = 1, nkb
++          DO ig = npw_+1, npwx
++             vkb_(ig,jkb) = (0.0_DP, 0.0_DP)
++          END DO
++       END DO
++    END IF
++    !$omp end target data
++    !$omp target update from(vkb_)
++    !
++    DEALLOCATE( gk, qg, ylm, vq, vqa, mk, ofs, phase )
++    !
++  END SUBROUTINE init_us_2_omp
++#endif
++  !
+   !----------------------------------------------------------------------
+   SUBROUTINE gen_us_dj( ik, dvkb )
+     !----------------------------------------------------------------------
+diff --git a/PW/src/usnldiag.f90 b/PW/src/usnldiag.f90
+index 15fc2a12a..1a60dcc40 100644
+--- a/PW/src/usnldiag.f90
++++ b/PW/src/usnldiag.f90
+@@ -30,6 +30,9 @@ SUBROUTINE usnldiag (npw, npol, h_diag, s_diag)
+   USE uspp_param,       ONLY: upf, nh, nhm
+   USE noncollin_module, ONLY: noncolin, lspinorb
+   USE scf,              ONLY: v_of_0
++#if defined(__OPENMP_GPU)
++  USE uspp_init,        ONLY: vkb_on_device
++#endif
+   !
+   IMPLICIT NONE
+   !
+@@ -130,6 +133,16 @@ CONTAINS
+     !
+     IF ( nhm == 0 ) RETURN
+     !
++#if defined(__OPENMP_GPU)
++    ! Lux: vkb is current on the device (init_us_2 keeps host and device equal);
++    ! do the npw x nat x nh^2 sum there, return h_diag/s_diag to the host.
++    IF ( npw > 0 ) THEN
++       IF ( vkb_on_device( vkb ) ) THEN
++          CALL usnldiag_k_omp ( )
++          RETURN
++       END IF
++    END IF
++#endif
+     !$acc data present ( vkb, deeq, qq_at )
+     ALLOCATE( pr1(nhm,nhm), pr2(nhm,nhm) )
+     DO nt = 1, ntyp
+@@ -170,4 +183,46 @@ CONTAINS
+     !
+   END SUBROUTINE usnldiag_k
+   !
++#if defined(__OPENMP_GPU)
++  !-----------------------------------------------------------------------
++  SUBROUTINE usnldiag_k_omp ( )
++    !-----------------------------------------------------------------------
++    !! Same sums as usnldiag_k, on the device.
++    REAL(DP), ALLOCATABLE :: pr1(:,:,:), pr2(:,:,:)
++    REAL(DP) :: ar, hs, ss
++    INTEGER :: ig, ih, jh, na, nt, nhnt, offset
++    !
++    ALLOCATE( pr1(nhm,nhm,nat), pr2(nhm,nhm,nat) )
++    DO na = 1, nat
++       pr1(:,:,na) = deeq(1:nhm, 1:nhm, na, current_spin)
++       pr2(:,:,na) = qq_at(1:nhm, 1:nhm, na)
++    END DO
++    !$omp target teams distribute parallel do private(hs, ss, ar, nt, na, nhnt, offset, ih, jh) &
++    !$omp&   map(to: pr1, pr2, ityp, nh, ofsbeta) map(tofrom: h_diag(1:npw,1), s_diag(1:npw,1))
++    DO ig = 1, npw
++       hs = 0.0_DP
++       ss = 0.0_DP
++       DO nt = 1, ntyp
++          nhnt = nh(nt)
++          DO na = 1, nat
++             IF ( ityp(na) == nt ) THEN
++                offset = ofsbeta(na)
++                DO ih = 1, nhnt
++                   DO jh = 1, nhnt
++                      ar = DBLE( vkb(ig, offset+ih) * CONJG( vkb(ig, offset+jh) ) )
++                      hs = hs + pr1(ih,jh,na) * ar
++                      ss = ss + pr2(ih,jh,na) * ar
++                   END DO
++                END DO
++             END IF
++          END DO
++       END DO
++       h_diag(ig,1) = h_diag(ig,1) + hs
++       s_diag(ig,1) = s_diag(ig,1) + ss
++    END DO
++    DEALLOCATE( pr2, pr1 )
++    !
++  END SUBROUTINE usnldiag_k_omp
++#endif
++  !
+ END SUBROUTINE usnldiag
