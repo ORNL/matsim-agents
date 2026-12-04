@@ -202,6 +202,8 @@ log "Installing frozen HydraGNN and matsim-agents"
 "${PYTHON}" -m pip install --no-build-isolation --upgrade-strategy only-if-needed "${MATSIM_DIR}[${MATSIM_EXTRAS}]"
 "${PYTHON}" -m pip install --upgrade-strategy only-if-needed hf_transfer
 "${PYTHON}" -m pip check
+"${PYTHON}" "${MATSIM_DIR}/deployments/common/setup/check-runtime-dependencies.py" \
+    "matsim-agents[${MATSIM_EXTRAS}]" hydragnn
 "${PYTHON}" -c "import hydragnn, matsim_agents, torch; print('verified', torch.__version__)"
 "${PYTHON}" - <<PYEOF
 import ase, e3nn, numpy, scipy
