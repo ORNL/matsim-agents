@@ -28,6 +28,9 @@ dependencies = [
     "langgraph>=0.2.40",
     "langchain-core>=0.3.0",
     "pydantic>=2.7",
+    # Imported at module level by science/defects, structures and thermodynamics; was undeclared.
+    # 2026.10.24 is the release the Lux W-alloy campaign was run with (Python 3.11, numpy 2.4.6).
+    "pymatgen>=2026.10.24",
     # Keep the scientific ABI aligned with HydraGNN main. Its compiled PyG
     # extensions and FairChem/UMA integration are qualified against this pair.
     "ase==3.29.0",

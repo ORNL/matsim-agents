@@ -110,6 +110,14 @@ Everything lands under `.hpc-build/frontier/openmc/` (Git-ignored):
 
 The wrapper pins the Cray GCC 12.3 compilers (the system g++ 7.5 cannot build OpenMC) and HDF5 1.14.3.9, sets the runtime library path, `PIP_CERT` and `XALT_EXECUTABLE_TRACKING=no`, then calls the common script. Set `OPENMC_DATA_DIR` to reuse an existing 3.4 GB data directory. The venv holds only OpenMC and its dependencies; to run the tests in it, add the project with `pip install -e .` after activating `activate.sh`.
 
+### Lux
+
+`deployments/lux/setup/build-openmc-lux.sh` mirrors the Frontier wrapper: it confines everything to
+`.hpc-build/lux/openmc/` (`src/`, `venv/`, `data/`, `activate.sh`) and calls the common script with the Lux GCC 14.4.0
+toolchain (`/sw/lux/gcc/14.4.0/bin`) when present. **It has not been run on Lux.** The HDF5 prefix is a site fact
+that is not guessed: set `OPENMC_HDF5_ROOT` (from `module avail hdf5`) and `OPENMC_BASE_PYTHON` (Python >= 3.11).
+Treat the first Lux build as unvalidated until the Co-59 activation check in the common script passes there.
+
 ### Other systems
 
 ```bash

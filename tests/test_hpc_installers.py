@@ -1115,3 +1115,38 @@ def test_aurora_dependency_source_must_differ_from_hydragnn_checkout(
     assert (result.returncode != 0) is rejected, result.stderr
     if rejected:
         assert "must not be the selected HydraGNN checkout" in result.stderr
+
+
+LUX_SETUP = ROOT / "deployments/lux/setup"
+
+
+@pytest.mark.parametrize("name", ["build-spectra-pka-lux.sh", "build-openmc-lux.sh"])
+def test_lux_radiation_builders_parse_and_delegate_to_the_common_builder(name) -> None:
+    script = LUX_SETUP / name
+    assert os.access(script, os.X_OK)
+    subprocess.run(["bash", "-n", str(script)], check=True)
+    text = script.read_text(encoding="utf-8")
+    common = name.replace("-lux", "")
+    assert f'exec bash "${{SCRIPT_DIR}}/../../common/setup/{common}"' in text or (
+        f'bash "${{SCRIPT_DIR}}/../../common/setup/{common}"' in text
+    )
+    # A previously shipped wrapper ended in a truncated "bash x"; no line may be a bare placeholder.
+    assert not re.search(r"^(exec )?bash x$", text, re.MULTILINE)
+
+
+def test_spectra_pka_builder_reports_a_missing_compiler_before_cloning(tmp_path) -> None:
+    env = {
+        **os.environ,
+        "SPECTRA_PKA_FC": str(tmp_path / "no-such-gfortran"),
+        "SPECTRA_PKA_DIR": str(tmp_path / "src"),
+    }
+    result = subprocess.run(
+        ["bash", str(ROOT / "deployments/common/setup/build-spectra-pka.sh")],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "SPECTRA_PKA_FC" in result.stderr and "build-spectra-pka-lux.sh" in result.stderr
+    assert not (tmp_path / "src").exists()
