@@ -58,8 +58,11 @@ log "Installing HydraGNN and its ROCm/PyG/MPI dependencies first"
 
 PYTHON="${VENV_PATH}/bin/python"
 [[ -x "${PYTHON}" ]] || die "HydraGNN did not create ${VENV_PATH}"
-log "Pinning e3nn==${E3NN_VERSION}"
-"${PYTHON}" -m pip install "e3nn==${E3NN_VERSION}"
+# HydraGNN's installer installs scipy 1.15.0 and ase 3.26.0; matsim-agents is qualified on these.
+SCIPY_VERSION="${SCIPY_VERSION:-1.17.1}"
+ASE_VERSION="${ASE_VERSION:-3.29.0}"
+log "Pinning e3nn==${E3NN_VERSION} scipy==${SCIPY_VERSION} ase==${ASE_VERSION}"
+"${PYTHON}" -m pip install "e3nn==${E3NN_VERSION}" "scipy==${SCIPY_VERSION}" "ase==${ASE_VERSION}"
 case "$("${PYTHON}" -c 'import torch; print(torch.__version__)')" in
     "${TORCH_VERSION}"+rocm*) ;;
     *) die "torch is not ${TORCH_VERSION}+rocm*: the ROCm wheel index moved; set TORCH_VERSION or pin it" ;;
@@ -75,7 +78,12 @@ log "Installing HydraGNN and matsim-agents wheels into the same environment"
 "${PYTHON}" -m pip install --upgrade-strategy only-if-needed hf_transfer
 "${PYTHON}" -m pip check
 "${PYTHON}" -c "import hydragnn, matsim_agents, torch; print('verified', torch.__version__)"
-"${PYTHON}" -c "import e3nn; assert e3nn.__version__ == '${E3NN_VERSION}', e3nn.__version__"
+"${PYTHON}" - <<PYEOF
+import ase, e3nn, scipy
+want = {"e3nn": (e3nn, "${E3NN_VERSION}"), "scipy": (scipy, "${SCIPY_VERSION}"), "ase": (ase, "${ASE_VERSION}")}
+bad = {n: m.__version__ for n, (m, v) in want.items() if m.__version__ != v}
+assert not bad, f"version mismatch: {bad}"
+PYEOF
 if [[ "${INSTALL_UMA}" == "1" || "${INSTALL_MACE}" == "1" ]]; then
     die "UMA/MACE compatibility environments are not wired for Lux; this environment is HydraGNN only"
 fi
