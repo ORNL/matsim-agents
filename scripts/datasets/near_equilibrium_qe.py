@@ -16,7 +16,7 @@ pin down the curvature of the energy surface and labels them with Quantum ESPRES
 Subcommands::
 
     near_equilibrium_qe.py build   --element W --lattice bcc --a 3.18 --out DIR \
-                                   [--anchors trainset.extxyz]
+                                   [--anchors trainset.extxyz] [--rattle-kspacing 0.22]
     near_equilibrium_qe.py label   --structures DIR/structures.extxyz --qe-config qe.yaml \
                                    --workdir DIR/runs --slots 6 --ranks 16 [--gpu]
     near_equilibrium_qe.py collect --structures DIR/structures.extxyz --workdir DIR/runs \
@@ -33,7 +33,8 @@ GPU builds share results, plus the contents of ``pw_template``, the pseudopotent
 and the UPF files). Any other result is recomputed. ``collect`` attaches a result
 only when its structure fingerprint matches and all results share one settings
 fingerprint, so a rebuild with another lattice constant or seed cannot reuse stale labels.
-``build`` fixes the k-mesh of each frame from one k-spacing (one mesh per strained family).
+``build`` fixes the k-mesh of each frame from one k-spacing (one mesh per strained family;
+``--rattle-kspacing`` sets a separate one for the rattled supercells).
 """
 
 from __future__ import annotations
@@ -148,10 +149,14 @@ def build(args) -> list:
         frames += _anchor_frames(args.anchors, args.element, args.n_anchors, rng)
     # One mesh per family of strained cells (from the unstrained cell), so the k-mesh does
     # not jump along an EOS or strain series; anchors take their own.
+    # The rattled supercells may take a coarser spacing (--rattle-kspacing): their SCF and stress
+    # dominate the labelling cost, which grows with the number of k-points.
+    rattle_spacing = args.rattle_kspacing or args.kspacing
     for f in frames:
-        ref = sc if f.info["family"] == "rattle" else cell0
-        if f.info["family"] != "anchor":
-            f.info["kpts"] = " ".join(map(str, kmesh(ref, args.kspacing)))
+        if f.info["family"] == "rattle":
+            f.info["kpts"] = " ".join(map(str, kmesh(sc, rattle_spacing)))
+        elif f.info["family"] != "anchor":
+            f.info["kpts"] = " ".join(map(str, kmesh(cell0, args.kspacing)))
         else:
             f.info["kpts"] = " ".join(map(str, kmesh(f, args.kspacing)))
     for i, f in enumerate(frames):
@@ -259,7 +264,10 @@ def _launch(slot, args):
     if args.gpu:
         return ProcessLaunch(
             hosts=(host,),
-            devices=(slot,),
+            devices=tuple(
+                args.device_offset + slot * args.gpus_per_slot + i
+                for i in range(args.gpus_per_slot)
+            ),
             ranks_per_node=args.ranks,
             threads_per_rank=args.threads,
             node_devices=args.node_devices,
@@ -281,6 +289,10 @@ def label(args) -> int:
     base_cfg = QEBackendConfig(**load_yaml_mapping(args.qe_config))
     frames = read(args.structures, index=":", format="extxyz")
     frames = [f for f in frames if args.min_atoms <= len(f) <= args.max_atoms]
+    if args.frames:
+        frames = [f for f in frames if f.info["frame_id"] in set(args.frames)]
+    if args.gpu and args.device_offset + args.slots * args.gpus_per_slot > args.node_devices:
+        raise SystemExit(f"{args.slots} slots x {args.gpus_per_slot} GPUs > {args.node_devices}")
     workdir = Path(args.workdir).resolve()
     settings_sha = qe_settings_fingerprint(base_cfg)
     todo = [
@@ -423,6 +435,9 @@ def main(argv=None) -> int:
     b.add_argument("--anchors", default=None, help="Training-subset extxyz to draw anchors from")
     b.add_argument("--n-anchors", type=int, default=6)
     b.add_argument("--kspacing", type=float, default=0.11, help="1/Å, 2π included")
+    b.add_argument(
+        "--rattle-kspacing", type=float, default=None, help="k-spacing of the rattled supercells"
+    )
     b.add_argument("--seed", type=int, default=0)
     b.add_argument("--out", required=True, type=Path)
     lab = sub.add_parser("label")
@@ -434,6 +449,9 @@ def main(argv=None) -> int:
     lab.add_argument("--threads", type=int, default=1)
     lab.add_argument("--gpu", action="store_true")
     lab.add_argument("--node-devices", type=int, default=8)
+    lab.add_argument("--gpus-per-slot", type=int, default=1, help="GPUs per frame (--gpu)")
+    lab.add_argument("--device-offset", type=int, default=0, help="First GPU index (--gpu)")
+    lab.add_argument("--frames", nargs="+", default=None, help="Only these frame ids")
     lab.add_argument("--min-atoms", type=int, default=1)
     lab.add_argument("--max-atoms", type=int, default=10**6)
     lab.add_argument("--limit", type=int, default=None, help="Run at most this many frames")

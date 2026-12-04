@@ -20,16 +20,19 @@
 # A variant with supplement_repeat 0 trains on the subset only. Optional: NODEHEAD_EPOCHS (60),
 # NODEHEAD_LR (1e-4), NODEHEAD_BATCH (8), NODEHEAD_SEED (0), NODEHEAD_MAX_NEIGHBOURS (80),
 # NODEHEAD_HEAD_ACTIVATION / NODEHEAD_BACKBONE_ACTIVATION (silu), NODEHEAD_EVAL_ARGS (extra
-# mlip_physics_eval arguments). The trainer saves only at the end: size the epochs to the wall time.
+# mlip_physics_eval arguments), NODEHEAD_GATE ("W:bcc:3.165": extensivity gate and the subset's
+# test-split errors), NODEHEAD_EVAL_INIT=1 (evaluate NODEHEAD_INIT itself with the same settings,
+# as the baseline; the variant list may then be empty). Results go to NODEHEAD_OUT/eval-<name>/.
+# The trainer saves only at the end: size the epochs to the wall time.
 # =============================================================================
 set -euo pipefail
 REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
-[[ -f "${REPO}/pyproject.toml" ]] || { echo "run from the matsim-agents root" >&2; exit 2; }
+[[ -f "${REPO}/pyproject.toml" ]] || { echo "run from the repository root" >&2; exit 2; }
 cd "${REPO}"
 INIT=${NODEHEAD_INIT:?set NODEHEAD_INIT to the model logdir to continue}
 SUBSET=${NODEHEAD_SUBSET:?set NODEHEAD_SUBSET to the hydragnn_adios_subset output directory}
 OUT=${NODEHEAD_OUT:?set NODEHEAD_OUT}
-VARIANTS=${NODEHEAD_VARIANTS:?set NODEHEAD_VARIANTS, e.g. \"stress:1.0:0 supp:1.0:4\"}
+VARIANTS=${NODEHEAD_VARIANTS-}
 CRYSTALS=${NODEHEAD_EVAL_CRYSTALS:?set NODEHEAD_EVAL_CRYSTALS, e.g. \"W:bcc:3.184\"}
 SUPPLEMENT=${NODEHEAD_SUPPLEMENT:-}
 OFFSETS=${NODEHEAD_OFFSETS:-}
@@ -38,6 +41,8 @@ EPOCHS=${NODEHEAD_EPOCHS:-60}; LR=${NODEHEAD_LR:-1e-4}; BATCH=${NODEHEAD_BATCH:-
 SEED=${NODEHEAD_SEED:-0}; MAX_NEIGHBOURS=${NODEHEAD_MAX_NEIGHBOURS:-80}
 HEAD_ACT=${NODEHEAD_HEAD_ACTIVATION:-silu}; BACKBONE_ACT=${NODEHEAD_BACKBONE_ACTIVATION:-silu}
 read -r -a EVAL_EXTRA <<< "${NODEHEAD_EVAL_ARGS:-}"
+GATE=${NODEHEAD_GATE:-}; EVAL_INIT=${NODEHEAD_EVAL_INIT:-0}
+[[ -n "${VARIANTS}" || "${EVAL_INIT}" == 1 ]] || { echo "nothing to do: set NODEHEAD_VARIANTS" >&2; exit 2; }
 mkdir -p "${OUT}"
 
 source /sw/lux/init/profile
@@ -51,7 +56,30 @@ export MIOPEN_USER_DB_PATH=/tmp/miopen-${SLURM_JOB_ID:-local}; mkdir -p "${MIOPE
 PY="${REPO}/.venv/bin/python"
 
 echo "[Lux HydraGNN node-sum head] $(date) job ${SLURM_JOB_ID:-N/A} on $(hostname)"
-echo "init ${INIT}  variants ${VARIANTS}  epochs ${EPOCHS} lr ${LR}"
+echo "init ${INIT}  variants '${VARIANTS}'  epochs ${EPOCHS} lr ${LR}  eval_init ${EVAL_INIT}"
+
+evaluate() {  # evaluate NAME LOGDIR: extensivity gate + subset test split, then the physics eval
+  local name=$1 model=$2 dest=${OUT}/eval-$1
+  mkdir -p "${dest}"
+  if [[ -n "${GATE}" ]]; then
+    local gel glat ga
+    IFS=: read -r gel glat ga <<< "${GATE}"
+    srun -N 1 -n 1 -c 8 --gpus=0 --exact \
+      "${PY}" scripts/diagnostics/hydragnn_extensivity_gate.py --logdir "${model}" \
+        --element "${gel}" --lattice "${glat}" --a "${ga}" \
+        --test-split "${SUBSET}/testset.extxyz" --out "${dest}/extensivity-gate.json" \
+        > "${dest}/gate.log" 2>&1 || return 1
+  fi
+  printf 'mlip:\n  backend: hydragnn\n  logdir: %s\n  device: cpu\n  precision: fp64\n  max_neighbours: %s\n' \
+    "${model}" "${MAX_NEIGHBOURS}" > "${dest}/mlip-eval.yaml"
+  local cargs=() ref=()
+  for c in ${CRYSTALS}; do cargs+=(--crystal "${c}"); done
+  [[ -n "${REFERENCE}" ]] && ref=(--reference "${REFERENCE}")
+  srun -N 1 -n 1 -c 8 --gpus=0 --exact \
+    "${PY}" scripts/diagnostics/mlip_physics_eval.py --mlip-config "${dest}/mlip-eval.yaml" \
+      "${cargs[@]}" "${ref[@]}" --out "${dest}/physics-eval.json" "${EVAL_EXTRA[@]}" \
+      > "${dest}/eval.log" 2>&1
+}
 
 variant() {  # variant NAME STRESS_WEIGHT REPEAT
   local name=$1 sw=$2 rep=$3 model=${OUT}/model-$1
@@ -61,7 +89,7 @@ variant() {  # variant NAME STRESS_WEIGHT REPEAT
     for f in ${SUPPLEMENT}; do supp+=(--supplement-dataset "${f}"); done
     supp+=(--supplement-offsets "${OFFSETS}" --supplement-repeat "${rep}")
   fi
-  srun -N 1 -n 1 -c 16 --gpus-per-task=1 --exact \
+  srun -N 1 -n 1 -c 8 --gpus-per-task=1 --exact \
     "${PY}" -m matsim_agents.backends.mlip.training.finetune_hydragnn_newhead \
       --dataset "${SUBSET}/trainset.extxyz" --validation-dataset "${SUBSET}/valset.extxyz" \
       --energy-labels pretraining --readout node_sum --strategy unfrozen \
@@ -70,24 +98,14 @@ variant() {  # variant NAME STRESS_WEIGHT REPEAT
       --gfm-logdir "${INIT}" --output-dir "${model}" \
       --epochs "${EPOCHS}" --lr "${LR}" --batch-size "${BATCH}" --seed "${SEED}" \
       --stress-weight "${sw}" "${supp[@]}" > "${OUT}/train-${name}.log" 2>&1 || return 1
-  cat > "${model}/mlip-eval.yaml" <<EOF
-mlip:
-  backend: hydragnn
-  logdir: ${model}
-  device: cpu
-  precision: fp64
-  max_neighbours: ${MAX_NEIGHBOURS}
-EOF
-  local cargs=() ref=()
-  for c in ${CRYSTALS}; do cargs+=(--crystal "${c}"); done
-  [[ -n "${REFERENCE}" ]] && ref=(--reference "${REFERENCE}")
-  srun -N 1 -n 1 -c 16 --gpus=0 --exact \
-    "${PY}" scripts/diagnostics/mlip_physics_eval.py --mlip-config "${model}/mlip-eval.yaml" \
-      "${cargs[@]}" "${ref[@]}" --out "${model}/physics-eval.json" "${EVAL_EXTRA[@]}" \
-      > "${OUT}/eval-${name}.log" 2>&1
+  evaluate "${name}" "${model}"
 }
 
 declare -A PIDS=()
+if [[ "${EVAL_INIT}" == 1 ]]; then
+  evaluate init "${INIT}" &
+  PIDS[init]=$!
+fi
 for v in ${VARIANTS}; do
   IFS=: read -r name sw rep <<< "${v}"
   variant "${name}" "${sw}" "${rep}" &

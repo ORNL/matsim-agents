@@ -24,8 +24,8 @@ def _load(rel, name):
 nq = _load("scripts/datasets/near_equilibrium_qe.py", "near_equilibrium_qe")
 
 
-def _build(tmp_path, a=3.18, seed=0):
-    out = tmp_path / f"build-{a}-{seed}"
+def _build(tmp_path, a=3.18, seed=0, extra=()):
+    out = tmp_path / f"build-{a}-{seed}-{len(extra)}"
     assert (
         nq.main(
             [
@@ -46,6 +46,7 @@ def _build(tmp_path, a=3.18, seed=0):
                 "1",
                 "--out",
                 str(out),
+                *extra,
             ]
         )
         == 0
@@ -136,6 +137,23 @@ def test_collect_treats_results_without_a_settings_fingerprint_as_stale(tmp_path
     assert len(read(out, index=":")) == len(frames) - 1
 
 
+def test_rattle_kspacing_changes_only_the_rattled_supercells(tmp_path):
+    from ase.io import read
+
+    default = read(_build(tmp_path), index=":")
+    coarse = read(_build(tmp_path, extra=("--rattle-kspacing", "0.3")), index=":")
+    assert [f.info["frame_id"] for f in default] == [f.info["frame_id"] for f in coarse]
+    for d, c in zip(default, coarse, strict=True):
+        assert np.array_equal(d.positions, c.positions)
+        if d.info["family"] == "rattle":
+            # 2x2x2 supercell of a = 3.18 A: |b| = 2 pi / 6.36 = 0.988/A -> ceil(0.988 / 0.3) = 4
+            assert list(nq._frame_kpts(c)) == [4, 4, 4]
+            assert list(nq._frame_kpts(d)) == [9, 9, 9]
+            assert nq.structure_fingerprint(d) != nq.structure_fingerprint(c)
+        else:
+            assert nq.structure_fingerprint(d) == nq.structure_fingerprint(c)
+
+
 def test_structure_fingerprint_changes_with_the_lattice_constant(tmp_path):
     from ase.io import read
 
@@ -217,6 +235,9 @@ def test_label_reruns_failed_and_stale_frames(tmp_path, monkeypatch):
         ranks=1,
         threads=1,
         node_devices=8,
+        gpus_per_slot=1,
+        device_offset=0,
+        frames=None,
     )
     assert nq.label(args) == 0
     assert sorted(ran) == sorted(f.info["frame_id"] for f in frames[1:])
@@ -274,9 +295,9 @@ def test_collect_refuses_mixed_qe_settings(tmp_path):
 
 def test_lux_job_reports_cpu_labelling_failures():
     text = (ROOT / "deployments/lux/jobs/job-near-eq-qe-lux.sh").read_text()
-    cpu = re.search(r"\n\(\n(.*?)\n\) >", text, re.S).group(1)
+    cpu = re.search(r"\nrun_cpu\(\) \{.*?\n(.*?)\n\}\n", text, re.S).group(1)
     assert "|| true" not in cpu
-    assert "|| cpu_rc=1" in cpu and 'exit "${cpu_rc}"' in cpu
+    assert "|| st=1" in cpu and 'return "${st}"' in cpu
     assert 'wait "${cpu_pid}" || rc=1' in text
 
 
