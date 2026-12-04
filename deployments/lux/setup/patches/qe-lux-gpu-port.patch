@@ -436,7 +436,7 @@ index 674eec3bb..7b0a8385e 100644
    !
    ! ... broadcast eigenvectors and eigenvalues to all other processors
 diff --git a/PW/src/g_psi.f90 b/PW/src/g_psi.f90
-index d3f3afb8f..ef24ff6f3 100644
+index d3f3afb8f..87f93cb04 100644
 --- a/PW/src/g_psi.f90
 +++ b/PW/src/g_psi.f90
 @@ -12,6 +12,10 @@ subroutine g_psi (lda, n, m, npol, psi, e)
@@ -468,7 +468,7 @@ index d3f3afb8f..ef24ff6f3 100644
 +  ! instead of on the host; otherwise fall through to the host loop below.
 +  IF ( omp_target_is_present( c_loc(psi), omp_get_default_device() ) /= 0 ) THEN
 +     !$omp target teams distribute parallel do collapse(3) private(x, denm) &
-+     !$omp&   map(to:h_diag(1:n,1:npol), s_diag(1:n,1:npol))
++     !$omp&   map(to:h_diag, s_diag)  ! whole arrays: (1:n,1:npol) is not contiguous when npol=2
 +     do ipol=1,npol
 +        do k = 1, m
 +           do i = 1, n
