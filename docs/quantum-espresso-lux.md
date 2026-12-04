@@ -119,6 +119,15 @@ remain installed.
   code and the reference for checking GPU results. It is built with OpenMP
   threads and ScaLAPACK (`amdscalapack`) by default; `QE_CPU_OPENMP=0
   QE_CPU_SCALAPACK=0` gives the MPI-only build the validation below used.
+  Its modulefile sets `OMPI_MPI_THREAD_LEVEL=serialized`. Without it, runs that
+  use ScaLAPACK finish their calculation but abort in `MPI_Finalize` (exit 134,
+  assertion in `mca_pml_ucx_cleanup`). QE requests `MPI_THREAD_MULTIPLE`, which
+  turns on Open MPI's locks. Open MPI 5.0.10's `pml/ucx` then clears the Fortran
+  handles of requests from Fortran `MPI_ISEND` (LAXlib's matrix redistribution)
+  after it has destroyed their table. QE calls MPI from threads only inside
+  `!$omp single`, so `serialized` is enough.
+  `validation/harness/cpu-thread-level-check.sh` reproduces the abort and checks
+  the setting.
 
 ## Toolchain (pinned)
 
@@ -416,6 +425,7 @@ the build's modules and run them with `srun`; they need no GPU:
 ```bash
 module load rocm/7.2.4 amd-llvm/7.2.4 openmpi/5.0.10 amdfftw/5.3 amdblis/5.3 amdlibflame/5.3 amdscalapack/5.3
 export OMP_NUM_THREADS=1   # the CPU build is threaded; set threads per rank explicitly
+export OMPI_MPI_THREAD_LEVEL=serialized   # avoids the MPI_Finalize abort (see CPU build above)
 CPU_BIN="$PROJECT_ROOT/external/quantum-espresso/lux/install-cpu/bin"
 srun -n 1 "$CPU_BIN/q2r.x" -in q2r.in
 srun -n 4 "$CPU_BIN/epw.x" -nk 4 -in epw.in
