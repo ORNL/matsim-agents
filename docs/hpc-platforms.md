@@ -72,6 +72,15 @@ Highlights:
 - CPU companion build: [deployments/lux/setup/build-qe-cpu-lux.sh](../deployments/lux/setup/build-qe-cpu-lux.sh)
 - Launcher: [deployments/lux/launchers/run-pw-gpu-lux.sh](../deployments/lux/launchers/run-pw-gpu-lux.sh)
   (finds `pw.x` under `install-gpu/bin`, else the newest `release/*-gpu-*/bin`)
+- Python environment: `bash deployments/lux/setup/install.sh` builds `.venv` (HydraGNN only; no MACE
+  or UMA). The model source is the frozen HydraGNN commit `81d5b883` from
+  [hydragnn-frozen-source.md](hydragnn-frozen-source.md), cloned to `HydraGNN-e4b-frozen-81d5b883`.
+  The frozen commit has no `scripts/hpc/`, so the installer recipes come from a second checkout,
+  `ORNL/HydraGNN` main pinned to `257e8dd` (`HYDRAGNN_INSTALLER_REF`); each checkout must resolve
+  to its pin. Versions: `ROCM_VARIANT=rocm714` (default; `rocm72` also available), torch
+  `2.15.0+rocm7.14`, e3nn 0.5.1, scipy 1.17.1, ase 3.29.0, numpy 2.4.6, each verified at the end.
+  Lux compute nodes have no outbound network, so run the installer on a login node (or pre-download
+  packages); a `salloc` job stalls on `conda.anaconda.org`.
 - Runtime integration: `lux` is a resource preset (8 devices per node, `ROCR_VISIBLE_DEVICES`
   masks); step wrappers `_qe-step-lux.sh` (pw.x) and `_qe-neb-step-lux.sh` (neb.x launcher prefix);
   active-learning orchestrator `run-active-learning-lux.sh` with
