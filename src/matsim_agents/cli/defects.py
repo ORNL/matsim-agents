@@ -6,10 +6,16 @@ from pathlib import Path
 
 import typer
 
-from matsim_agents.cli._app import app, console
+from matsim_agents.cli._app import app, console, fail
 
 defects_app = typer.Typer(add_completion=False, help="Assess classified point-defect evidence.")
 app.add_typer(defects_app, name="defects")
+
+catalog_app = typer.Typer(
+    add_completion=False,
+    help="Build a catalog of point defects and small clusters (exploratory, unrelaxed).",
+)
+defects_app.add_typer(catalog_app, name="catalog")
 
 
 @defects_app.command("formation-energy")
@@ -75,3 +81,58 @@ def finite_size_evidence(
         f"RMS={fit['rms_residual_eV']:.4g} eV; report {report['output_path']}",
         markup=False,
     )
+
+
+CATALOG_CONFIG = typer.Argument(..., exists=True, dir_okay=False, help="Catalog YAML config.")
+
+
+def _catalog_config(path: Path):
+    from pydantic import ValidationError
+
+    from matsim_agents.workflows.defect_catalog import load_catalog_config
+
+    try:
+        return load_catalog_config(path)
+    except (ValueError, ValidationError, OSError) as exc:
+        fail(f"{path}: {exc}")
+
+
+@catalog_app.command("plan")
+def catalog_plan(config: Path = CATALOG_CONFIG) -> None:
+    """Dry plan: list how many structures each defect family would produce."""
+    from matsim_agents.workflows.defect_catalog import plan_catalog
+
+    plan = plan_catalog(_catalog_config(config))
+    console.print(
+        f"{plan['n_entries']} structures on {plan['parent_id']} "
+        f"({plan['n_parent_atoms']} parent atoms); status={plan['status']}",
+        markup=False,
+    )
+    for family, count in plan["counts"].items():
+        console.print(f"  {family}: {count}", markup=False)
+    for item in plan["skipped"]:
+        console.print(f"  skipped {item['label']}: {item['reason']}", markup=False)
+    console.print("Nothing was written or relaxed.")
+
+
+@catalog_app.command("generate")
+def catalog_generate(
+    config: Path = CATALOG_CONFIG,
+    out: Path = typer.Option(..., "--out", help="Output directory (created)."),
+    relax: bool = typer.Option(
+        False, "--relax", help="Relax every structure with the config's MLIP and add energies."
+    ),
+) -> None:
+    """Write one extxyz per defect plus manifest.json; optionally relax with the MLIP."""
+    from matsim_agents.workflows.defect_catalog import generate_catalog, relax_catalog
+
+    cfg = _catalog_config(config)
+    if relax and cfg.relax is None:
+        fail(f"{config}: --relax needs a `relax:` block with an mlip configuration")
+    manifest = generate_catalog(cfg, out)
+    console.print(f"wrote {manifest}", markup=False)
+    if relax:
+        manifest = relax_catalog(cfg, out)
+        console.print(
+            f"relaxed; energies added to {manifest} (exploratory MLIP values)", markup=False
+        )
