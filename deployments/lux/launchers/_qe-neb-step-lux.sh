@@ -9,7 +9,7 @@
 #
 # Run inside a Slurm allocation, from the directory neb.x should run in. One srun step on one node.
 # Parallelise over NEB images with neb.x -ni (see docs/quantum-espresso-lux.md); GPU-aware MPI is off.
-# Environment: MATSIM_GPUS_PER_NODE (default 8), MATSIM_DEVICE_MASK, MATSIM_NODE_DEVICES,
+# Environment: MATSIM_DEVICES_PER_NODE (placement; falls back to MATSIM_GPUS_PER_NODE, default 8), MATSIM_DEVICE_MASK, MATSIM_NODE_DEVICES,
 # MATSIM_ASSIGNED_NODES, MATSIM_QE_GPU_TELEMETRY_DIR. Module overrides: see _lux-qe-env.sh.
 # =============================================================================
 
@@ -38,7 +38,7 @@ NODE_ARGS=()
 if [[ -n "${MATSIM_ASSIGNED_NODES:-}" ]]; then
   NODE_ARGS=(--nodelist "${MATSIM_ASSIGNED_NODES}")
 fi
-STEP_GPUS="${MATSIM_GPUS_PER_NODE:-8}"
+STEP_GPUS="${MATSIM_DEVICES_PER_NODE:-${MATSIM_GPUS_PER_NODE:-8}}"
 GPU_ARGS=(--gpus-per-node="${STEP_GPUS}" --gpu-bind=closest)
 STEP_ENV=()
 STEP_SHARE=(--exclusive)
