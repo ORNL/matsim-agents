@@ -22,6 +22,7 @@ ALLOWED = {
     "deployments/frontier/setup/install.sh",
     "deployments/aurora/setup/install.sh",
     "deployments/perlmutter/setup/install.sh",
+    "deployments/lux/setup/install.sh",
     "scripts/setup_env.sh",
 }
 

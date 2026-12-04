@@ -201,10 +201,19 @@ log "Installing frozen HydraGNN and matsim-agents"
 "${PYTHON}" -m pip install --upgrade-strategy only-if-needed "hatchling>=1.21"
 "${PYTHON}" -m pip install --no-build-isolation --upgrade-strategy only-if-needed "${MATSIM_DIR}[${MATSIM_EXTRAS}]"
 "${PYTHON}" -m pip install --upgrade-strategy only-if-needed hf_transfer
-"${PYTHON}" -m pip check
+# The frozen HydraGNN's own metadata pins an older stack (numpy 1.26.4, torch 2.8.0, scipy 1.14.1,
+# torch_geometric 2.6.1, ...), so a strict `pip check` always reports it. Those pins are overridden on
+# purpose (see the package pins above); the checks below verify what matters.
+"${PYTHON}" -m pip check || log "pip check reports the frozen HydraGNN's old pins (expected); verifying selected packages instead"
 "${PYTHON}" "${MATSIM_DIR}/deployments/common/setup/check-runtime-dependencies.py" \
-    "matsim-agents[${MATSIM_EXTRAS}]" hydragnn
-"${PYTHON}" -c "import hydragnn, matsim_agents, torch; print('verified', torch.__version__)"
+    "matsim-agents[${MATSIM_EXTRAS}]"
+# The pip-installed hydragnn lacks subpackages without __init__.py (e.g. hydragnn.utils); jobs use the
+# pinned checkout on PYTHONPATH (deployments/common/hydragnn-env.sh), so verify the import that way.
+PYTHONPATH="${HYDRAGNN_DIR}${PYTHONPATH:+:${PYTHONPATH}}" "${PYTHON}" - <<PYEOF
+import hydragnn, matsim_agents, torch
+assert hydragnn.__file__.startswith("${HYDRAGNN_DIR}/"), hydragnn.__file__
+print("verified", torch.__version__, hydragnn.__file__)
+PYEOF
 "${PYTHON}" - <<PYEOF
 import ase, e3nn, numpy, scipy
 want = {"numpy": (numpy, "${NUMPY_VERSION}"), "e3nn": (e3nn, "${E3NN_VERSION}"),
@@ -213,6 +222,6 @@ bad = {n: m.__version__ for n, (m, v) in want.items() if m.__version__ != v}
 assert not bad, f"version mismatch: {bad}"
 PYEOF
 
-log "Complete. Activate with: source ${VENV_PATH}/bin/activate  (set MATSIM_PY=${VENV_PATH}/bin/python for campaigns)"
+log "Complete. Activate with: source activate ${VENV_PATH}  (after `module load miniforge3/26.3.2-3`; set MATSIM_PY=${VENV_PATH}/bin/python for campaigns)"
 log "HydraGNN source: ${HYDRAGNN_DIR} @ $(git -C "${HYDRAGNN_DIR}" rev-parse HEAD); export HYDRAGNN_ROOT=${HYDRAGNN_DIR} for job scripts"
 log "Then verify backends with: matsim-agents capabilities check"
