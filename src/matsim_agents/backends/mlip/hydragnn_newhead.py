@@ -329,9 +329,13 @@ def verify_ft_repo(ft_repo: str | Path | None = None) -> dict:
     except (subprocess.SubprocessError, OSError) as exc:
         raise ValueError(f"{repo} is not a readable git checkout ({exc}). {hint}") from exc
     if actual != pin["commit"]:
-        raise ValueError(f"fine-tuning repo {repo} is at {actual}, not the pinned {pin['commit']}. {hint}")
+        raise ValueError(
+            f"fine-tuning repo {repo} is at {actual}, not the pinned {pin['commit']}. {hint}"
+        )
     if dirty:
-        raise ValueError(f"fine-tuning repo {repo} has uncommitted changes to tracked files. {hint}")
+        raise ValueError(
+            f"fine-tuning repo {repo} has uncommitted changes to tracked files. {hint}"
+        )
     hashes = {}
     for name, expected in pin["files"].items():
         path = repo / name
@@ -339,7 +343,9 @@ def verify_ft_repo(ft_repo: str | Path | None = None) -> dict:
             raise FileNotFoundError(f"{path} not found. {hint}")
         hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
         if hashes[name] != expected:
-            raise ValueError(f"{path} has SHA-256 {hashes[name]}, not the pinned {expected}. {hint}")
+            raise ValueError(
+                f"{path} has SHA-256 {hashes[name]}, not the pinned {expected}. {hint}"
+            )
     return {"repository": pin["repository"], "commit": actual, "files": hashes}
 
 

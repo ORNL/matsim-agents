@@ -90,7 +90,6 @@ from matsim_agents.backends.mlip.hydragnn_newhead import (
     install_node_sum_head,
     keep_only_branch_7,
     load_update_model,
-    verify_ft_repo,
     newhead_activations,
     newhead_field,
     newhead_magnetic,
@@ -98,6 +97,7 @@ from matsim_agents.backends.mlip.hydragnn_newhead import (
     rebuild_single_head,
     set_backbone_activation,
     structure_energies,
+    verify_ft_repo,
 )
 from matsim_agents.backends.mlip.hydragnn_source import (
     verify_hydragnn_source,
