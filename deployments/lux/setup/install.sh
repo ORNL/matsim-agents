@@ -6,9 +6,15 @@ set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MATSIM_DIR="${MATSIM_DIR:-$(cd "${SCRIPT_DIR}/../../.." && pwd)}"
-HYDRAGNN_DIR="${HYDRAGNN_DIR:-$(dirname "${MATSIM_DIR}")/HydraGNN}"
-HYDRAGNN_REPO="${HYDRAGNN_REPO:-https://github.com/ORNL/HydraGNN.git}"
-HYDRAGNN_REF="${HYDRAGNN_REF:-main}"
+# Model source: the frozen HydraGNN commit required by docs/hydragnn-frozen-source.md. Do not change it
+# without the approval that document describes.
+HYDRAGNN_REPO="${HYDRAGNN_REPO:-https://github.com/allaffa/HydraGNN.git}"
+HYDRAGNN_REF="${HYDRAGNN_REF:-81d5b88304f20bb45c840571e2e26c490d1b19da}"
+HYDRAGNN_DIR="${HYDRAGNN_DIR:-$(dirname "${MATSIM_DIR}")/HydraGNN-e4b-frozen-81d5b883}"
+# Installer recipes only (the frozen commit has no scripts/hpc/): ORNL/HydraGNN main, pinned to a commit.
+HYDRAGNN_INSTALLER_REPO="${HYDRAGNN_INSTALLER_REPO:-https://github.com/ORNL/HydraGNN.git}"
+HYDRAGNN_INSTALLER_REF="${HYDRAGNN_INSTALLER_REF:-257e8dddb8e9d952164687ff5a123f9c77a91557}"
+HYDRAGNN_INSTALLER_DIR="${HYDRAGNN_INSTALLER_DIR:-$(dirname "${MATSIM_DIR}")/HydraGNN-installer-${HYDRAGNN_INSTALLER_REF:0:8}}"
 INSTALL_ROOT="${INSTALL_ROOT:-${MATSIM_DIR}/.hpc-build/lux}"
 VENV_PATH="${VENV_PATH:-${MATSIM_DIR}/.venv}"
 MATSIM_EXTRAS="${MATSIM_EXTRAS:-hydragnn,dev,openai,ollama,anthropic,huggingface}"
@@ -32,18 +38,24 @@ die() { printf '\033[1;31m[lux-install]\033[0m %s\n' "$*" >&2; exit 1; }
 [[ -f "${MATSIM_DIR}/pyproject.toml" ]] || die "matsim-agents checkout not found: ${MATSIM_DIR}"
 command -v git >/dev/null || die "git is required"
 
-if [[ ! -d "${HYDRAGNN_DIR}/.git" ]]; then
-    log "Cloning HydraGNN ${HYDRAGNN_REF} into ${HYDRAGNN_DIR}"
-    git clone --branch "${HYDRAGNN_REF}" "${HYDRAGNN_REPO}" "${HYDRAGNN_DIR}"
-else
-    git -C "${HYDRAGNN_DIR}" diff --quiet && git -C "${HYDRAGNN_DIR}" diff --cached --quiet \
-        || die "HydraGNN checkout has local changes: ${HYDRAGNN_DIR}"
-    log "Updating HydraGNN checkout to ${HYDRAGNN_REF}"
-    git -C "${HYDRAGNN_DIR}" fetch origin "${HYDRAGNN_REF}"
-    git -C "${HYDRAGNN_DIR}" checkout --detach FETCH_HEAD
-fi
+checkout_pinned() {  # <dir> <repo> <ref>: clone if absent, then detach at exactly <ref>
+    local dir="$1" repo="$2" ref="$3"
+    if [[ ! -d "${dir}/.git" ]]; then
+        log "Cloning ${repo} into ${dir}"
+        git clone --no-checkout "${repo}" "${dir}"
+    else
+        git -C "${dir}" diff --quiet && git -C "${dir}" diff --cached --quiet \
+            || die "checkout has local changes: ${dir}"
+    fi
+    git -C "${dir}" cat-file -e "${ref}^{commit}" 2>/dev/null || git -C "${dir}" fetch origin "${ref}"
+    git -C "${dir}" checkout --detach "${ref}"
+    [[ "$(git -C "${dir}" rev-parse HEAD)" == "${ref}" ]] || die "${dir} is not at ${ref}; refusing to continue"
+}
+checkout_pinned "${HYDRAGNN_DIR}" "${HYDRAGNN_REPO}" "${HYDRAGNN_REF}"
+checkout_pinned "${HYDRAGNN_INSTALLER_DIR}" "${HYDRAGNN_INSTALLER_REPO}" "${HYDRAGNN_INSTALLER_REF}"
+log "HydraGNN model source ${HYDRAGNN_REF}; installer recipes ${HYDRAGNN_INSTALLER_REF}"
 
-HYDRAGNN_INSTALLER="${HYDRAGNN_DIR}/scripts/hpc/olcf/lux/installation/install-${ROCM_VARIANT}.sh"
+HYDRAGNN_INSTALLER="${HYDRAGNN_INSTALLER_DIR}/scripts/hpc/olcf/lux/installation/install-${ROCM_VARIANT}.sh"
 [[ -f "${HYDRAGNN_INSTALLER}" ]] || die "HydraGNN Lux installer not found: ${HYDRAGNN_INSTALLER}"
 
 # HydraGNN's Lux script derives its build root from PWD, while VENV_PATH
@@ -67,7 +79,6 @@ case "$("${PYTHON}" -c 'import torch; print(torch.__version__)')" in
     "${TORCH_VERSION}"+rocm*) ;;
     *) die "torch is not ${TORCH_VERSION}+rocm*: the ROCm wheel index moved; set TORCH_VERSION or pin it" ;;
 esac
-[[ -x "${PYTHON}" ]] || die "HydraGNN did not create ${VENV_PATH}"
 log "Installing HydraGNN and matsim-agents wheels into the same environment"
 # --no-build-isolation: avoids pip's PEP 517 isolated build env, which needs
 # network/TLS to fetch build backends; those backends are pre-installed here
@@ -89,4 +100,5 @@ if [[ "${INSTALL_UMA}" == "1" || "${INSTALL_MACE}" == "1" ]]; then
 fi
 
 log "Complete. Activate with: source ${VENV_PATH}/bin/activate  (set MATSIM_PY=${VENV_PATH}/bin/python for campaigns)"
+log "HydraGNN source: ${HYDRAGNN_DIR} @ $(git -C "${HYDRAGNN_DIR}" rev-parse HEAD); export HYDRAGNN_ROOT=${HYDRAGNN_DIR} for job scripts"
 log "Then verify backends with: matsim-agents capabilities check"
