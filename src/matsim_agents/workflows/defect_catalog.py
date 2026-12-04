@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ase.io import write as ase_write
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -35,6 +35,16 @@ class CatalogRelaxSpec(BaseModel):
     fmax_eV_per_A: float = Field(0.05, gt=0, allow_inf_nan=False)
     max_steps: StrictInt = Field(300, ge=1)
     chemical_potentials_eV: dict[str, float] = Field(default_factory=dict)
+    # "manual": only chemical_potentials_eV (plus the host from the parent). "auto": also
+    # compute every other species' potential from a relaxed elemental reference cell.
+    references: Literal["manual", "auto"] = "manual"
+    # Optional structure files (any ASE format) replacing the ASE default elemental cell.
+    reference_structures: dict[str, str] = Field(default_factory=dict)
+    # Explicit reference choice for gas species under references=auto. "atom": isolated atom in
+    # a large cubic box; "molecule": the diatomic (H2) per atom; for monatomic He both are one
+    # atom. There is deliberately no default: an unlisted gas stays unresolved (null).
+    gas_references: dict[str, Literal["atom", "molecule"]] = Field(default_factory=dict)
+    gas_box_A: float = Field(15.0, gt=0, allow_inf_nan=False)
 
 
 class CatalogConfig(BaseModel):
@@ -198,8 +208,9 @@ def relax_catalog(config: CatalogConfig, out_dir: str | Path, *, calculators: An
     spec = config.relax
     cache = calculators if calculators is not None else CalculatorCache()
 
-    def relax(structure: Path, directory: Path):
+    def relax(structure: Path, directory: Path, **extra: Any):
         args = RelaxStructureInput(
+            **extra,
             structure_path=str(structure),
             output_dir=str(directory),
             mlip=spec.mlip,
@@ -212,8 +223,29 @@ def relax_catalog(config: CatalogConfig, out_dir: str | Path, *, calculators: An
     parent = relax(out / "parent.extxyz", out / "relaxed" / "parent")
     parent_composition = {s: int(n) for s, n in _count(_symbols(out / "parent.extxyz")).items()}
     host_potential = parent.final_energy_eV / sum(parent_composition.values())
-    potentials = {max(parent_composition, key=parent_composition.get): host_potential}
-    potentials.update(spec.chemical_potentials_eV)
+    host_symbol = max(parent_composition, key=parent_composition.get)
+    potentials = {host_symbol: host_potential}
+    provenance: dict[str, dict[str, Any]] = {
+        host_symbol: {
+            "source": "host_parent",
+            "energy_eV": parent.final_energy_eV,
+            "n_atoms": sum(parent_composition.values()),
+        }
+    }
+    if spec.references == "auto":
+        needed = sorted(
+            {s for e in manifest["entries"] for s in e["composition"]}
+            - set(potentials)
+            - set(spec.chemical_potentials_eV)
+        )
+        auto_mu, auto_prov = reference_potentials(
+            needed, spec, out, relax, _model_identifier(spec.mlip)
+        )
+        potentials.update(auto_mu)
+        provenance.update(auto_prov)
+    for species, value in spec.chemical_potentials_eV.items():
+        potentials[species] = value
+        provenance[species] = {"source": "manual_override"}
     manifest["parent_energy_eV"] = parent.final_energy_eV
     manifest["parent_relax_converged"] = parent.converged
     energies: dict[str, float] = {}
@@ -249,8 +281,79 @@ def relax_catalog(config: CatalogConfig, out_dir: str | Path, *, calculators: An
         "max_steps": spec.max_steps,
         "cell": "fixed",
         "chemical_potentials_eV": potentials,
+        "references": spec.references,
+        "chemical_potential_provenance": provenance,
     }
     return _write_manifest(out, manifest)
+
+
+def _gas_atoms(species: str, mode: str, box: float):
+    from ase import Atoms
+
+    if mode == "molecule" and species == "H":
+        return Atoms("H2", positions=[[0, 0, 0], [0.74, 0, 0]], cell=[box] * 3, pbc=True), 2
+    return Atoms(species, positions=[[0, 0, 0]], cell=[box] * 3, pbc=True), 1
+
+
+def reference_potentials(
+    species: list[str], spec: CatalogRelaxSpec, out: Path, relax: Any, calculator: str
+) -> tuple[dict[str, float], dict[str, dict[str, Any]]]:
+    """Per-atom energies of relaxed elemental reference cells, with provenance.
+
+    Solids use the ASE reference cell (or ``reference_structures``) with cell and positions
+    relaxed by the same MLIP; gases (He, H) follow ``gas_references`` (box, fixed cell) and
+    stay unresolved when no choice is given.
+    """
+    from ase.build import bulk
+    from ase.io import read
+    from ase.io import write as ase_write
+
+    gases = {"He", "H"}
+    potentials: dict[str, float] = {}
+    provenance: dict[str, dict[str, Any]] = {}
+    for symbol in species:
+        directory = out / "references" / symbol
+        directory.mkdir(parents=True, exist_ok=True)
+        info: dict[str, Any] = {"calculator": calculator}
+        try:
+            if symbol in spec.reference_structures:
+                atoms = read(spec.reference_structures[symbol])
+                info.update(
+                    source="reference_structure", structure=spec.reference_structures[symbol]
+                )
+                extra = {"relax_cell": True}
+            elif symbol in gases:
+                mode = spec.gas_references.get(symbol)
+                if mode is None:
+                    raise ValueError(
+                        f"gas {symbol}: no reference chosen; set relax.gas_references."
+                        f"{symbol} to 'atom' or 'molecule', or give chemical_potentials_eV"
+                    )
+                atoms, _ = _gas_atoms(symbol, mode, spec.gas_box_A)
+                info.update(source="gas_reference", gas_reference=mode, box_A=spec.gas_box_A)
+                extra = {}
+            else:
+                atoms = bulk(symbol)
+                info.update(source="elemental_reference", structure="ase.build.bulk default")
+                extra = {"relax_cell": True}
+            path = directory / "reference.extxyz"
+            ase_write(path, atoms, format="extxyz")
+            outcome = relax(path, out / "relaxed" / "references" / symbol, **extra)
+            if not outcome.converged:
+                raise ValueError(f"{symbol} reference relaxation did not converge")
+        except Exception as exc:  # unresolved, never a silent default
+            provenance[symbol] = {**info, "source": "unresolved", "reason": str(exc)}
+            continue
+        potentials[symbol] = outcome.final_energy_eV / len(atoms)
+        info.update(
+            reference_structure=str(path.relative_to(out)),
+            n_atoms=len(atoms),
+            energy_eV=outcome.final_energy_eV,
+            cell_relaxed=bool(extra),
+            relaxed_path=str(Path(outcome.optimized_structure_path).relative_to(out)),
+        )
+        provenance[symbol] = info
+    return potentials, provenance
 
 
 def _symbols(path: Path) -> list[str]:
@@ -279,6 +382,7 @@ __all__ = [
     "binding_energies",
     "formation_energy_eV",
     "generate_catalog",
+    "reference_potentials",
     "load_catalog_config",
     "plan_catalog",
     "read_manifest",

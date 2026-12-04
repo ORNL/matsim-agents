@@ -8,7 +8,7 @@ catalog:
   voids: {sizes: [9]}
   sia_dumbbells: {}
   sia_sites: {crowdion: true}
-  sia_clusters: {sizes: [2, 3, 4]}
+  sia_clusters: {sizes: [2, 3, 4], shells: [1, 2], fallback_shell: 3}  # I3/I4 at 1nn use the fallback rule
   loops: {radii_A: [4.0]}
   vi_pairs: {}
   solute_vacancy: {}
@@ -25,3 +25,7 @@ relax:
     hydragnn_root: ${HYDRAGNN_DIR}
     precision: fp32
     device: cuda
+  # Reference chemical potentials for Re/Os/He/H formation energies (computed with the same MLIP):
+  references: auto
+  gas_references: {He: atom, H: molecule}   # explicit; no default
+  # chemical_potentials_eV: {Re: -12.4}     # optional manual override
