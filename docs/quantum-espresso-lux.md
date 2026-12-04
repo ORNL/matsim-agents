@@ -89,8 +89,9 @@ frequencies, and Hubbard parameters agree with a CPU build of the same source
   sampled by `rocm-smi` was 17.5 % without the patch and 51.3 % with it.
 - GPU-aware MPI and batched FFTs are disabled. Spread work over GPUs with
   k-point pools or NEB images (see [Run](#run)).
-- There is no matsim-agents runtime integration (active-learning DFT step) for
-  Lux yet.
+- matsim-agents runtime pieces exist (`lux` resource preset, `_qe-step-lux.sh`,
+  `_qe-neb-step-lux.sh`, `run-active-learning-lux.sh`) but are tested with a stubbed
+  `srun` only, not yet on Lux hardware.
 
 Lux's user guide says MPI is not officially verified and recommends limiting
 MPI workloads to 16 nodes. Consult the

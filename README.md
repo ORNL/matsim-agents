@@ -105,8 +105,9 @@ stack through HydraGNN's official scripts:
 # Local workstation (CPU or single GPU)
 ./scripts/setup_env.sh
 
-# Frontier (OLCF), Aurora (ALCF), or Perlmutter (NERSC)
+# Frontier / Lux (OLCF), Aurora (ALCF), or Perlmutter (NERSC)
 bash deployments/frontier/setup/install.sh
+bash deployments/lux/setup/install.sh      # HydraGNN only, frozen source pin; ROCM_VARIANT=rocm72|rocm714
 bash deployments/aurora/setup/install.sh
 bash deployments/perlmutter/setup/install.sh
 ```

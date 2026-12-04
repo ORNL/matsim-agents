@@ -10,9 +10,10 @@ far tighter than the test suite's: the Hubbard code changes where sums are done,
 
 import re
 import sys
+import os
 from pathlib import Path
 
-FT = Path("/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests")
+FT = Path(os.environ.get("QE_LUX") or Path(os.environ.get("MATSIM_DIR") or Path(__file__).resolve().parents[4]) / "external/quantum-espresso/lux" / "feature-tests")
 QUANTITIES = [
     ("energy", re.compile(r"^!!?\s+total energy\s+=\s+(-?[\d.]+)", re.M), 2e-7),
     ("hubbard_energy", re.compile(r"Hubbard energy\s+=\s+(-?[\d.]+)"), 2e-7),

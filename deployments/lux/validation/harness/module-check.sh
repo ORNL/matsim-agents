@@ -5,9 +5,11 @@
 #SBATCH --gpus-per-node=1
 #SBATCH --time=00:15:00
 #SBATCH --job-name=qe-module-check
-#SBATCH --output=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests/module-check-%j.out
+#SBATCH --output=%x-%j.out
 # Si2 SCF through the generated GPU and CPU modulefiles (release 47ac73d3).
-L=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+L=${QE_LUX}
 module reset >/dev/null 2>&1
 module use ${L}/modulefiles
 for fl in gpu cpu; do

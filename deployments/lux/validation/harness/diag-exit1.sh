@@ -5,14 +5,16 @@
 #SBATCH --exclusive
 #SBATCH --time=00:45:00
 #SBATCH --job-name=qe-diag-exit1
-#SBATCH --output=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests/diag-exit1-%j.out
+#SBATCH --output=%x-%j.out
 # Follow-up on the two exit=1 cases of gport-neb (459791):
 #  si-vacancy: neb-si-vacancy.in stops after nstep_path=6 unconverged (neb.x STOP 1); rerun with 60 steps.
 #  hse-si222 with -nk 2: QE refuses stress for hybrids with pools (setup.f90); rerun without tstress.
 set -uo pipefail
-ROOT=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+ROOT=${QE_LUX}
 FT="${ROOT}/feature-tests"
-B=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/release/develop_omp5-gpu-47ac73d3/bin
+B=${QE_LUX}/release/develop_omp5-gpu-47ac73d3/bin
 export NEB_BIN="${B}/neb.x" RUN_SUFFIX=-diag
 bash "${FT}/run-neb.sh" gpu si-vacancy-conv "${FT}/neb-si-vacancy-conv.in" 1
 bash "${FT}/run-neb.sh" cpu si-vacancy-conv "${FT}/neb-si-vacancy-conv.in" 8

@@ -14,6 +14,7 @@ WRAPPERS = {
     "perlmutter-vasp": ("deployments/perlmutter/launchers/_vasp-step-perlmutter.sh", "CUDA"),
     "frontier-qe": ("deployments/frontier/launchers/_qe-step-frontier.sh", "ROCR"),
     "frontier-vasp": ("deployments/frontier/launchers/_vasp-step-frontier.sh", "ROCR"),
+    "lux-qe": ("deployments/lux/launchers/_qe-step-lux.sh", "ROCR"),
 }
 
 

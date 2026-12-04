@@ -2,7 +2,9 @@
 # Runs the pw.x -> ph.x chains of QE's phonon test suites with the GPU build or the CPU reference build.
 # usage (login node): SLURM_JOB_ID=<allocation> run-ph.sh <gpu|cpu> <list-file>   (list lines: <suite> <pw|ph> <input>)
 set -uo pipefail
-ROOT=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+ROOT=${QE_LUX}
 FT="${ROOT}/feature-tests"
 mode="$1"
 list="$2"

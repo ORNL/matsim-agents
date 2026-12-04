@@ -54,8 +54,8 @@ dependencies = [
 hydragnn = [
     # HydraGNN itself and compiled PyG extensions remain facility-installed;
     # Allow both supported Torch series, including Aurora's XPU pre-release.
-    "torch>=2.13.0.dev0,<2.15",
-    "torchvision>=0.28.0.dev0,<0.30",
+    "torch>=2.13.0.dev0,<2.16",
+    "torchvision>=0.28.0.dev0,<0.31",
     "e3nn==0.5.1",
     "torch-ema==0.3",
     "torchmetrics==1.4.0",

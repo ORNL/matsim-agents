@@ -89,9 +89,9 @@ def test_hydragnn_extra_accepts_supported_torch_and_aurora_prereleases() -> None
     with (ROOT / "pyproject.toml").open("rb") as stream:
         extras = tomllib.load(stream)["project"]["optional-dependencies"]["hydragnn"]
     requirements = {requirement.name: requirement for requirement in map(Requirement, extras)}
-    for version in ("2.13.0a0+gitcf30153", "2.13.0", "2.14.0"):
+    for version in ("2.13.0a0+gitcf30153", "2.13.0", "2.14.0", "2.15.0"):
         assert version in requirements["torch"].specifier
-    for version in ("2.12.0", "2.15.0"):
+    for version in ("2.12.0", "2.16.0"):
         assert version not in requirements["torch"].specifier
     for version in ("0.28.0a0", "0.28.0", "0.29.0"):
         assert version in requirements["torchvision"].specifier

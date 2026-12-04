@@ -5,13 +5,15 @@
 #SBATCH --gpus-per-node=1
 #SBATCH --time=00:45:00
 #SBATCH --job-name=qe-clean-recipe
-#SBATCH --output=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests/clean-recipe-%j.out
+#SBATCH --output=%x-%j.out
 
 # Builds pw.x, neb.x, and ph.x from scratch with the repository recipe into a separate prefix,
 # then checks one SCF, one NEB, and one phonon run with those executables.
 set -uo pipefail
-REPO=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents
-ROOT=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+REPO="${MATSIM_DIR}"
+ROOT=${QE_LUX}
 FT="${ROOT}/feature-tests"
 CLEAN="${ROOT}/clean-check"
 rm -rf "${CLEAN}"

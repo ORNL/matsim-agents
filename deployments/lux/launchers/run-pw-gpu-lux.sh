@@ -53,7 +53,17 @@ REPO="$(cd "${SCRIPT_DIR}/../../.." 2>/dev/null && pwd)"
 
 QE_EXE="${QE_EXE:-pw.x}"
 QE_PREFIX="${QE_PREFIX:-${REPO:+${REPO}/external/quantum-espresso/lux}}"
-PW_BIN="${PW_BIN:-${QE_PREFIX:+${QE_PREFIX}/install-gpu/bin/${QE_EXE}}}"
+if [[ -z "${PW_BIN:-}" && -n "${QE_PREFIX}" ]]; then
+  # Prefer an install-gpu tree; otherwise QE_RELEASE_DIR, else the most recently built release/*-gpu-* tree.
+  PW_BIN="${QE_PREFIX}/install-gpu/bin/${QE_EXE}"
+  if [[ ! -x "${PW_BIN}" ]]; then
+    [[ -n "${QE_RELEASE_DIR:-}" ]] && PW_BIN="${QE_PREFIX}/release/${QE_RELEASE_DIR}/bin/${QE_EXE}"
+    for _d in $(ls -dt "${QE_PREFIX}"/release/*-gpu-*/bin 2>/dev/null); do
+      [[ -n "${QE_RELEASE_DIR:-}" ]] && break
+      [[ -x "${_d}/${QE_EXE}" ]] && { PW_BIN="${_d}/${QE_EXE}"; break; }
+    done
+  fi
+fi
 ROCM_MODULE="${ROCM_MODULE:-rocm/7.2.4}"
 AMD_LLVM_MODULE="${AMD_LLVM_MODULE:-amd-llvm/7.2.4}"
 MPI_MODULE="${MPI_MODULE:-openmpi/5.0.10}"

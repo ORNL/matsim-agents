@@ -6,11 +6,13 @@
 #SBATCH --gpus-per-node=2
 #SBATCH --time=00:20:00
 #SBATCH --job-name=qe-feature-pools
-#SBATCH --output=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests/pools-%j.out
+#SBATCH --output=%x-%j.out
 
 # Runs representative feature tests with two k-point pools, one MPI rank per GPU.
 set -uo pipefail
-ROOT=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+ROOT=${QE_LUX}
 FT="${ROOT}/feature-tests"
 module reset
 module load rocm/7.2.4 amd-llvm/7.2.4 openmpi/5.0.10 amdfftw/5.3 amdblis/5.3 amdlibflame/5.3

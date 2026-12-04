@@ -2,7 +2,9 @@
 # Drives the feature tests from a login node, one Slurm step per test so a failing pw.x cannot cancel the sweep.
 # usage: run-tests.sh <gpu|cpu> <allocation-job-id> [list-file]   (list lines: <test-suite-dir> <input>)
 set -uo pipefail
-ROOT=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+ROOT=${QE_LUX}
 FT="${ROOT}/feature-tests"
 mode="$1"
 job="$2"

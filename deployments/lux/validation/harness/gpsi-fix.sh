@@ -5,11 +5,13 @@
 #SBATCH --exclusive
 #SBATCH --time=01:00:00
 #SBATCH --job-name=qe-gpsi-fix
-#SBATCH --output=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests/gpsi-fix-%j.out
+#SBATCH --output=%x-%j.out
 # g_psi npol=2 mapping fix: incremental pw.x build in port/build-gpu, then the 8 noncollinear/spin-orbit
 # cases that failed in 459788 plus 4 collinear controls; results in runs/gpu-gpsifix.
 set -uo pipefail
-L=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+L=${QE_LUX}
 FT="${L}/feature-tests"
 module reset > /dev/null 2>&1
 module load rocm/7.2.4 amd-llvm/7.2.4 openmpi/5.0.10 amdfftw/5.3 amdblis/5.3 amdlibflame/5.3

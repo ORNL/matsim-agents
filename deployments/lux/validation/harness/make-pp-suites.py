@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Writes pw.x -> pp.x/dos.x/projwfc.x/bands.x test chains and their step list (pp-tests.txt)."""
 
+import os
 from pathlib import Path
 
-FT = Path("/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests")
+FT = Path(os.environ.get("QE_LUX") or Path(os.environ.get("MATSIM_DIR") or Path(__file__).resolve().parents[4]) / "external/quantum-espresso/lux" / "feature-tests")
 PATH = """K_POINTS {tpiba_b}
  5
  0.0 0.0 0.0 6

@@ -4,9 +4,10 @@
 import ast
 import re
 import sys
+import os
 from pathlib import Path
 
-ROOT = Path("/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux")
+ROOT = Path(os.environ.get("QE_LUX") or Path(os.environ.get("MATSIM_DIR") or Path(__file__).resolve().parents[4]) / "external/quantum-espresso/lux")
 PROGRAMS = {"1": "pw", "2": "ph"}
 
 

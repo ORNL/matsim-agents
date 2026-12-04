@@ -5,13 +5,15 @@
 #SBATCH --gpus-per-node=1
 #SBATCH --time=01:00:00
 #SBATCH --job-name=qe-hub-stress-lr
-#SBATCH --output=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests/hub-stress-lr-%j.out
+#SBATCH --output=%x-%j.out
 
 # Validates the development GPU build (build-gpu/bin) with the Hubbard stress and the Hubbard
 # linear-response terms on the device: the 17 pw_lda+U inputs into runs/gpu-${1:-hubslr}, the hp.x suites
 # and the DFT+U phonon suites into runs/<tag>-gpu-${1:-hubslr}, each compared with the CPU build.
 set -uo pipefail
-FT=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+FT=${QE_LUX}/feature-tests
 export GPU_BIN="${GPU_BIN:-${FT}/../build-gpu/bin}" RUN_SUFFIX="-${1:-hubslr}"
 (cd "${GPU_BIN}" && sha256sum ./pw.x ./ph.x ./hp.x)
 rm -rf "${FT}"/runs/{hp,phtools}-gpu-${1:-hubslr} "${FT}"/runs/gpu-${1:-hubslr}
