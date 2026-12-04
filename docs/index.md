@@ -47,6 +47,7 @@ the framework.
 - [Reproducibility and random seeds](reproducibility.md)
 - [Evidence ledger](evidence-ledger.md)
 - [Evaluating fine-tuned MLIPs](mlip-evaluation.md)
+- [HydraGNN stress, elastic constants, phonons and QHA](hydragnn-stress-and-phonons.md): analytic stress, stress training, physics evaluation and the W-alloy findings
 
 ## 5. Configure LLMs
 

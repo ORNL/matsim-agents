@@ -1,0 +1,353 @@
+"""Near-equilibrium DFT dataset for elastic, phonon and QHA fitting of an MLIP.
+
+The OMat24 frames of the refractory metals sample expanded and hot structures but hardly
+any compressed or near-equilibrium cells and carry no stress. This builds the cells that
+pin down the curvature of the energy surface and labels them with Quantum ESPRESSO
+(energy, forces and stress) through the engine's ``QEBackend``:
+
+* ``eos``      -- the conventional cell at linear strains (volume from about -12% to +12%);
+* ``elastic``  -- each of the six Voigt strains at +-0.5% and +-1% at V0, plus the
+  normal and shear strain at +-1% at -2%/+2% volume (pressure dependence of C_ij);
+* ``rattle``   -- supercells with Gaussian displacements (phonon force constants) at
+  three volumes, some with a small random cell strain;
+* ``anchor``   -- frames taken from the training subset and recomputed with QE, to fit
+  the per-element offset between the QE and the training-set (VASP) energies.
+
+Subcommands::
+
+    near_equilibrium_qe.py build   --element W --lattice bcc --a 3.18 --out DIR \
+                                   [--anchors trainset.extxyz]
+    near_equilibrium_qe.py label   --structures DIR/structures.extxyz --qe-config qe.yaml \
+                                   --workdir DIR/runs --slots 6 --ranks 16 [--gpu]
+    near_equilibrium_qe.py collect --structures DIR/structures.extxyz --workdir DIR/runs \
+                                   --out DIR/labelled.extxyz
+    near_equilibrium_qe.py offsets --labelled W/labelled.extxyz Ta/labelled.extxyz \
+                                   --out offsets.json
+
+``label`` runs inside a Slurm allocation. Each slot is one ``pw.x`` step through the
+``pw_wrapper`` of the QE config (``--gpu``: one GPU per slot). It is resumable: a frame
+whose ``result.json`` exists is skipped. ``build`` fixes the k-mesh of each frame from one
+k-spacing (one mesh per strained family).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import socket
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+VOIGT = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)]
+EOS_STRAINS = (-0.04, -0.03, -0.02, -0.01, -0.005, 0.0, 0.005, 0.01, 0.02, 0.03, 0.04)
+ELASTIC_AMPS = (-0.01, -0.005, 0.005, 0.01)
+ELASTIC_VOLUME_STRAINS = (-0.02 / 3, 0.02 / 3)  # linear strains giving about -2%/+2% volume
+RATTLE_VOLUME_STRAINS = (-0.01, 0.0, 0.01)
+RATTLE_SIGMAS = (0.02, 0.05, 0.10)
+
+
+def _strained(atoms, eps):
+    out = atoms.copy()
+    out.set_cell(atoms.cell.array @ (np.eye(3) + eps), scale_atoms=True)
+    return out
+
+
+def _voigt_strain(k, amp):
+    i, j = VOIGT[k]
+    e = np.zeros((3, 3))
+    if i == j:
+        e[i, i] = amp
+    else:
+        e[i, j] = e[j, i] = amp / 2  # engineering shear amp
+    return e
+
+
+def _tag(atoms, family, **info):
+    atoms.info.update({"family": family, **info})
+    return atoms
+
+
+def _anchor_frames(path, element, n, rng):
+    """Up to ``n`` small frames of the training subset containing ``element``."""
+    from ase.io import read
+
+    frames = [
+        f
+        for f in read(path, index=":", format="extxyz")
+        if element in f.get_chemical_symbols() and len(f) <= 16
+    ]
+    pure = [f for f in frames if set(f.get_chemical_symbols()) == {element}]
+    mixed = [f for f in frames if len(set(f.get_chemical_symbols())) > 1]
+    picked = []
+    for pool, k in ((pure, n), (mixed, n // 2)):
+        if pool:
+            idx = rng.choice(len(pool), size=min(k, len(pool)), replace=False)
+            picked += [pool[i] for i in sorted(idx)]
+    out = []
+    for f in picked:
+        a = f.copy()
+        a.calc = None
+        out.append(
+            _tag(
+                a,
+                "anchor",
+                anchor_source_index=int(f.info["source_index"]),
+                anchor_source_split=str(f.info["source_split"]),
+                anchor_dft_total_energy=float(f.info["dft_total_energy"]),
+            )
+        )
+    return out
+
+
+def build(args) -> list:
+    from ase.build import bulk
+
+    rng = np.random.default_rng(args.seed)
+    kw = {"a": args.a, "cubic": args.lattice != "hcp"}
+    if args.lattice == "hcp":
+        kw = {"a": args.a, "c": args.a * args.c_over_a}
+    cell0 = bulk(args.element, args.lattice, **kw)
+    frames = []
+    for s in EOS_STRAINS:
+        frames.append(_tag(_strained(cell0, s * np.eye(3)), "eos", linear_strain=s))
+    for k in range(6):
+        for amp in ELASTIC_AMPS:
+            frames.append(
+                _tag(_strained(cell0, _voigt_strain(k, amp)), "elastic", voigt=k, amp=amp, vol=0.0)
+            )
+    for vs in ELASTIC_VOLUME_STRAINS:
+        base = _strained(cell0, vs * np.eye(3))
+        for k in (0, 3):
+            for amp in (-0.01, 0.01):
+                frames.append(
+                    _tag(
+                        _strained(base, _voigt_strain(k, amp)), "elastic", voigt=k, amp=amp, vol=vs
+                    )
+                )
+    sc = cell0.repeat(tuple(args.supercell))
+    for vs in RATTLE_VOLUME_STRAINS:
+        for sigma in RATTLE_SIGMAS:
+            a = _strained(sc, vs * np.eye(3))
+            a.positions += rng.normal(scale=sigma, size=a.positions.shape)
+            frames.append(_tag(a, "rattle", linear_strain=vs, sigma=sigma, cell_strain=0.0))
+    for _ in range(args.n_sheared_rattles):
+        e = rng.normal(scale=0.005, size=(3, 3))
+        a = _strained(sc, 0.5 * (e + e.T))
+        a.positions += rng.normal(scale=0.05, size=a.positions.shape)
+        frames.append(_tag(a, "rattle", linear_strain=0.0, sigma=0.05, cell_strain=0.005))
+    if args.anchors:
+        frames += _anchor_frames(args.anchors, args.element, args.n_anchors, rng)
+    # One mesh per family of strained cells (from the unstrained cell), so the k-mesh does
+    # not jump along an EOS or strain series; anchors take their own.
+    for f in frames:
+        ref = sc if f.info["family"] == "rattle" else cell0
+        if f.info["family"] != "anchor":
+            f.info["kpts"] = " ".join(map(str, kmesh(ref, args.kspacing)))
+        else:
+            f.info["kpts"] = " ".join(map(str, kmesh(f, args.kspacing)))
+    for i, f in enumerate(frames):
+        f.info["frame_id"] = f"{args.element}-{f.info['family']}-{i:03d}"
+        f.info["element"] = args.element
+        f.pbc = True
+    return frames
+
+
+def kmesh(atoms, spacing):
+    """Monkhorst-Pack divisions with |b_i| / n_i <= ``spacing`` (1/Å, 2π included)."""
+    recip = 2 * math.pi * np.linalg.norm(atoms.cell.reciprocal(), axis=1)
+    return tuple(max(1, math.ceil(b / spacing - 1e-9)) for b in recip)
+
+
+def _launch(slot, args):
+    from matsim_agents.execution.placement import ProcessLaunch
+
+    host = socket.gethostname().split(".")[0]
+    if args.gpu:
+        return ProcessLaunch(
+            hosts=(host,),
+            devices=(slot,),
+            ranks_per_node=args.ranks,
+            threads_per_rank=args.threads,
+            node_devices=args.node_devices,
+        )
+    return ProcessLaunch(
+        hosts=(host,), devices=(), ranks_per_node=args.ranks, threads_per_rank=args.threads
+    )
+
+
+def label(args) -> int:
+    from ase.io import read
+
+    from matsim_agents.backends.dft.base import DFTJobSpec
+    from matsim_agents.backends.dft.config import QEBackendConfig
+    from matsim_agents.backends.dft.qe import QEBackend
+    from matsim_agents.core.fileio import atomic_write_text
+    from matsim_agents.core.yamlio import load_yaml_mapping
+
+    base_cfg = QEBackendConfig(**load_yaml_mapping(args.qe_config))
+    frames = read(args.structures, index=":", format="extxyz")
+    frames = [f for f in frames if args.min_atoms <= len(f) <= args.max_atoms]
+    workdir = Path(args.workdir).resolve()
+    todo = [f for f in frames if not (workdir / f.info["frame_id"] / "result.json").exists()]
+    if args.limit is not None:
+        todo = todo[: args.limit]
+    print(f"[label] {len(frames)} frames in range, {len(todo)} to run, {args.slots} slots")
+
+    def run(slot_frame):
+        slot, f = slot_frame
+        fid = f.info["frame_id"]
+        # extxyz reads "18 18 18" back as an int array; a hand-written file may keep a string.
+        raw = f.info["kpts"]
+        kpts = tuple(int(x) for x in (raw.split() if isinstance(raw, str) else raw))
+        cfg = base_cfg.model_copy(update={"kpts": kpts})
+        wd = workdir / fid
+        res = QEBackend(cfg).run_one(
+            DFTJobSpec(job_id=fid, atoms=f, work_dir=str(wd), launch=_launch(slot, args))
+        )
+        rec = {
+            "frame_id": fid,
+            "converged": bool(res.converged),
+            "return_code": res.return_code,
+            "energy_eV": res.energy_eV,
+            "forces_eV_per_A": None
+            if res.forces_eV_per_A is None
+            else res.forces_eV_per_A.tolist(),
+            "stress_eV_per_A3": None
+            if res.stress_eV_per_A3 is None
+            else np.asarray(res.stress_eV_per_A3).tolist(),
+            "kpts": list(kpts),
+            "wall_time_sec": res.wall_time_sec,
+            "notes": res.notes,
+        }
+        atomic_write_text(wd / "result.json", json.dumps(rec, indent=1) + "\n")
+        print(f"[label] {fid} converged={res.converged} t={res.wall_time_sec:.0f}s", flush=True)
+        return rec
+
+    # Each slot keeps its device: slot i runs frames i, i+slots, ...
+    def worker(slot):
+        return [run((slot, f)) for f in todo[slot :: args.slots]]
+
+    with ThreadPoolExecutor(max_workers=args.slots) as pool:
+        results = [r for rs in pool.map(worker, range(args.slots)) for r in rs]
+    failed = [r["frame_id"] for r in results if not r["converged"]]
+    print(f"[label] done: {len(results) - len(failed)} converged, failed: {failed}")
+    return 1 if failed else 0
+
+
+def collect(args) -> int:
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from ase.io import read, write
+
+    frames = read(args.structures, index=":", format="extxyz")
+    out, missing, failed = [], [], []
+    for f in frames:
+        fid = f.info["frame_id"]
+        path = Path(args.workdir) / fid / "result.json"
+        if not path.exists():
+            missing.append(fid)
+            continue
+        rec = json.loads(path.read_text())
+        if not rec["converged"] or rec["stress_eV_per_A3"] is None:
+            failed.append(fid)
+            continue
+        a = f.copy()
+        stress = np.asarray(rec["stress_eV_per_A3"], dtype=float)
+        if stress.shape == (3, 3):
+            stress = np.array([stress[i, j] for i, j in VOIGT])
+        a.calc = SinglePointCalculator(
+            a,
+            energy=rec["energy_eV"],
+            forces=np.asarray(rec["forces_eV_per_A"]),
+            stress=stress,
+        )
+        a.info["dft_backend"] = "qe"
+        out.append(a)
+    write(args.out, out, format="extxyz")
+    print(json.dumps({"written": len(out), "missing": missing, "failed": failed}, indent=1))
+    return 0 if not failed else 1
+
+
+def offsets(args) -> int:
+    from ase.io import read
+
+    from matsim_agents.backends.mlip.training.hydragnn_supplement import (
+        ANCHOR_FAMILY,
+        fit_code_offsets,
+    )
+    from matsim_agents.core.fileio import atomic_write_text
+
+    anchors = [
+        a
+        for path in args.labelled
+        for a in read(path, index=":", format="extxyz")
+        if a.info.get("family") == ANCHOR_FAMILY
+    ]
+    record = fit_code_offsets(anchors, code=args.code)
+    record["labelled"] = [str(Path(p).resolve()) for p in args.labelled]
+    text = json.dumps(record, indent=1)
+    atomic_write_text(args.out, text + "\n")
+    print(text)
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("--element", required=True)
+    b.add_argument("--lattice", required=True, choices=["bcc", "fcc", "hcp"])
+    b.add_argument("--a", type=float, required=True, help="Lattice constant near the DFT minimum")
+    b.add_argument("--c-over-a", type=float, default=None)
+    b.add_argument("--supercell", type=int, nargs=3, default=[3, 3, 3])
+    b.add_argument("--n-sheared-rattles", type=int, default=3)
+    b.add_argument("--anchors", default=None, help="Training-subset extxyz to draw anchors from")
+    b.add_argument("--n-anchors", type=int, default=6)
+    b.add_argument("--kspacing", type=float, default=0.11, help="1/Å, 2π included")
+    b.add_argument("--seed", type=int, default=0)
+    b.add_argument("--out", required=True, type=Path)
+    lab = sub.add_parser("label")
+    lab.add_argument("--structures", required=True)
+    lab.add_argument("--qe-config", required=True, help="YAML of a dft.qe block")
+    lab.add_argument("--workdir", required=True)
+    lab.add_argument("--slots", type=int, default=1)
+    lab.add_argument("--ranks", type=int, default=1)
+    lab.add_argument("--threads", type=int, default=1)
+    lab.add_argument("--gpu", action="store_true")
+    lab.add_argument("--node-devices", type=int, default=8)
+    lab.add_argument("--min-atoms", type=int, default=1)
+    lab.add_argument("--max-atoms", type=int, default=10**6)
+    lab.add_argument("--limit", type=int, default=None, help="Run at most this many frames")
+    col = sub.add_parser("collect")
+    col.add_argument("--structures", required=True)
+    col.add_argument("--workdir", required=True)
+    col.add_argument("--out", required=True)
+    off = sub.add_parser("offsets", help="Fit per-element QE - VASP offsets from anchor frames")
+    off.add_argument("--labelled", nargs="+", required=True)
+    off.add_argument("--code", default="qe-pslibrary-1.0.0-paw-pbe")
+    off.add_argument("--out", required=True, type=Path)
+    args = ap.parse_args(argv)
+    if args.cmd == "build":
+        if args.lattice == "hcp" and args.c_over_a is None:
+            ap.error("--c-over-a is required for hcp")
+        from ase.io import write
+
+        frames = build(args)
+        args.out.mkdir(parents=True, exist_ok=True)
+        write(args.out / "structures.extxyz", frames, format="extxyz")
+        counts = {}
+        for f in frames:
+            counts[f.info["family"]] = counts.get(f.info["family"], 0) + 1
+        print(json.dumps({"frames": len(frames), **counts}))
+        return 0
+    if args.cmd == "label":
+        return label(args)
+    if args.cmd == "offsets":
+        return offsets(args)
+    return collect(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

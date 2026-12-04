@@ -275,6 +275,7 @@ matsim-agents ledger  show LEDGER.jsonl      # evidence counts and current hypot
 matsim-agents benchmark known-answers [--tier replay|live]  # grade the Si/SiC known-answer suite
 matsim-agents benchmark agent-eval CONFIG.yaml [--case ID]  # compare LLM agent arms on graded claims
 matsim-agents neb prepare|validate|inspect|resume ...  # QE NEB for defect migration; dry run unless --dispatch
+matsim-agents kinetics build-network|kmc|validate ...  # NEB records -> transition network -> exploratory KMC
 matsim-agents defects formation-energy EVIDENCE.json [--output FILE]  # classify and score supplied defect evidence
 matsim-agents defects charged-evidence QE-INPUT.json [--output FILE]  # make charged correction evidence from QE output/cubes
 matsim-agents defects finite-size-evidence SAMPLES.json [--output FILE]  # fit neutral E_inf + A/L evidence

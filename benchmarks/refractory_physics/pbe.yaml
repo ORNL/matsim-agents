@@ -1,0 +1,45 @@
+# DFT-PBE references (the functional of the OMat24 training data) for
+# scripts/diagnostics/mlip_physics_eval.py --reference. Units: Å, GPa, 1e-6/K.
+# Sources are in README.md. No PBE phonon values were collected.
+W:
+  a_A: 3.184              # WIEN2k (R2)
+  B_EOS_GPa: 301.6        # R2
+  C11_GPa: 521            # VASP, non-spin-polarized (R3)
+  C12_GPa: 195
+  C44_GPa: 147
+  alpha_L_300K_1e-6_per_K: 4.9   # QHA (R3)
+Mo:
+  a_A: 3.163
+  B_EOS_GPa: 258.9
+  C11_GPa: 468
+  C12_GPa: 155
+  C44_GPa: 100
+  alpha_L_300K_1e-6_per_K: 5.8
+Ta:
+  a_A: 3.319
+  B_EOS_GPa: 195.1
+  C11_GPa: 266
+  C12_GPa: 161
+  C44_GPa: 77
+  alpha_L_300K_1e-6_per_K: 8.6
+V:
+  a_A: 2.997
+  B_EOS_GPa: 181.7
+  C11_GPa: 269
+  C12_GPa: 146
+  C44_GPa: 22
+  alpha_L_300K_1e-6_per_K: 10.8
+Cr:                       # NM lattice constant (R4); B and Cij are AFM (R2, R6), no NM Cij found
+  a_A: 2.846
+  B_EOS_GPa: 183.9
+  C11_GPa: 448.1
+  C12_GPa: 62.0
+  C44_GPa: 102.1
+Hf:
+  a_A: 3.2027             # c = 5.0649 (R2 CIF)
+  B_EOS_GPa: 107.0
+  C11_GPa: 182            # Warwick, Ma & Dudarev 2025 via R5
+  C12_GPa: 72
+  C13_GPa: 68
+  C33_GPa: 197
+  C44_GPa: 54

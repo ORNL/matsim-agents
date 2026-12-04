@@ -56,6 +56,29 @@ def _reference_forces(atoms: Atoms) -> np.ndarray | None:
         return None
 
 
+def _reference_stress(atoms: Atoms) -> np.ndarray | None:
+    """DFT stress as a 3x3 tensor in eV/A^3 (ASE sign: positive = tensile), or ``None``.
+
+    Read from ``info["stress"]`` (Voigt or 3x3, as the active-learning datasets store it),
+    else from an attached calculator; non-periodic frames carry no stress.
+    """
+    if not atoms.pbc.all():
+        return None
+    value = atoms.info.get("stress")
+    if value is None:
+        try:
+            value = atoms.get_stress(voigt=False, apply_constraint=False)
+        except Exception:  # noqa: BLE001
+            return None
+    s = np.asarray(value, dtype=float)
+    if s.shape == (6,):
+        xx, yy, zz, yz, xz, xy = s
+        s = np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]])
+    if s.shape != (3, 3) or not np.all(np.isfinite(s)):
+        raise ValueError(f"stress label of shape {s.shape} is not a finite 3x3 or Voigt tensor")
+    return s
+
+
 def _atoms_to_data(
     atoms: Atoms, add_edges_pbc, dtype, charge: float, spin: float, *, magnetic: bool = False
 ):
@@ -89,6 +112,13 @@ def _atoms_to_data(
         energy=torch.tensor([float(energy)], dtype=dtype),
         forces=torch.tensor(forces, dtype=dtype),
     )
+    # Every graph carries a (1, 3, 3) stress and a mask so mixed batches collate; frames
+    # without a stress label are masked out of the stress loss.
+    stress = _reference_stress(atoms)
+    data.stress = torch.tensor(
+        stress if stress is not None else np.zeros((3, 3)), dtype=dtype
+    ).unsqueeze(0)
+    data.stress_mask = torch.tensor([stress is not None], dtype=torch.bool)
     if magnetic:
         data.magmom = torch.tensor(labelled_moments(atoms), dtype=dtype)
     return add_edges_pbc(data)

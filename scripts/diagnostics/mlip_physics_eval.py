@@ -1,0 +1,387 @@
+"""Physics benchmark of an MLIP on elemental crystals: cell, E(V), elasticity, phonons, QHA.
+
+    python scripts/diagnostics/mlip_physics_eval.py --mlip-config mlip.yaml \
+        --crystal W:bcc:3.17 --crystal Hf:hcp:3.20:1.58 [--reference refs.yaml] --out eval.json
+
+``--crystal SYMBOL:LATTICE:A[:C_OVER_A]`` (repeatable). Per crystal, on the primitive cell:
+
+1. Cell relaxed with the model's stress (FrechetCellFilter), giving ``a0`` (and ``c/a``).
+2. E(V) over linear strains, third-order Birch-Murnaghan fit (``ase.eos``): ``B_EOS``.
+3. Elastic tensor from stress-strain central differences
+   (:func:`~matsim_agents.science.properties.elasticity.compute_elastic_tensor`) with its
+   amplitude-spread and symmetry checks; ``B_Voigt`` is compared with ``B_EOS`` (consistency
+   of stress and energy).
+4. Phonons by finite displacements on a supercell (``ase.phonons``, acoustic sum rule):
+   frequencies at the lattice's special points and the lowest frequency on a dense mesh
+   (dynamical stability). The force-constant linearity is checked by repeating at a second
+   displacement amplitude.
+5. QHA (:func:`~matsim_agents.science.phonons.qha.quasi_harmonic`) from phonon frequencies on
+   a Gamma-free Monkhorst-Pack mesh at several volumes (``Nq`` q-points of a one-atom cell are
+   the modes of an ``Nq``-atom supercell, so ``n_atoms = Nq * natoms``). Linear thermal
+   expansion ``alpha_L = alpha_V / 3`` (isotropic for cubic cells only).
+
+``--reference`` (YAML: ``SYMBOL: {property: value}``, property names as in the output) adds
+signed relative errors. The model must implement stress. No thresholds are applied here: the
+output records the numbers and the numerical checks; interpretation belongs to the report.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+THZ_PER_EV = 1.0 / 4.135667696e-3  # E = h f, h in eV ps
+GPA_PER_EV_A3 = 160.21766208
+
+
+def _crystal(spec: str):
+    from ase.build import bulk
+
+    parts = spec.split(":")
+    symbol, lattice, a = parts[0], parts[1], float(parts[2])
+    if lattice == "hcp":
+        covera = float(parts[3]) if len(parts) > 3 else 1.633
+        return bulk(symbol, "hcp", a=a, covera=covera)
+    return bulk(symbol, lattice, a=a)
+
+
+def _relax_cell(atoms, calc, fmax: float, steps: int):
+    from ase.optimize import BFGS
+
+    try:
+        from ase.filters import FrechetCellFilter as CellFilter
+    except ImportError:  # older ASE
+        from ase.constraints import ExpCellFilter as CellFilter
+    atoms = atoms.copy()
+    atoms.calc = calc
+    opt = BFGS(CellFilter(atoms), logfile=None)
+    converged = bool(opt.run(fmax=fmax, steps=steps))
+    return atoms, converged
+
+
+def _lattice_summary(atoms, lattice: str) -> dict:
+    par = atoms.cell.cellpar()
+    if lattice == "bcc":
+        a = float(np.cbrt(2 * atoms.get_volume() / len(atoms)))
+        return {"a_A": a}
+    if lattice == "fcc":
+        return {"a_A": float(np.cbrt(4 * atoms.get_volume() / len(atoms)))}
+    if lattice == "hcp":
+        return {"a_A": float(par[0]), "c_over_a": float(par[2] / par[0])}
+    return {"cellpar": par.tolist()}
+
+
+def _eos(atoms, calc, strains):
+    from ase.eos import EquationOfState
+
+    vols, ens = [], []
+    for s in strains:
+        a = atoms.copy()
+        a.set_cell(atoms.cell.array * (1 + s), scale_atoms=True)
+        a.calc = calc
+        vols.append(a.get_volume())
+        ens.append(a.get_potential_energy())
+    eos = EquationOfState(vols, ens, eos="birchmurnaghan")
+    v0, e0, b = eos.fit()
+    fit = eos.func(np.array(vols), *eos.eos_parameters)
+    return {
+        "B_EOS_GPa": float(b * GPA_PER_EV_A3),
+        "V0_per_atom_A3": float(v0 / len(atoms)),
+        "E0_per_atom_eV": float(e0 / len(atoms)),
+        "fit_rms_meV_per_atom": float(np.sqrt(np.mean((fit - ens) ** 2)) * 1e3 / len(atoms)),
+        "volumes_A3": vols,
+        "energies_eV": ens,
+    }
+
+
+def _elastic(atoms, calc, relax_ions: bool):
+    from ase.optimize import BFGS
+
+    from matsim_agents.science.properties.elasticity import (
+        ElasticSettings,
+        ase_stress_fn,
+        compute_elastic_tensor,
+    )
+
+    def relax(a):
+        a = a.copy()
+        a.calc = calc
+        ok = bool(BFGS(a, logfile=None).run(fmax=1e-4, steps=300))
+        return a, ok
+
+    res = compute_elastic_tensor(
+        atoms,
+        ase_stress_fn(lambda: calc),
+        ElasticSettings(amplitudes=[0.0025, 0.005, 0.01], relax_ions=relax_ions),
+        relax_fn=relax if relax_ions else None,
+    )
+    c = np.asarray(res.stiffness_GPa)
+    out = {
+        "C_GPa": c.tolist(),
+        "C11_GPa": float(c[0, 0]),
+        "C12_GPa": float(c[0, 1]),
+        "C13_GPa": float(c[0, 2]),
+        "C33_GPa": float(c[2, 2]),
+        "C44_GPa": float(c[3, 3]),
+        "C66_GPa": float(c[5, 5]),
+        "B_Voigt_GPa": float((c[0, 0] + c[1, 1] + c[2, 2] + 2 * (c[0, 1] + c[0, 2] + c[1, 2])) / 9),
+        "moduli": res.moduli,
+        "mechanically_stable": res.mechanically_stable,
+        "converged": res.converged,
+        "convergence": res.convergence,
+        "residual_stress_GPa": res.residual_stress_GPa,
+        "problems": res.problems,
+    }
+    return out
+
+
+def _phonon_object(atoms, calc, supercell, delta, workdir):
+    from ase.phonons import Phonons
+
+    name = str(Path(workdir) / f"ph-{delta:g}-{atoms.get_volume():.6f}")
+    ph = Phonons(atoms, calc, supercell=tuple(supercell), delta=delta, name=name)
+    ph.run()
+    ph.read(acoustic=True)
+    return ph
+
+
+def _freqs_thz(ph, kpts_scaled):
+    e = ph.band_structure(np.asarray(kpts_scaled))  # eV; imaginary modes come back negative
+    return np.asarray(e) * THZ_PER_EV
+
+
+def _mp_mesh(n: int):
+    g = (np.arange(n) + 0.5) / n - 0.5  # Gamma-free, centred
+    return np.array([[x, y, z] for x in g for y in g for z in g])
+
+
+def _phonons(atoms, calc, supercell, deltas, mesh, workdir):
+    special = atoms.cell.bandpath(npoints=0).special_points
+    names = sorted(special)
+    kpts = [special[k] for k in names]
+    by_delta = {}
+    for d in deltas:
+        ph = _phonon_object(atoms, calc, supercell, d, workdir)
+        f = _freqs_thz(ph, kpts)
+        by_delta[d] = {k: sorted(np.round(f[i], 4).tolist()) for i, k in enumerate(names)}
+        if d == deltas[0]:
+            fm = _freqs_thz(ph, _mp_mesh(mesh)).ravel()
+            primary = {
+                "special_points_THz": by_delta[d],
+                "mesh": mesh,
+                "min_mesh_THz": float(fm.min()),
+                "max_mesh_THz": float(fm.max()),
+                "dynamically_stable": bool(fm.min() > -0.05),
+            }
+    if len(deltas) > 1:
+        diffs = [
+            abs(a - b)
+            for k in names
+            for a, b in zip(by_delta[deltas[0]][k], by_delta[deltas[-1]][k], strict=True)
+        ]
+        primary["linearity_max_dTHz"] = float(max(diffs))
+        primary["linearity_deltas_A"] = [deltas[0], deltas[-1]]
+    return primary
+
+
+def _qha(atoms, calc, supercell, delta, mesh, strains, temps, workdir):
+    from matsim_agents.science.phonons.qha import QHAInput, VolumePoint, quasi_harmonic
+
+    points, problems = [], []
+    kq = _mp_mesh(mesh)
+    for s in strains:
+        a = atoms.copy()
+        a.set_cell(atoms.cell.array * (1 + s), scale_atoms=True)
+        a.calc = calc
+        e0 = a.get_potential_energy()
+        ph = _phonon_object(a, calc, supercell, delta, workdir)
+        f = _freqs_thz(ph, kq).ravel()
+        if f.min() <= 0:
+            problems.append(f"strain {s:+.4f}: imaginary/zero modes ({f.min():.3f} THz); dropped")
+            continue
+        points.append(
+            VolumePoint(
+                volume_A3=a.get_volume() * len(kq),
+                static_energy_eV=e0 * len(kq),
+                frequencies_hz=(f * 1e12).tolist(),
+            )
+        )
+    n_atoms = len(atoms) * len(kq)
+    try:
+        res = quasi_harmonic(QHAInput(n_atoms=n_atoms, volumes=points), temps)
+    except ValueError as exc:
+        return {
+            "points": [],
+            "problems": [*problems, f"QHA not possible: {exc}"],
+            "strains": strains,
+            "mesh": mesh,
+        }
+    rows = []
+    for p in res.points:
+        v_atom = p.volume_A3 / n_atoms
+        rows.append(
+            {
+                "T_K": p.temperature_K,
+                "V_per_atom_A3": v_atom,
+                "B_T_GPa": p.bulk_modulus_GPa,
+                "alpha_V_per_K": p.thermal_expansion_per_K,
+                "alpha_L_1e-6_per_K": None
+                if p.thermal_expansion_per_K is None
+                else p.thermal_expansion_per_K / 3 * 1e6,
+                "Cp_kB_per_atom": None
+                if p.heat_capacity_p_eV_K is None
+                else p.heat_capacity_p_eV_K / n_atoms / 8.617333262e-5,
+                "extrapolated": p.extrapolated,
+            }
+        )
+    return {
+        "points": rows,
+        "problems": problems + res.problems,
+        "limitations": res.limitations,
+        "strains": strains,
+        "mesh": mesh,
+    }
+
+
+def _compare(result: dict, ref: dict) -> dict:
+    flat = {}
+    eq = result.get("equilibrium", {})
+    flat.update({k: v for k, v in eq.items() if isinstance(v, float)})
+    flat.update({k: v for k, v in result.get("eos", {}).items() if isinstance(v, float)})
+    flat.update({k: v for k, v in result.get("elastic", {}).items() if isinstance(v, float)})
+    for k, v in result.get("phonons", {}).get("special_points_THz", {}).items():
+        flat[f"nu_{k}_max_THz"] = max(v)
+        flat[f"nu_{k}_min_THz"] = min(v)
+    for row in result.get("qha", {}).get("points", []):
+        if row["alpha_L_1e-6_per_K"] is not None:
+            flat[f"alpha_L_{row['T_K']:g}K_1e-6_per_K"] = row["alpha_L_1e-6_per_K"]
+    out = {}
+    for k, r in ref.items():
+        if k in flat and r:
+            out[k] = {"model": flat[k], "reference": r, "rel_err": (flat[k] - r) / abs(r)}
+    return out
+
+
+def evaluate(calc, spec: str, args, workdir) -> dict:
+    symbol, lattice = spec.split(":")[:2]
+    atoms, ok = _relax_cell(_crystal(spec), calc, args.fmax, args.relax_steps)
+    stress = atoms.get_stress() * GPA_PER_EV_A3
+    result = {
+        "spec": spec,
+        "equilibrium": {
+            **_lattice_summary(atoms, lattice),
+            "relax_converged": ok,
+            "residual_stress_GPa": stress.tolist(),
+        },
+        "eos": _eos(atoms, calc, args.eos_strains),
+    }
+    try:
+        result["elastic"] = _elastic(atoms, calc, relax_ions=len(atoms) > 1)
+    except Exception as exc:  # recorded, the other properties still run
+        result["elastic"] = {"error": repr(exc)}
+    reps = args.hcp_supercell if lattice == "hcp" else args.supercell
+    result["phonons"] = _phonons(atoms, calc, reps, args.deltas, args.mesh, workdir)
+    if args.qha:
+        result["qha"] = _qha(
+            atoms,
+            calc,
+            reps,
+            args.deltas[0],
+            args.qha_mesh,
+            args.qha_strains,
+            args.qha_temperatures,
+            workdir,
+        )
+    return result
+
+
+def main(argv=None) -> int:
+    import yaml
+
+    from matsim_agents.backends.mlip.calculator import make_mlip_calculator
+    from matsim_agents.backends.mlip.config import load_mlip_config
+
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--mlip-config", required=True, type=Path)
+    ap.add_argument("--crystal", action="append", required=True)
+    ap.add_argument("--reference", type=Path, default=None)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--fmax", type=float, default=1e-4)
+    ap.add_argument("--relax-steps", type=int, default=300)
+    ap.add_argument(
+        "--eos-strains",
+        type=float,
+        nargs="+",
+        default=[-0.03, -0.02, -0.01, -0.005, 0.0, 0.005, 0.01, 0.02, 0.03],
+    )
+    ap.add_argument("--supercell", type=int, nargs=3, default=[5, 5, 5])
+    ap.add_argument("--hcp-supercell", type=int, nargs=3, default=[4, 4, 3])
+    ap.add_argument("--deltas", type=float, nargs="+", default=[0.01, 0.03])
+    ap.add_argument("--mesh", type=int, default=16)
+    ap.add_argument("--no-qha", dest="qha", action="store_false")
+    ap.add_argument("--qha-mesh", type=int, default=12)
+    ap.add_argument(
+        "--qha-strains",
+        type=float,
+        nargs="+",
+        default=[-0.01, -0.005, 0.0, 0.005, 0.01, 0.015, 0.02],
+    )
+    ap.add_argument(
+        "--qha-temperatures",
+        type=float,
+        nargs="+",
+        default=[10, 50, 100, 200, 300, 500, 700, 1000, 1300, 1600, 2000],
+    )
+    args = ap.parse_args(argv)
+
+    cfg = load_mlip_config(args.mlip_config)
+    calc = make_mlip_calculator(cfg)
+    if "stress" not in getattr(calc, "implemented_properties", ()):
+        raise SystemExit("the MLIP does not implement stress")
+    refs = yaml.safe_load(args.reference.read_text()) if args.reference else {}
+    report = {
+        "mlip_config": str(args.mlip_config),
+        "settings": vars(args)
+        | {
+            "mlip_config": str(args.mlip_config),
+            "out": str(args.out),
+            "reference": str(args.reference) if args.reference else None,
+        },
+        "crystals": {},
+    }
+    with tempfile.TemporaryDirectory(prefix="mlip-eval-") as workdir:
+        for spec in args.crystal:
+            symbol = spec.split(":")[0]
+            res = evaluate(calc, spec, args, workdir)
+            if symbol in refs:
+                res["vs_reference"] = _compare(res, refs[symbol] or {})
+            report["crystals"][symbol] = res
+            print(
+                json.dumps(
+                    {
+                        symbol: {k: res[k] for k in ("equilibrium",)}
+                        | {
+                            "B_EOS_GPa": res["eos"]["B_EOS_GPa"],
+                            "elastic": {
+                                k: res["elastic"].get(k)
+                                for k in ("C11_GPa", "C12_GPa", "C44_GPa", "B_Voigt_GPa")
+                            },
+                            "phonons": res["phonons"],
+                        }
+                    },
+                    default=str,
+                ),
+                flush=True,
+            )
+    from matsim_agents.core.fileio import atomic_write_text
+
+    atomic_write_text(args.out, json.dumps(report, indent=2, default=str) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
