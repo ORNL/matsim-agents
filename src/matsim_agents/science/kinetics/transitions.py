@@ -62,6 +62,16 @@ register_mechanism("vacancy_hop", reversible=True)
 register_mechanism("interstitial_migration", reversible=True)
 register_mechanism("frenkel_recombination", absorbing_kind="recombined")
 
+# Defect-catalog mechanisms. Reversible rearrangements only; dissociation and gas
+# detrapping/trapping are registered by the gas and event libraries.
+register_mechanism("divacancy_hop", reversible=True)
+register_mechanism("vacancy_cluster_rearrangement", reversible=True)
+register_mechanism("solute_vacancy_exchange", reversible=True)
+register_mechanism("dumbbell_rotation", reversible=True)
+register_mechanism("dumbbell_translation", reversible=True)
+register_mechanism("sia_cluster_glide", reversible=True)
+register_mechanism("he_vacancy_hop", reversible=True)
+
 
 def state_from_endpoint(endpoint: NebEndpoint, *, absorbing_kind: str | None = None) -> DefectState:
     """Identity is the defect configuration, shared by every endpoint role of the same state.
