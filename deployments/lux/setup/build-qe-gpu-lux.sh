@@ -50,6 +50,12 @@ MPI_MODULE="${MPI_MODULE:-openmpi/5.0.10}"
 FFTW_MODULE="${FFTW_MODULE:-amdfftw/5.3}"
 AMDBLIS_MODULE="${AMDBLIS_MODULE:-amdblis/5.3}"
 AMDLIBFLAME_MODULE="${AMDLIBFLAME_MODULE:-amdlibflame/5.3}"
+# CPU build only: OpenMP threads and ScaLAPACK (AOCL, built for this MPI and compiler) for the
+# subspace diagonalization. QE_CPU_OPENMP=0 QE_CPU_SCALAPACK=0 gives the MPI-only build that the
+# 47ac73d3 CPU release was.
+QE_CPU_OPENMP="${QE_CPU_OPENMP:-1}"
+QE_CPU_SCALAPACK="${QE_CPU_SCALAPACK:-1}"
+SCALAPACK_MODULE="${SCALAPACK_MODULE:-amdscalapack/5.3}"
 CMAKE_MODULE="${CMAKE_MODULE:-}"
 GIT_MODULE="${GIT_MODULE:-}"
 AMDGPU_TARGET="${AMDGPU_TARGET:-gfx950}"
@@ -69,6 +75,12 @@ module load "${MPI_MODULE}"
 module load "${FFTW_MODULE}"
 module load "${AMDBLIS_MODULE}"
 module load "${AMDLIBFLAME_MODULE}"
+TOOLCHAIN_MODULES=("${ROCM_MODULE}" "${AMD_LLVM_MODULE}" "${MPI_MODULE}" "${FFTW_MODULE}"
+                   "${AMDBLIS_MODULE}" "${AMDLIBFLAME_MODULE}")
+if [[ "${QE_FLAVOR}" == cpu && "${QE_CPU_SCALAPACK}" == 1 ]]; then
+    module load "${SCALAPACK_MODULE}"
+    TOOLCHAIN_MODULES+=("${SCALAPACK_MODULE}")
+fi
 [[ -z "${CMAKE_MODULE}" ]] || module load "${CMAKE_MODULE}"
 [[ -z "${GIT_MODULE}" ]] || module load "${GIT_MODULE}"
 
@@ -154,6 +166,7 @@ if [[ "${QE_FLAVOR}" == gpu ]]; then
         -DQE_OFFLOAD_ARCH="${AMDGPU_TARGET}"
         -DCMAKE_Fortran_FLAGS_RELEASE="-O3 -fno-version-loops-for-stride"
         -DQE_ENABLE_OPENMP=ON
+        -DQE_ENABLE_SCALAPACK=OFF
         -DQE_ENABLE_OFFLOAD=ON
         -DQE_ENABLE_ROCM=ON
     )
@@ -164,8 +177,10 @@ if [[ "${QE_FLAVOR}" == gpu ]]; then
                 qe_pp_exe qe_pp_dos_exe qe_pp_projwfc_exe qe_pp_bands_exe)
     BUILD_RECORD="${QE_PREFIX}/qe-build-record.txt"
 else
+    onoff() { [[ "$1" == 1 ]] && echo ON || echo OFF; }
     FLAVOR_CMAKE_ARGS=(
-        -DQE_ENABLE_OPENMP=OFF
+        -DQE_ENABLE_OPENMP="$(onoff "${QE_CPU_OPENMP}")"
+        -DQE_ENABLE_SCALAPACK="$(onoff "${QE_CPU_SCALAPACK}")"
         -DQE_ENABLE_OFFLOAD=OFF
         -DQE_ENABLE_ROCM=OFF
     )
@@ -186,7 +201,6 @@ cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" \
     -DMPI_C_COMPILER="$(command -v mpicc)" \
     -DMPI_Fortran_COMPILER="$(command -v mpifort)" \
     -DQE_ENABLE_MPI=ON \
-    -DQE_ENABLE_SCALAPACK=OFF \
     -DQE_ENABLE_HDF5=OFF \
     -DQE_ENABLE_LIBXC=OFF \
     -DQE_ENABLE_TEST=OFF \
@@ -209,6 +223,7 @@ done
     printf 'Host: %s\n' "$(hostname)"
     printf 'QE commit: %s\n' "$(git -C "${SRC_DIR}" rev-parse HEAD)"
     printf 'Flavor: %s\n' "${QE_FLAVOR}"
+    printf 'Flavor CMake options: %s\n' "${FLAVOR_CMAKE_ARGS[*]}"
     [[ "${QE_FLAVOR}" != gpu ]] || printf 'Target: %s\n' "${AMDGPU_TARGET}"
     printf 'Applied patch SHA-256: %s\n' "$(sha256sum "${QE_PATCH}" | awk '{print $1}')"
     printf 'Applied GPU port patch SHA-256: %s\n' "$(sha256sum "${QE_GPU_PATCH}" | awk '{print $1}')"
@@ -227,6 +242,9 @@ if [[ "${QE_FLAVOR}" == gpu ]]; then
     MODULE_SETTINGS='-- Settings the build was validated with.
 setenv("OMP_NUM_THREADS", "1")
 setenv("OMP_TARGET_OFFLOAD", "MANDATORY")'
+elif [[ "${QE_CPU_OPENMP}" == 1 ]]; then
+    MODULE_SETTINGS='-- One thread per MPI rank unless set otherwise after loading (BLIS is threaded too).
+setenv("OMP_NUM_THREADS", "1")'
 fi
 mkdir -p "$(dirname "${MODULEFILE}")"
 cat > "${MODULEFILE}" <<EOF
@@ -240,8 +258,7 @@ whatis("Version: ${QE_VERSION}-${QE_FLAVOR}")
 whatis("Description: Quantum ESPRESSO ${QE_FLAVOR} build for Lux")
 
 -- The toolchain the executables were built with, in load order.
-$(printf 'depends_on("%s")\n' "${ROCM_MODULE}" "${AMD_LLVM_MODULE}" "${MPI_MODULE}" \
-    "${FFTW_MODULE}" "${AMDBLIS_MODULE}" "${AMDLIBFLAME_MODULE}")
+$(printf 'depends_on("%s")\n' "${TOOLCHAIN_MODULES[@]}")
 
 -- One QE flavor at a time: the GPU and CPU builds both provide pw.x.
 family("quantum_espresso")

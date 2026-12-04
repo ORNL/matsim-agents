@@ -28,8 +28,10 @@ The QE test-suite inputs and benchmark outputs come from the QE source tree (`<r
    PREPARE_ONLY=1 QE_PREFIX=$P bash deployments/lux/setup/build-qe-gpu-lux.sh        # login node
    QE_PREFIX=$P bash deployments/lux/setup/build-qe-gpu-lux.sh                       # compute node
    PREPARE_ONLY=1 QE_PREFIX=$P bash deployments/lux/setup/build-qe-cpu-lux.sh
-   QE_PREFIX=$P bash deployments/lux/setup/build-qe-cpu-lux.sh
+   QE_CPU_OPENMP=0 QE_CPU_SCALAPACK=0 QE_PREFIX=$P bash deployments/lux/setup/build-qe-cpu-lux.sh
    ```
+   The CPU references were made with the MPI-only CPU build (`QE_CPU_OPENMP=0 QE_CPU_SCALAPACK=0`);
+   the recipe's default CPU build adds OpenMP and ScaLAPACK.
 2. Install the harness. Run this on a login node, which has network access:
    ```bash
    QE_SRC=$P/src QE_GPU_BIN=$P/install-gpu/bin QE_CPU_BIN=$P/install-cpu/bin QE_MODULEFILES=$P/modulefiles \
@@ -52,6 +54,7 @@ The QE test-suite inputs and benchmark outputs come from the QE source tree (`<r
    | `diag-exit1.sh` | Converged Si-vacancy NEB (`nstep_path` 60) and HSE without stress, on the GPU and CPU builds |
    | `gpsi-fix.sh` | The 12 inputs of the g_psi npol=2 fix. Use `SKIP_BUILD=1 GPU_PW=<root>/release/develop_omp5-gpu-47ac73d3/bin/pw.x` |
    | `perf-walloy128.sh` | W-alloy 128-atom performance benchmark (`deployments/lux/benchmarks/qe-walloy128-pw.in`, 8 GPUs) |
+   | `perf-walloy128-cpu.sh` | The same input on all 128 cores with the default CPU build (OpenMP + ScaLAPACK), as 128×1, 64×2 and 32×4 ranks × threads. Builds it first unless `SKIP_BUILD=1` |
    | `clean-recipe-check.sh` | Builds pw/neb/ph with the recipe from scratch and runs a smoke test of each |
 
    Results go to `<root>/feature-tests/runs/` and to `comparison-*.txt` and `*-<jobid>.out` next to the scripts.

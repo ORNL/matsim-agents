@@ -116,7 +116,9 @@ remain installed.
 - CPU build (optional, `build-qe-cpu-lux.sh`): the same eight executables plus
   `q2r.x`, `matdyn.x`, `dynmat.x`, and `epw.x`, from the same patched source
   without OpenMP offload and ROCm. It supplies the tools that have no GPU
-  code and the reference for checking GPU results.
+  code and the reference for checking GPU results. It is built with OpenMP
+  threads and ScaLAPACK (`amdscalapack`) by default; `QE_CPU_OPENMP=0
+  QE_CPU_SCALAPACK=0` gives the MPI-only build the validation below used.
 
 ## Toolchain (pinned)
 
@@ -128,6 +130,7 @@ remain installed.
 | `openmpi` | 5.0.10 | MPI; override with `MPI_MODULE` |
 | `amdfftw` | 5.3 | host FFTW; override with `FFTW_MODULE` |
 | `amdblis`, `amdlibflame` | 5.3 | AOCL BLAS/LAPACK; override with `AMDBLIS_MODULE`, `AMDLIBFLAME_MODULE` |
+| `amdscalapack` | 5.3 | AOCL ScaLAPACK, CPU build only (`QE_CPU_SCALAPACK=1`, the default); override with `SCALAPACK_MODULE` |
 
 The script uses `cmake` (3.27 or newer, for AOCL support) and `git` from the
 current environment; set `CMAKE_MODULE` and `GIT_MODULE` if they must be
@@ -411,7 +414,8 @@ The CPU-only tools do not go through the launcher. Inside an allocation, load
 the build's modules and run them with `srun`; they need no GPU:
 
 ```bash
-module load rocm/7.2.4 amd-llvm/7.2.4 openmpi/5.0.10 amdfftw/5.3 amdblis/5.3 amdlibflame/5.3
+module load rocm/7.2.4 amd-llvm/7.2.4 openmpi/5.0.10 amdfftw/5.3 amdblis/5.3 amdlibflame/5.3 amdscalapack/5.3
+export OMP_NUM_THREADS=1   # the CPU build is threaded; set threads per rank explicitly
 CPU_BIN="$PROJECT_ROOT/external/quantum-espresso/lux/install-cpu/bin"
 srun -n 1 "$CPU_BIN/q2r.x" -in q2r.in
 srun -n 4 "$CPU_BIN/epw.x" -nk 4 -in epw.in
