@@ -139,6 +139,9 @@ def test_env_script_refuses_a_checkout_with_tracked_changes(tmp_path):
         ["git", "rev-parse", "HEAD"], cwd=hg, capture_output=True, text=True, check=True
     ).stdout.strip()
     (root / "benchmarks/e4_mlip/frozen-source.json").write_text(json.dumps({"commit": head}))
+    ft_pin = root / "src/matsim_agents/backends/mlip/hydragnn_ft_pin.json"
+    ft_pin.parent.mkdir(parents=True, exist_ok=True)
+    ft_pin.write_text(json.dumps({"commit": "f" * 40}))
     clean = {k: v for k, v in os.environ.items() if not k.startswith("HYDRAGNN_")}
 
     def run() -> subprocess.CompletedProcess[str]:

@@ -32,6 +32,12 @@ def unverified_hydragnn_source(monkeypatch):
     monkeypatch.setattr(source, "verify_hydragnn_source", lambda logdir: {})
     monkeypatch.setattr(source, "imported_hydragnn_root", lambda: Path("/nonexistent/HydraGNN"))
 
+    import matsim_agents.backends.mlip.hydragnn_newhead as newhead
+
+    monkeypatch.setattr(
+        newhead, "verify_ft_repo", lambda ft_repo=None: {"commit": "0" * 40, "files": {}}
+    )
+
 
 @pytest.fixture
 def elemental_manifest(tmp_path):

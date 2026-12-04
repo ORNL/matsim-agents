@@ -63,6 +63,9 @@ HYDRAGNN_FT_REF="$(grep -o '"commit": *"[0-9a-f]\{40\}"' "${FT_PIN}" | grep -o '
 HYDRAGNN_FT_REPO="${HYDRAGNN_FT_REPO:-$(dirname "${MATSIM_DIR}")/HydraGNN_GFM_FineTuning4Materials}"
 if [[ ! -d "${HYDRAGNN_FT_REPO}/.git" ]]; then
     git clone --no-checkout "${HYDRAGNN_FT_REPO_URL}" "${HYDRAGNN_FT_REPO}"
+else
+    git -C "${HYDRAGNN_FT_REPO}" diff --quiet && git -C "${HYDRAGNN_FT_REPO}" diff --cached --quiet \
+        || die "checkout has local changes: ${HYDRAGNN_FT_REPO}"
 fi
 git -C "${HYDRAGNN_FT_REPO}" cat-file -e "${HYDRAGNN_FT_REF}^{commit}" 2>/dev/null \
     || git -C "${HYDRAGNN_FT_REPO}" fetch origin "${HYDRAGNN_FT_REF}"

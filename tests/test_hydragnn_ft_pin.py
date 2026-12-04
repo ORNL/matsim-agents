@@ -68,3 +68,16 @@ def test_unset_repo_is_refused(monkeypatch):
 def test_shipped_pin_is_wellformed():
     pin = json.loads(nh.FT_PIN_PATH.read_text())
     assert len(pin["commit"]) == 40 and pin["files"]["utils/update_model.py"]
+
+
+def test_recorded_surgery_source_must_match(tmp_path, ft_repo):
+    verified = nh.verify_ft_repo(ft_repo)
+    logdir = tmp_path / "logdir"
+    logdir.mkdir()
+    nh.check_recorded_ft_repo(logdir, verified)  # no record: older model, accepted
+    (logdir / "hydragnn-source.json").write_text(json.dumps({"ft_repo": verified}))
+    nh.check_recorded_ft_repo(logdir, verified)
+    other = {**verified, "files": {"utils/update_model.py": "0" * 64}}
+    (logdir / "hydragnn-source.json").write_text(json.dumps({"ft_repo": other}))
+    with pytest.raises(ValueError, match="changing the pin"):
+        nh.check_recorded_ft_repo(logdir, verified)

@@ -349,6 +349,28 @@ def verify_ft_repo(ft_repo: str | Path | None = None) -> dict:
     return {"repository": pin["repository"], "commit": actual, "files": hashes}
 
 
+def check_recorded_ft_repo(logdir: str | Path, verified: dict) -> None:
+    """Refuse when a logdir recorded a different surgery source than the verified checkout.
+
+    Models fine-tuned before the pin existed have no ``ft_repo`` record and are accepted.
+    """
+    import json
+
+    path = Path(logdir) / "hydragnn-source.json"
+    if not path.is_file():
+        return
+    recorded = json.loads(path.read_text(encoding="utf-8")).get("ft_repo")
+    if recorded is None:
+        return
+    if recorded.get("commit") != verified["commit"] or recorded.get("files") != verified["files"]:
+        raise ValueError(
+            f"{path} was trained with head-surgery source {recorded.get('commit')} "
+            f"{recorded.get('files')}, but the verified checkout is {verified['commit']} "
+            f"{verified['files']}; changing the pin would change this model. Check out the "
+            "recorded version or retrain."
+        )
+
+
 def load_update_model(ft_repo: str | Path | None = None):
     """Import the pinned ``utils/update_model.py`` by file path (after :func:`verify_ft_repo`).
 

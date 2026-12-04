@@ -58,13 +58,19 @@ fi
 # the commit and file hashes before every fine-tune or head rebuild.
 _hg_ftpin="${_hg_repo}/src/matsim_agents/backends/mlip/hydragnn_ft_pin.json"
 HYDRAGNN_FT_PINNED_COMMIT=$(grep -o '"commit": *"[0-9a-f]\{40\}"' "${_hg_ftpin}" | grep -o '[0-9a-f]\{40\}')
+if [[ -z "${HYDRAGNN_FT_PINNED_COMMIT}" ]]; then
+  echo "hydragnn-env: no 40-character commit in ${_hg_ftpin}" >&2
+  return 1 2>/dev/null || exit 1
+fi
 HYDRAGNN_FT_REPO=${HYDRAGNN_FT_REPO:-${_hg_proj}/HydraGNN_GFM_FineTuning4Materials}
-export HYDRAGNN_FT_REPO
+export HYDRAGNN_FT_PINNED_COMMIT HYDRAGNN_FT_REPO
+# Only fine-tuning and rebuilding a fine-tuned head need this checkout (base-model inference does
+# not), so a mismatch is a warning here; matsim_agents verify_ft_repo refuses it when it is used.
 _hg_ft_actual=$(git -C "${HYDRAGNN_FT_REPO}" rev-parse HEAD 2>/dev/null || true)
 if [[ "${_hg_ft_actual}" != "${HYDRAGNN_FT_PINNED_COMMIT}" ]]; then
-  echo "hydragnn-env: ${HYDRAGNN_FT_REPO} is at '${_hg_ft_actual:-not a git checkout}', not the pinned" \
-    "fine-tuning commit ${HYDRAGNN_FT_PINNED_COMMIT} (see docs/hydragnn-frozen-source.md)" >&2
-  return 1 2>/dev/null || exit 1
+  echo "hydragnn-env: WARNING ${HYDRAGNN_FT_REPO} is at '${_hg_ft_actual:-not a git checkout}', not the" \
+    "pinned fine-tuning commit ${HYDRAGNN_FT_PINNED_COMMIT}; fine-tuning will refuse to run" \
+    "(see docs/hydragnn-frozen-source.md)" >&2
 fi
 
 hydragnn_export_pythonpath() {

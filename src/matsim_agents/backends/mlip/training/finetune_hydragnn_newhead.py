@@ -87,6 +87,7 @@ from matsim_agents.backends.mlip.hydragnn_newhead import (
     NODE_SUM_READOUT,
     PRETRAINED_ACTIVATION,
     READOUTS,
+    check_recorded_ft_repo,
     install_node_sum_head,
     keep_only_branch_7,
     load_update_model,
@@ -665,7 +666,9 @@ def finetune_hydragnn_newhead(
     root, example_dir = _resolve_hydragnn_paths(hydragnn_root)
     output_dir.mkdir(parents=True, exist_ok=True)
     gfm_logdir = Path(gfm_logdir).expanduser().resolve()
-    source_record = {**verify_hydragnn_source(gfm_logdir), "ft_repo": verify_ft_repo(ft_repo)}
+    ft_record = verify_ft_repo(ft_repo)
+    check_recorded_ft_repo(gfm_logdir, ft_record)
+    source_record = {**verify_hydragnn_source(gfm_logdir), "ft_repo": ft_record}
     resume_metadata = None
     if (gfm_logdir / "newhead.json").exists():
         resume_metadata, gfm_checkpoint, head_index = _load_resume_metadata(
