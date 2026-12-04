@@ -1,0 +1,3 @@
+ &bands
+    prefix='pt_us_so', filband='pt_us_so.bands', lsym=.true.
+ /

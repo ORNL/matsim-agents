@@ -1,0 +1,3 @@
+ &bands
+    prefix='si_nc', filband='si_nc.bands', lsym=.true.
+ /

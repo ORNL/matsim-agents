@@ -1,0 +1,25 @@
+ &control
+    calculation='bands'
+    prefix='ni_paw_lsda'
+    pseudo_dir='../../pseudo/'
+ /
+ &system
+    ibrav=2, celldm(1)=6.65, nat=1, ntyp=1,
+    nspin=2, starting_magnetization(1)=0.5,
+    ecutwfc=27.0, ecutrho=300.0, nbnd=14,
+    occupations='smearing', smearing='mv', degauss=0.02,
+ /
+ &electrons
+    conv_thr=1.0e-10
+ /
+ATOMIC_SPECIES
+ Ni 58.6934 Ni.pbe-spn-kjpaw_psl.1.0.0.UPF
+ATOMIC_POSITIONS {alat}
+ Ni 0.0 0.0 0.0
+K_POINTS {tpiba_b}
+ 5
+ 0.0 0.0 0.0 6
+ 1.0 0.0 0.0 6
+ 1.0 0.5 0.0 6
+ 0.5 0.5 0.5 6
+ 0.0 0.0 0.0 1

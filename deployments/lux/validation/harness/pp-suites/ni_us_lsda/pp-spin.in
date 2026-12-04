@@ -1,0 +1,6 @@
+ &inputpp
+    prefix='ni_us_lsda', filplot='spin.dat', plot_num=6
+ /
+ &plot
+    iflag=3, output_format=6, fileout='spin.cube'
+ /

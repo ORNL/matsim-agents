@@ -1,0 +1,3 @@
+ &dos
+    prefix='si_nc', fildos='si_nc.dos', Emin=-10.0, Emax=30.0, DeltaE=0.1, degauss=0.02
+ /

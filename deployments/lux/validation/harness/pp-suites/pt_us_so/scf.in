@@ -1,0 +1,20 @@
+ &control
+    calculation='scf'
+    prefix='pt_us_so'
+    pseudo_dir='../../pseudo/'
+ /
+ &system
+    ibrav=2, celldm(1)=7.42, nat=1, ntyp=1,
+    lspinorb=.true., noncolin=.true., starting_magnetization=0.0,
+    ecutwfc=30.0, ecutrho=250.0, nbnd=24,
+    occupations='smearing', smearing='mp', degauss=0.02,
+ /
+ &electrons
+    conv_thr=1.0e-10
+ /
+ATOMIC_SPECIES
+ Pt 79.90 Pt.rel-pz-n-rrkjus.UPF
+ATOMIC_POSITIONS {alat}
+ Pt 0.0 0.0 0.0
+K_POINTS {automatic}
+ 4 4 4 1 1 1

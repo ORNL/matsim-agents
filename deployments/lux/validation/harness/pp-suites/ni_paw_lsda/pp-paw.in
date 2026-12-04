@@ -1,0 +1,6 @@
+ &inputpp
+    prefix='ni_paw_lsda', filplot='paw.dat', plot_num=17
+ /
+ &plot
+    iflag=3, output_format=6, fileout='paw.cube'
+ /

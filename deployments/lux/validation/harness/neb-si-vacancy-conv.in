@@ -1,0 +1,60 @@
+BEGIN
+BEGIN_PATH_INPUT
+&PATH
+  restart_mode      = 'from_scratch'
+  string_method     = 'neb',
+  nstep_path        = 60,
+  ds                = 1.D0,
+  opt_scheme        = "broyden",
+  num_of_images     = 5,
+  k_max             = 0.3D0,
+  k_min             = 0.2D0,
+  path_thr          = 0.05D0,
+/
+END_PATH_INPUT
+BEGIN_ENGINE_INPUT
+&CONTROL
+  prefix         = "si_vacancy"
+/
+&SYSTEM
+  ibrav                  = 1,
+  celldm(1)              = 10.20,
+  nat                    = 7,
+  ntyp                   = 1,
+  ecutwfc                = 12.0D0,
+  occupations            = "smearing",
+  smearing               = "gaussian",
+  degauss                = 0.02D0,
+/
+&ELECTRONS
+  conv_thr    = 1.D-9,
+  mixing_beta = 0.3D0,
+/
+&IONS
+/
+ATOMIC_SPECIES
+Si  28.086  Si.pz-vbc.UPF
+K_POINTS { automatic }
+  2 2 2 0 0 0
+BEGIN_POSITIONS
+FIRST_IMAGE
+ATOMIC_POSITIONS { alat }
+Si   0.00  0.00  0.00
+Si   0.00  0.50  0.50
+Si   0.50  0.00  0.50
+Si   0.50  0.50  0.00
+Si   0.25  0.75  0.75
+Si   0.75  0.25  0.75
+Si   0.75  0.75  0.25
+LAST_IMAGE
+ATOMIC_POSITIONS { alat }
+Si   0.25  0.25  0.25
+Si   0.00  0.50  0.50
+Si   0.50  0.00  0.50
+Si   0.50  0.50  0.00
+Si   0.25  0.75  0.75
+Si   0.75  0.25  0.75
+Si   0.75  0.75  0.25
+END_POSITIONS
+END_ENGINE_INPUT
+END
