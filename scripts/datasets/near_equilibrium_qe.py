@@ -168,7 +168,10 @@ def _launch(slot, args):
     if args.gpu:
         return ProcessLaunch(
             hosts=(host,),
-            devices=(slot,),
+            devices=tuple(
+                args.device_offset + slot * args.gpus_per_slot + i
+                for i in range(args.gpus_per_slot)
+            ),
             ranks_per_node=args.ranks,
             threads_per_rank=args.threads,
             node_devices=args.node_devices,
@@ -190,8 +193,17 @@ def label(args) -> int:
     base_cfg = QEBackendConfig(**load_yaml_mapping(args.qe_config))
     frames = read(args.structures, index=":", format="extxyz")
     frames = [f for f in frames if args.min_atoms <= len(f) <= args.max_atoms]
+    if args.frames:
+        frames = [f for f in frames if f.info["frame_id"] in set(args.frames)]
+    if args.gpu and args.device_offset + args.slots * args.gpus_per_slot > args.node_devices:
+        raise SystemExit(f"{args.slots} slots x {args.gpus_per_slot} GPUs > {args.node_devices}")
     workdir = Path(args.workdir).resolve()
-    todo = [f for f in frames if not (workdir / f.info["frame_id"] / "result.json").exists()]
+
+    def done(f) -> bool:  # a failed frame (not converged, or unparsed output) runs again
+        path = workdir / f.info["frame_id"] / "result.json"
+        return path.exists() and json.loads(path.read_text())["converged"]
+
+    todo = [f for f in frames if not done(f)]
     if args.limit is not None:
         todo = todo[: args.limit]
     print(f"[label] {len(frames)} frames in range, {len(todo)} to run, {args.slots} slots")
@@ -200,7 +212,7 @@ def label(args) -> int:
         slot, f = slot_frame
         fid = f.info["frame_id"]
         # extxyz reads "18 18 18" back as an int array; a hand-written file may keep a string.
-        raw = f.info["kpts"]
+        raw = args.kpts or f.info["kpts"]
         kpts = tuple(int(x) for x in (raw.split() if isinstance(raw, str) else raw))
         cfg = base_cfg.model_copy(update={"kpts": kpts})
         wd = workdir / fid
@@ -317,6 +329,12 @@ def main(argv=None) -> int:
     lab.add_argument("--threads", type=int, default=1)
     lab.add_argument("--gpu", action="store_true")
     lab.add_argument("--node-devices", type=int, default=8)
+    lab.add_argument("--gpus-per-slot", type=int, default=1, help="GPUs per frame (--gpu)")
+    lab.add_argument("--device-offset", type=int, default=0, help="First GPU index (--gpu)")
+    lab.add_argument("--frames", nargs="+", default=None, help="Only these frame ids")
+    lab.add_argument(
+        "--kpts", type=int, nargs=3, default=None, help="Override the frame's k-mesh (tests)"
+    )
     lab.add_argument("--min-atoms", type=int, default=1)
     lab.add_argument("--max-atoms", type=int, default=10**6)
     lab.add_argument("--limit", type=int, default=None, help="Run at most this many frames")
