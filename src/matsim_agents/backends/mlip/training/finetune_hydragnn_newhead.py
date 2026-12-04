@@ -658,6 +658,9 @@ def finetune_hydragnn_newhead(
     backbone_activation: str | None = None,
     magnetic_features: dict | None = None,
     magnetic_induced_tolerance: float = DEFAULT_INDUCED_TOLERANCE,
+    supplement_datasets: list[str | Path] | None = None,
+    supplement_offsets: str | Path | None = None,
+    supplement_repeat: int = 1,
 ) -> Path:
     """Keep pretrained branch-7 (OMat24) as the single head and fine-tune it.
 
@@ -671,6 +674,10 @@ def finetune_hydragnn_newhead(
     ``magnetic_spec`` record) adds the frames' DFT moments as node inputs; a frame with a
     moment above ``magnetic_induced_tolerance`` (muB) on an element outside its
     ``magnetizable_elements`` is refused.
+    ``supplement_datasets`` (pretraining labels only) adds labelled extxyz frames from
+    another DFT code to the training split, converted with the per-element
+    ``supplement_offsets`` record (:mod:`.hydragnn_supplement`) and repeated
+    ``supplement_repeat`` times.
     Returns the output logdir (``config.json`` + ``newhead.json`` +
     ``checkpoint_name``). With ``run=False`` only one forward/loss step runs.
     """
@@ -738,6 +745,43 @@ def finetune_hydragnn_newhead(
         per_frame=energy_labels == "pretraining",
     )
     charge, spin = conditioning
+    supplement_record = None
+    if supplement_datasets:
+        if energy_labels != "pretraining" or supplement_offsets is None:
+            raise ValueError("supplement datasets need pretraining labels and an offsets record")
+        from matsim_agents.backends.mlip.training.hydragnn_supplement import (
+            load_offsets,
+            load_supplement_frames,
+        )
+        from matsim_agents.core.hashing import sha256_file
+
+        offsets = load_offsets(supplement_offsets)
+        extra_frames = load_supplement_frames(
+            supplement_datasets,
+            offsets,
+            subset_manifest["linear_fit_eV_per_atom"],
+            conditioning,
+            repeat=supplement_repeat,
+        )
+        frames = list(frames) + extra_frames
+        supplement_record = {
+            "datasets": [
+                {"path": str(Path(p).resolve()), "sha256": sha256_file(p)}
+                for p in supplement_datasets
+            ],
+            "offsets": offsets,
+            "offsets_sha256": sha256_file(supplement_offsets),
+            "repeat": int(supplement_repeat),
+            "n_frames": len(extra_frames) // int(supplement_repeat),
+        }
+        log.info(
+            "Supplement: %d frames x%d from %s",
+            supplement_record["n_frames"],
+            supplement_repeat,
+            [str(p) for p in supplement_datasets],
+        )
+    elif supplement_offsets is not None:
+        raise ValueError("supplement_offsets given without supplement_datasets")
     root, example_dir = _resolve_hydragnn_paths(hydragnn_root)
     output_dir.mkdir(parents=True, exist_ok=True)
     gfm_logdir = Path(gfm_logdir).expanduser().resolve()
@@ -939,6 +983,7 @@ def finetune_hydragnn_newhead(
             "stress_weight": s_w,
             "s_scale": s_scale,
             "n_train_stress_frames": n_stress,
+            "supplement": supplement_record,
             "protocol": f"newhead-finetune-{strategy}",
             "energy_readout": readout,
             "energy_labels": energy_labels,
@@ -1129,6 +1174,19 @@ def main(argv: list[str] | None = None) -> int:
         help="Weight of the stress MSE (frames with an info['stress'] label); 0 disables it.",
     )
     parser.add_argument(
+        "--supplement-dataset",
+        action="append",
+        default=None,
+        help="Labelled extxyz from another DFT code to add to training (repeatable; "
+        "pretraining labels only).",
+    )
+    parser.add_argument(
+        "--supplement-offsets",
+        default=None,
+        help="Per-element offsets record from scripts/datasets/near_equilibrium_qe.py offsets.",
+    )
+    parser.add_argument("--supplement-repeat", type=int, default=1)
+    parser.add_argument(
         "--no-normalize",
         dest="normalize",
         action="store_false",
@@ -1167,6 +1225,9 @@ def main(argv: list[str] | None = None) -> int:
         energy_weight=args.energy_weight,
         force_weight=args.force_weight,
         stress_weight=args.stress_weight,
+        supplement_datasets=args.supplement_dataset,
+        supplement_offsets=args.supplement_offsets,
+        supplement_repeat=args.supplement_repeat,
         normalize=args.normalize,
         grad_clip=args.grad_clip,
         warmup_frac=args.warmup_frac,
