@@ -5,11 +5,13 @@
 #SBATCH --gpus-per-node=2
 #SBATCH --time=00:25:00
 #SBATCH --job-name=qe-silicon-check
-#SBATCH --output=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests/silicon-%j.out
+#SBATCH --output=%x-%j.out
 
 # Silicon reference checks of the installed GPU pw.x against the CPU build of the same source.
 set -uo pipefail
-ROOT=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+ROOT=${QE_LUX}
 FT="${ROOT}/feature-tests"
 GPU="${GPU_PW:-${ROOT}/release/develop_omp5-gpu-47ac73d3/bin/pw.x}"
 CPU="${ROOT}/release/develop_omp5-cpu-47ac73d3/bin/pw.x"

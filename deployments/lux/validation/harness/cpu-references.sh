@@ -5,12 +5,14 @@
 #SBATCH --exclusive
 #SBATCH --time=06:00:00
 #SBATCH --job-name=qe-cpu-references
-#SBATCH --output=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests/cpu-references-%j.out
+#SBATCH --output=%x-%j.out
 # CPU reference runs (release/develop_omp5-cpu-47ac73d3) that gport-pw/ph/chains/neb.sh and gpsi-fix.sh
 # compare the GPU executables with: runs/cpu, ph-cpu, pp-cpu, phtools-cpu, hp-cpu, cpu-r2, cpu-nk2, cpu-pools.
 # Same commands and rank layouts as the GPU scripts, with the CPU build. Run it once, before them.
 set -uo pipefail
-ROOT=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+ROOT=${QE_LUX}
 FT="${ROOT}/feature-tests"
 mapfile -t cores < <(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0)), sep="\n")')
 (cd "${ROOT}/release/develop_omp5-cpu-47ac73d3/bin" && sha256sum ./*.x)

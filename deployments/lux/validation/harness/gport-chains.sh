@@ -5,12 +5,14 @@
 #SBATCH --exclusive
 #SBATCH --time=02:30:00
 #SBATCH --job-name=qe-gport-chains
-#SBATCH --output=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests/gport-chains-%j.out
+#SBATCH --output=%x-%j.out
 # Validation of the GPU port patch (qe-lux-gpu-port.patch) with the executables built by the recipe
 # from a clean upstream clone (recipe-check/clean), copied to release/develop_omp5-gpu-47ac73d3; results in runs/*-gport, compared with the CPU build.
 set -uo pipefail
-FT=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/feature-tests
-B="${GPORT_BIN:-/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux/release/develop_omp5-gpu-47ac73d3/bin}"
+MATSIM_DIR="${MATSIM_DIR:-${SLURM_SUBMIT_DIR:-$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)}}"
+QE_LUX="${QE_LUX:-${MATSIM_DIR}/external/quantum-espresso/lux}"
+FT=${QE_LUX}/feature-tests
+B="${GPORT_BIN:-${QE_LUX}/release/develop_omp5-gpu-47ac73d3/bin}"
 (cd "${B}" && sha256sum ./*.x)
 mapfile -t cores < <(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0)), sep="\n")')
 export GPU_BIN="${B}" DEV_BIN="${B}"

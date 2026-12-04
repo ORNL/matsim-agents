@@ -33,13 +33,13 @@ def test_hydragnn_main_dependency_contract() -> None:
         requirement.name: requirement
         for requirement in map(Requirement, project["optional-dependencies"]["hydragnn"])
     }
-    for version in ("2.13.0a0+gitcf30153", "2.13.0", "2.14.0"):
+    for version in ("2.13.0a0+gitcf30153", "2.13.0", "2.14.0", "2.15.0"):
         assert version in requirements["torch"].specifier
-    for version in ("2.12.0", "2.15.0"):
+    for version in ("2.12.0", "2.16.0"):
         assert version not in requirements["torch"].specifier
-    for version in ("0.28.0a0", "0.28.0", "0.29.0"):
+    for version in ("0.28.0a0", "0.28.0", "0.29.0", "0.29.2"):
         assert version in requirements["torchvision"].specifier
-    for version in ("0.27.0", "0.30.0"):
+    for version in ("0.27.0", "0.31.0"):
         assert version not in requirements["torchvision"].specifier
     assert not any(
         dep.startswith("torchaudio") for dep in project["optional-dependencies"]["hydragnn"]

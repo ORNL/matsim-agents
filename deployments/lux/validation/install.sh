@@ -34,13 +34,10 @@ mkdir -p "${FT}/pseudo" "${ROOT}/smoke-test" "${ROOT}/pslibrary"
 cp -rp "${HERE}/harness/." "${FT}/"
 cp -p "${HERE}/smoke-test/"* "${ROOT}/smoke-test/"
 
-# The scripts as run on Lux, with their absolute paths moved to ROOT (longest prefix first).
-OLD=/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo
-for f in "${FT}"/*.sh "${FT}"/*.py; do
-    sed -i -e "s|${OLD}/matsim-agents/external/quantum-espresso/lux|${ROOT}|g" \
-           -e "s|${OLD}/matsim-agents|${REPO}|g" \
-           -e "s|${OLD}/pslibrary-1.0.0-pbe-paw|${ROOT}/pslibrary|g" \
-           -e "s|^#SBATCH --account=lrn130|#SBATCH --account=${ACCOUNT}|" "${f}"
+# The harness scripts locate the checkout and QE tree themselves (MATSIM_DIR, QE_LUX); only the
+# scheduler account is site-specific.
+for f in "${FT}"/*.sh; do
+    sed -i -e "s|^#SBATCH --account=lrn130|#SBATCH --account=${ACCOUNT}|" "${f}"
 done
 
 for flavor in gpu cpu; do

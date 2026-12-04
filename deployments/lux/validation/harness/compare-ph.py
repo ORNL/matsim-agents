@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path("/lustre/orion/lrn130/proj-shared/mlupopa/DarioDemo/matsim-agents/external/quantum-espresso/lux")
+ROOT = Path(os.environ.get("QE_LUX") or Path(os.environ.get("MATSIM_DIR") or Path(__file__).resolve().parents[4]) / "external/quantum-espresso/lux")
 FT = ROOT / "feature-tests"
 ARGS = {"pw": "1", "ph": "2"}
 # QE's test-suite absolute tolerances: energy (Ry), phonon frequencies (cm-1), dielectric tensor, effective charges.
