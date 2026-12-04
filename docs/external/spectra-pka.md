@@ -44,6 +44,11 @@ make                                                       # serial; produces ./
 * Requirements: GNU make and a Fortran compiler. The Makefile uses `gfortran` with
   `-ffree-line-length-none`. It built with `gfortran` 7.5 on Frontier (upstream commit
   `fff9e3f`).
+* **Lux** (`fff9e3f`, gfortran 14.4.0): `deployments/lux/setup/build-spectra-pka-lux.sh` builds it under
+  `.hpc-build/lux/` and `ZR.indexes` matches upstream. Lux has no gfortran on `PATH` (the gcc module does not add
+  it); the wrapper uses `/sw/lux/gcc/14.4.0/bin/gfortran` (override with `SPECTRA_PKA_FC`), and the common builder
+  adds that toolchain's `lib64` to `LD_LIBRARY_PATH` for the smoke test. `ZR.out` differs from upstream's shipped
+  file in the same way as on Frontier (older output format).
 * **Do not use `make -j`.** The Makefile has no module dependency ordering, so a parallel
   build fails with `Can't open module file 'globals.mod'`. Run `make clean && make` to retry.
 * Smoke test (bundled data, no download): run `../../spectra-pka ZR.in` in a scratch copy of

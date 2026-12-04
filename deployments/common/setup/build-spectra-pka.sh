@@ -5,7 +5,9 @@
 # Usage:   bash deployments/common/setup/build-spectra-pka.sh
 # Env:     SPECTRA_PKA_DIR     checkout/build directory (default: <repo>/external/SPECTRA-PKA)
 #          SPECTRA_PKA_COMMIT  upstream commit to build (default: the one validated on Frontier)
-#          SPECTRA_PKA_FC      Fortran compiler (default: gfortran; validated with gfortran 7.5)
+#          SPECTRA_PKA_FC      Fortran compiler (default: gfortran on PATH; validated with gfortran 7.5
+#                              on Frontier and 14.4.0 on Lux, where it is not on PATH: see
+#                              deployments/lux/setup/build-spectra-pka-lux.sh)
 #          SPECTRA_PKA_SMOKE_DIR  scratch directory for the smoke test
 #          SPECTRA_PKA_ALLOW_OTHER_COMMIT=1  build a checkout that is not at SPECTRA_PKA_COMMIT
 # Needs internet for the clone, so run it on a login node. No scheduler allocation is required.
@@ -20,7 +22,18 @@ COMMIT="${SPECTRA_PKA_COMMIT:-fff9e3f}"
 SRC="${SPECTRA_PKA_DIR:-${REPO}/external/SPECTRA-PKA}"
 FC="${SPECTRA_PKA_FC:-gfortran}"
 
-command -v "${FC}" >/dev/null || { echo "Fortran compiler not found: ${FC}" >&2; exit 2; }
+FC_PATH="$(command -v "${FC}" || true)"
+if [[ -z "${FC_PATH}" ]]; then
+    echo "Fortran compiler not found: ${FC}" >&2
+    echo "Put a gfortran on PATH or set SPECTRA_PKA_FC to its full path." >&2
+    echo "On Lux the gcc module does not add it to PATH: use deployments/lux/setup/build-spectra-pka-lux.sh." >&2
+    exit 2
+fi
+# A toolchain gfortran outside the system directories needs its own libgfortran at run time (smoke test).
+FC_LIBDIR="$(CDPATH= cd -P -- "$(dirname "${FC_PATH}")/../lib64" 2>/dev/null && pwd -P || true)"
+if [[ -n "${FC_LIBDIR}" && "${FC_LIBDIR}" != /usr/lib64 && "${FC_LIBDIR}" != /lib64 && -e "${FC_LIBDIR}/libgfortran.so" ]]; then
+    export LD_LIBRARY_PATH="${FC_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+fi
 command -v make >/dev/null || { echo "make not found" >&2; exit 2; }
 
 if [[ ! -d "${SRC}/.git" ]]; then
