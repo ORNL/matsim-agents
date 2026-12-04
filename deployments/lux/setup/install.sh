@@ -20,8 +20,11 @@ RECREATE_ENV="${RECREATE_ENV:-0}"
 RECREATE_UMA_ENV="${RECREATE_UMA_ENV:-${RECREATE_ENV}}"
 RECREATE_MACE_ENV="${RECREATE_MACE_ENV:-${RECREATE_ENV}}"
 SKIP_VLLM="${SKIP_VLLM:-1}"
-# HydraGNN ships Lux installers for two ROCm stacks: rocm72 (matches the Lux QE build) or rocm714.
-ROCM_VARIANT="${ROCM_VARIANT:-rocm72}"
+# Lux stack: HydraGNN's rocm714 installer (rocm/7.14.0) with PyTorch 2.15.0+rocm7.14.
+# ROCM_VARIANT=rocm72 selects the older stack (torch 2.14.x); then set TORCH_VERSION accordingly.
+ROCM_VARIANT="${ROCM_VARIANT:-rocm714}"
+TORCH_VERSION="${TORCH_VERSION:-2.15.0}"
+E3NN_VERSION="${E3NN_VERSION:-0.5.1}"   # HydraGNN's installer leaves e3nn unpinned
 
 log() { printf '\033[1;34m[lux-install]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[lux-install]\033[0m %s\n' "$*" >&2; exit 1; }
@@ -55,6 +58,13 @@ log "Installing HydraGNN and its ROCm/PyG/MPI dependencies first"
 
 PYTHON="${VENV_PATH}/bin/python"
 [[ -x "${PYTHON}" ]] || die "HydraGNN did not create ${VENV_PATH}"
+log "Pinning e3nn==${E3NN_VERSION}"
+"${PYTHON}" -m pip install "e3nn==${E3NN_VERSION}"
+case "$("${PYTHON}" -c 'import torch; print(torch.__version__)')" in
+    "${TORCH_VERSION}"+rocm*) ;;
+    *) die "torch is not ${TORCH_VERSION}+rocm*: the ROCm wheel index moved; set TORCH_VERSION or pin it" ;;
+esac
+[[ -x "${PYTHON}" ]] || die "HydraGNN did not create ${VENV_PATH}"
 log "Installing HydraGNN and matsim-agents wheels into the same environment"
 # --no-build-isolation: avoids pip's PEP 517 isolated build env, which needs
 # network/TLS to fetch build backends; those backends are pre-installed here
@@ -65,6 +75,7 @@ log "Installing HydraGNN and matsim-agents wheels into the same environment"
 "${PYTHON}" -m pip install --upgrade-strategy only-if-needed hf_transfer
 "${PYTHON}" -m pip check
 "${PYTHON}" -c "import hydragnn, matsim_agents, torch; print('verified', torch.__version__)"
+"${PYTHON}" -c "import e3nn; assert e3nn.__version__ == '${E3NN_VERSION}', e3nn.__version__"
 if [[ "${INSTALL_UMA}" == "1" || "${INSTALL_MACE}" == "1" ]]; then
     die "UMA/MACE compatibility environments are not wired for Lux; this environment is HydraGNN only"
 fi
