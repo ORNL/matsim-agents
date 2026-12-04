@@ -127,6 +127,82 @@ def test_slab_material_uses_the_declared_isotopes(tmp_path):
     }  # untouched element stays natural
 
 
+def _layered(tmp_path):
+    from matsim_agents.backends.external.openmc_activation.transport import TransportSpec
+
+    data = _transport_config(tmp_path).model_dump(mode="json")
+    data["model"] = {
+        "kind": "layered_slab",
+        "lateral_dimensions_cm": [10, 10],
+        "source_energy_eV": 14.1e6,
+        "tally_layer": "armor",
+        "layers": [
+            {
+                "name": "armor",
+                "thickness_cm": 0.5,
+                "components": [
+                    {
+                        "composition": {"Ta": 0.5, "W": 0.5},
+                        "isotope_overrides": {"Ta": {"181": 1.0}},
+                        "density_g_cm3": 17.0,
+                    }
+                ],
+            },
+            {
+                "name": "blanket",
+                "thickness_cm": 5,
+                "components": [
+                    {
+                        "composition": {"Fe": 0.9, "Cr": 0.1},
+                        "fraction_type": "wo",
+                        "density_g_cm3": 7.8,
+                        "volume_fraction": 0.7,
+                    },
+                    {"composition": {"He": 1.0}, "density_g_cm3": 0.005, "volume_fraction": 0.3},
+                ],
+            },
+        ],
+    }
+    return data, TransportSpec
+
+
+def test_layered_slab_is_validated(tmp_path):
+    data, spec_cls = _layered(tmp_path)
+    assert spec_cls.model_validate(data).model.tally_volume_cm3 == pytest.approx(50.0)
+    for mutate, message in (
+        (lambda m: m.update(tally_layer="nope"), "not one of the layers"),
+        (lambda m: m["layers"][1].update(name="armor"), "unique"),
+        (lambda m: m.update(tally_layer="blanket"), "single homogeneous"),
+        (lambda m: m["layers"][1]["components"][0].update(volume_fraction=0.5), "sum to 1"),
+        (lambda m: m["layers"][0]["components"][0].update(fraction_type="wo"), "require"),
+        (lambda m: m.update(lateral_dimensions_cm=[10, 0]), "positive"),
+    ):
+        bad, _ = _layered(tmp_path)
+        mutate(bad["model"])
+        with pytest.raises(ValueError, match=message):
+            spec_cls.model_validate(bad)
+
+
+def test_layered_slab_builds_stacked_geometry_and_mixed_materials(tmp_path):
+    openmc = pytest.importorskip("openmc")
+    from matsim_agents.backends.external.openmc_activation import transport
+
+    data, spec_cls = _layered(tmp_path)
+    config = spec_cls.model_validate(data)
+    model, cell = transport._layered_slab_model(openmc, config.model)
+    assert cell.name == "armor"
+    assert [c.name for c in model.geometry.get_all_cells().values()] == [
+        "vacuum-gap",
+        "armor",
+        "blanket",
+    ]
+    assert transport._isotopic_composition(openmc, cell.fill)["Ta"] == {"181": pytest.approx(1.0)}
+    composition = transport._elemental_composition(openmc, cell.fill)
+    assert composition == {"Ta": pytest.approx(0.5), "W": pytest.approx(0.5)}
+    names = {n for m in model.materials for n in m.get_nuclides()}
+    assert {"He4", "Fe56", "Cr52"} <= names
+
+
 def test_transport_cli_dry_run_does_not_execute(tmp_path):
     import yaml
     from typer.testing import CliRunner
