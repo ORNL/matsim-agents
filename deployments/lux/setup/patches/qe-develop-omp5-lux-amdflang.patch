@@ -1371,10 +1371,10 @@ index d8dd2f972..450b00be6 100644
                 ! beta is here used as work space to calculate dbetapsi
 diff --git a/PW/src/vhpsi_omp.f90 b/PW/src/vhpsi_omp.f90
 new file mode 100644
-index 000000000..dc42c4489
+index 000000000..a52889bed
 --- /dev/null
 +++ b/PW/src/vhpsi_omp.f90
-@@ -0,0 +1,533 @@
+@@ -0,0 +1,544 @@
 +!
 +! Copyright (C) 2001-2025 Quantum ESPRESSO Foundation
 +! This file is distributed under the terms of the
@@ -1890,6 +1890,17 @@ index 000000000..dc42c4489
 +  !
 +END SUBROUTINE vhpsi_omp
 +#else
++!-----------------------------------------------------------------------
++MODULE hubbard_omp
++  !-----------------------------------------------------------------------
++  !! Empty without OpenMP offload. CMake's Fortran dependency scan does not
++  !! evaluate the preprocessor condition above, so it expects this module
++  !! in every build.
++  !
++  IMPLICIT NONE
++  !
++END MODULE hubbard_omp
++!
 +!-----------------------------------------------------------------------
 +SUBROUTINE vhpsi_omp( ldap, np, mps, psip, hpsi )
 +  !-----------------------------------------------------------------------

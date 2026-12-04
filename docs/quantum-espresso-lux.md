@@ -436,7 +436,9 @@ The `pw.x`, `neb.x`, and `ph.x` runs used the executables installed by the
 recipe with patch SHA-256 `edc1c1e1…`. A later revision (`049c9d2b…`) adds
 the other executables and builds the same three bit for bit; the `hp.x`,
 post-processing, and CPU-tool runs used it. The Hubbard runs below name the
-patch they used; the current patch is `f4474567…`. All runs used one OpenMP thread
+patch they used; the current patch is `56e1d619…`, which differs from
+`f4474567…` only in code compiled in the CPU build (an empty `hubbard_omp`
+module, without which the CPU build fails from clean sources). All runs used one OpenMP thread
 per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
 patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
 from QE's `test-suite` or `NEB/examples`.
