@@ -138,5 +138,6 @@ directories. `--accounting-csv FILE` adds allocations you supply as
 | `kinetics build-network CONFIG --out FILE` | NEB records to a transition-network JSON. |
 | `kinetics validate NETWORK --initial-state X` | Evidence coverage and reachability. |
 | `kinetics kmc CONFIG --out DIR` | Ensemble KMC over temperatures; exploratory by default. |
+| `kinetics cluster-dynamics CONFIG [--validate] [--out DIR]` | Linear cluster-dynamics master equation; `--validate`/`--dry-run` only builds and checks. |
 
 See [Defect catalog, MLIP NEB and KMC](../workflows/kinetics-and-defect-catalog.md).
