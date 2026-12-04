@@ -152,6 +152,8 @@ def dft_execution_signature(cfg: DFTConfig, launch: ProcessLaunch) -> str:
         expected = cfg.vasp.vasp_expected_sha256 or os.environ.get("VASP_EXPECTED_SHA256")
         if expected is not None:
             payload["expected_executable_sha256"] = expected
+        if cfg.vasp.vasp_ncl_bin is not None:
+            payload["spinor_executable"] = path_identity(cfg.vasp.vasp_ncl_bin)
         if cfg.vasp.vasp_ncl_expected_sha256 is not None:
             payload["expected_spinor_executable_sha256"] = cfg.vasp.vasp_ncl_expected_sha256
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")

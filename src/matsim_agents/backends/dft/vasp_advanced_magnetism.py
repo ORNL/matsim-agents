@@ -76,10 +76,27 @@ def _require_finished(result: DFTResult, what: str) -> None:
         )
 
 
-def _request_directory(kind: str, request: Any, fields: tuple[str, ...]) -> str:
-    """Directory name of one request: ``kind`` and a digest of everything that defines it."""
+def _request_directory(
+    kind: str,
+    request: Any,
+    fields: tuple[str, ...],
+    atoms: Any | None = None,
+) -> str:
+    """Directory name of one request: kind plus the complete structural/request identity."""
     identity = {name: getattr(request, name) for name in ("structure_id", "method_signature")}
     identity.update({name: getattr(request, name) for name in fields})
+    if atoms is not None:
+        identity["structure"] = {
+            "symbols": atoms.get_chemical_symbols(),
+            "positions_A": atoms.get_positions().tolist(),
+            "cell_A": atoms.cell.array.tolist(),
+            "pbc": atoms.pbc.tolist(),
+            "atom_ids": (
+                [int(value) for value in atoms.arrays["atom_id"]]
+                if "atom_id" in getattr(atoms, "arrays", {})
+                else None
+            ),
+        }
     return f"{kind}-{sha256_json(identity)[:16]}"
 
 
@@ -137,9 +154,20 @@ def dlm_sign_patterns(request: Any) -> list[tuple[int, ...]]:
             )
         signs = np.empty(len(request.atom_ids), dtype=int)
         for indices in sites.values():
-            half, odd = divmod(len(indices), 2)
-            majority = [int(rng.choice((1, -1)))] * odd
-            signs[indices] = rng.permutation(np.array([1] * half + [-1] * half + majority))
+            n = len(indices)
+            if n % 2:
+                majority_sign = int(rng.choice((1, -1)))
+                minority_sign = -majority_sign
+                n_majority = n // 2 + 1
+                n_minority = n // 2
+                group = np.array(
+                    [majority_sign] * n_majority + [minority_sign] * n_minority,
+                    dtype=int,
+                )
+            else:
+                n_half = n // 2
+                group = np.array([1] * n_half + [-1] * n_half, dtype=int)
+            signs[indices] = rng.permutation(group)
         pattern = tuple(int(sign) for sign in signs)
         if pattern in seen:
             continue
@@ -203,9 +231,12 @@ class VASPAdvancedMagnetismBackend:
                 "rotation_axis",
                 "phase_origin_rad",
             ),
+            atoms,
         )
         result = self._run_job(self._spec(directory, "run", atoms, config), incar)
         _require_finished(result, "VASP spin-spiral run")
+        if result.energy_eV is None:
+            raise RuntimeError(f"VASP spin-spiral run has no energy: {result.work_dir}")
         if result.magmom_vectors_muB is None:
             raise RuntimeError(f"VASP spin-spiral run printed no site moments: {result.work_dir}")
         by_id = dict(
@@ -257,6 +288,7 @@ class VASPAdvancedMagnetismBackend:
                 "n_configurations",
                 "seed",
             ),
+            atoms,
         )
         configurations = []
         for index, pattern in enumerate(dlm_sign_patterns(request)):
@@ -271,6 +303,10 @@ class VASPAdvancedMagnetismBackend:
                 self._spec(directory, name, atoms, config), vasp_magnetic_incar(config, atoms)
             )
             _require_finished(result, f"VASP DLM configuration {name}")
+            if result.energy_eV is None:
+                raise RuntimeError(
+                    f"VASP DLM configuration {name} has no energy: {result.work_dir}"
+                )
             if result.magmoms_muB is None:
                 raise RuntimeError(f"VASP DLM run printed no site moments: {result.work_dir}")
             by_id = dict(

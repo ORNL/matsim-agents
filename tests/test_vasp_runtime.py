@@ -901,4 +901,5 @@ def test_dft_identities_track_the_spinor_executable(tmp_path):
     other = identities(vasp_ncl_bin=tmp_path / "vasp_ncl_other")
     pinned = identities(vasp_ncl_bin=tmp_path / "vasp_ncl", vasp_ncl_expected_sha256="b" * 64)
     assert len({plain[0], spinor[0], other[0]}) == 3
+    assert plain[1] != spinor[1] and other[1] != spinor[1]
     assert pinned[0] == spinor[0] and pinned[1] != spinor[1]
