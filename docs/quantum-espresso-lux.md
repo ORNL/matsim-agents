@@ -179,6 +179,48 @@ EXTRA_CMAKE_ARGS="-DSOME_OPTION=ON" bash deployments/lux/setup/build-qe-gpu-lux.
 patches; the patches are written against the pinned commit and other revisions
 are untested.
 
+### QE source with the Lux patches applied (fork)
+
+The patched QE source is also published as a git repository, for reading the
+changes as commits or building without the patch step:
+
+- Repository: <https://github.com/allaffa/q-e>
+- Branch `lux-gpu-port`, pinned commit
+  `44f769116fb2fd738761ff99a34ea480f04e4f63`: upstream `develop_omp5` at
+  `50d1c488aa070cfcf3a3b27b74853626837c0adf`, plus
+  `qe-develop-omp5-lux-amdflang.patch` (commit `58d668aef`), plus
+  `qe-lux-gpu-port.patch` (four commits, one per GPU change).
+- Branch `lux-pinned`, commit `58d668aef028dab02c50b852df369a392072845e`:
+  upstream plus the toolchain patch only, without the GPU port.
+
+The fork's tree at `44f76911` is identical to the upstream commit with both
+QE patches applied, so the two routes produce the same source. The Wannier90
+patch is not in the fork, because Wannier90 is a submodule; the build script
+still applies it.
+
+To build from the fork, point the script at it; it reports the two QE patches
+as already applied:
+
+```bash
+QE_REPO=https://github.com/allaffa/q-e.git \
+QE_VERSION=lux-gpu-port \
+QE_COMMIT=44f769116fb2fd738761ff99a34ea480f04e4f63 \
+PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh   # login node
+```
+
+then run the build as usual with the same three variables. Use a new
+`QE_PREFIX` or `SRC_DIR` if a clone of upstream already exists there: the
+script does not change the remote of an existing source tree. To clone by hand:
+
+```bash
+git clone --branch lux-gpu-port https://github.com/allaffa/q-e.git
+cd q-e && git checkout --detach 44f769116fb2fd738761ff99a34ea480f04e4f63
+git submodule update --init external/devxlib external/mbd external/wannier90
+```
+
+When the QE patches change, update the fork's `lux-gpu-port` branch and the
+commit given here together.
+
 ### Workarounds baked into the build script
 
 `develop_omp5` was developed against the Cray compiler and its HIP-based
