@@ -199,10 +199,10 @@ index 1637dbfa7..2c8a78094 100644
    ! ... broadcast eigenvectors and eigenvalues to all other processors
 diff --git a/LAXlib/la_rocsolver.f90 b/LAXlib/la_rocsolver.f90
 new file mode 100644
-index 000000000..31f40c0fd
+index 000000000..c99f682a9
 --- /dev/null
 +++ b/LAXlib/la_rocsolver.f90
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,184 @@
 +!
 +! Lux (MI355X) port: GPU generalized Hermitian/symmetric eigensolver through
 +! rocSOLVER for the OpenMP-offload build (__OPENMP_GPU + __ROCBLAS, i.e. QE_ENABLE_ROCM).
@@ -218,8 +218,9 @@ index 000000000..31f40c0fd
 +!   QE_ROCSOLVER=0          disable (always LAPACK)
 +!   QE_ROCSOLVER_MIN_N=<n>  smallest matrix order solved on the GPU (default 256)
 +!
-+#if defined(__OPENMP_GPU) && defined(__ROCBLAS)
 +MODULE laxlib_rocsolver
++! Empty in builds without OpenMP offload and rocBLAS (CMake still expects the .mod file).
++#if defined(__OPENMP_GPU) && defined(__ROCBLAS)
 +  USE iso_c_binding
 +  IMPLICIT NONE
 +  PRIVATE
@@ -384,8 +385,8 @@ index 000000000..31f40c0fd
 +    DEALLOCATE( a, b, w, wk, dinfo )
 +  END SUBROUTINE lax_rocsolver_dsygvd
 +  !
-+END MODULE laxlib_rocsolver
 +#endif
++END MODULE laxlib_rocsolver
 diff --git a/LAXlib/rdiaghg.f90 b/LAXlib/rdiaghg.f90
 index 674eec3bb..7b0a8385e 100644
 --- a/LAXlib/rdiaghg.f90

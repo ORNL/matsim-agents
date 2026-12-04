@@ -63,8 +63,8 @@ frequencies, and Hubbard parameters agree with a CPU build of the same source
   directories, NEB with FCP or GC-SCF, and the phonon suites for AHC,
   restart, multipoles, two-chemical-potential, and electron-phonon
   interpolation.
-- GPU performance is not qualified. On the small validation inputs one GPU is
-  slower than a few CPU cores. Timed one run at a time, without tracing (job
+- GPU performance is qualified only for the cases below. On the small
+  validation inputs one GPU is slower than a few CPU cores. Timed one run at a time, without tracing (job
   457823, wall time reported by QE): the 64-atom silicon SCF takes 7.2 s on
   one GPU, 12.6 s on one CPU core, and 4.0 s on eight CPU ranks; the QE
   `ph_metal` electron-phonon run takes 212 s on one GPU and 11 s on one CPU
@@ -73,7 +73,15 @@ frequencies, and Hubbard parameters agree with a CPU build of the same source
   and 5 s on four CPU ranks; QE's `neb1` example takes 23 s on one GPU and
   7 s on one CPU core. The 64 `pw.x` feature inputs that run without a
   preceding SCF take 829 s in total on one GPU and 382 s on one CPU core
-  (elapsed time of the job steps). Larger systems were not benchmarked.
+  (elapsed time of the job steps). These timings predate
+  `qe-lux-gpu-port.patch`. For a larger system, a 128-atom W-alloy SCF on 8
+  GPUs (`-nk 8`, three SCF iterations) took 11m28 without that patch and
+  7m04 with it, with the same total energy (−82706.09326919 Ry), on
+  development builds. Those outputs were not kept and the input is lost, so
+  the figure is not reproducible. Its replacement, the committed input
+  [`deployments/lux/benchmarks/qe-walloy128-pw.in`](../deployments/lux/benchmarks/qe-walloy128-pw.in)
+  (128 atoms, W-Ta-Mo-Cr-Hf, PAW), timed with the previous release build and
+  the recipe build, is queued (job 459792); no result is reported here yet.
 - GPU-aware MPI and batched FFTs are disabled. Spread work over GPUs with
   k-point pools or NEB images (see [Run](#run)).
 - There is no matsim-agents runtime integration (active-learning DFT step) for
@@ -93,8 +101,8 @@ remain installed.
   `mbd`, and `wannier90` submodules). This branch carries the OpenMP target
   implementation of PW. QE's `develop` branch builds with GPU flags on Lux but
   contains no PW target regions, so it runs entirely on the CPU.
-- GPU offload via OpenMP target (`QE_ENABLE_OFFLOAD`) with rocBLAS and
-  hipFFT/rocFFT (`QE_ENABLE_ROCM`), targeting `gfx950`.
+- GPU offload via OpenMP target (`QE_ENABLE_OFFLOAD`) with rocBLAS,
+  rocSOLVER, and hipFFT/rocFFT (`QE_ENABLE_ROCM`), targeting `gfx950`.
 - GPU build: `pw.x`, `neb.x`, `ph.x`, `hp.x`, `pp.x`, `dos.x`, `projwfc.x`,
   and `bands.x`. The GPU port covers the plane-wave SCF engine; `neb.x` uses
   it through `pw.x`'s routines, and `ph.x` and `hp.x` add offloaded
@@ -109,6 +117,7 @@ remain installed.
 | Component | Version | Purpose |
 |---|---|---|
 | `rocm` | 7.2.4 | AMD GPU runtime, rocBLAS, hipFFT; override with `ROCM_MODULE` |
+| rocSOLVER | from `rocm` 7.2.4 | GPU subspace diagonalization added by `qe-lux-gpu-port.patch`; the GPU build requires it (CMake `find_package(rocsolver)`, linked as `roc::rocsolver` with `QE_ENABLE_ROCM`). The CPU build does not use it |
 | `amd-llvm` | 7.2.4 | `amdclang`, `amdclang++`, `amdflang` (LLVM Flang 22); override with `AMD_LLVM_MODULE` |
 | `openmpi` | 5.0.10 | MPI; override with `MPI_MODULE` |
 | `amdfftw` | 5.3 | host FFTW; override with `FFTW_MODULE` |
@@ -186,25 +195,33 @@ changes as commits or building without the patch step:
 
 - Repository: <https://github.com/allaffa/q-e>
 - Branch `lux-gpu-port`, pinned commit
-  `44f769116fb2fd738761ff99a34ea480f04e4f63`: upstream `develop_omp5` at
+  `dff555ad98a8121e0c50e7980dfbc3294353b646`: upstream `develop_omp5` at
   `50d1c488aa070cfcf3a3b27b74853626837c0adf`, plus
-  `qe-develop-omp5-lux-amdflang.patch` (commit `58d668aef`), plus
-  `qe-lux-gpu-port.patch` (four commits, one per GPU change).
-- Branch `lux-pinned`, commit `58d668aef028dab02c50b852df369a392072845e`:
-  upstream plus the toolchain patch only, without the GPU port.
+  `qe-develop-omp5-lux-amdflang.patch`, plus `qe-lux-gpu-port.patch` (one
+  commit per GPU change), plus the Wannier90 submodule moved to the fork
+  below.
+- Branch `lux-pinned`, commit `463280d9f119a092669ec3002c09ac575742b804`:
+  upstream plus the toolchain patch and the Wannier90 submodule change,
+  without the GPU port.
+- Wannier90 submodule: <https://github.com/allaffa/wannier90>, branch
+  `lux-amdflang`, commit `edcbecd807b421fa37adb6ff35c939511ff8244d`, which is
+  upstream Wannier90 `1d6b187374a2d50b509e5e79e2cab01a79ff7ce1` (the commit
+  QE pins) plus `wannier90-lux-amdflang.patch`. The fork's `.gitmodules`
+  points at it, and `external/submodule_commit_hash_records` records it, as
+  QE's CMake requires.
 
-The fork's tree at `44f76911` is identical to the upstream commit with both
-QE patches applied, so the two routes produce the same source. The Wannier90
-patch is not in the fork, because Wannier90 is a submodule; the build script
-still applies it.
+A clone of the fork at `dff555ad`, with its submodules, has the same files as
+upstream with all three patches applied, except `.gitmodules` and
+`external/submodule_commit_hash_records` (checked with `diff -r` on two
+trees prepared by the script). The script reports all three patches as
+already applied.
 
-To build from the fork, point the script at it; it reports the two QE patches
-as already applied:
+To build from the fork, point the script at it:
 
 ```bash
 QE_REPO=https://github.com/allaffa/q-e.git \
 QE_VERSION=lux-gpu-port \
-QE_COMMIT=44f769116fb2fd738761ff99a34ea480f04e4f63 \
+QE_COMMIT=dff555ad98a8121e0c50e7980dfbc3294353b646 \
 PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh   # login node
 ```
 
@@ -214,12 +231,14 @@ script does not change the remote of an existing source tree. To clone by hand:
 
 ```bash
 git clone --branch lux-gpu-port https://github.com/allaffa/q-e.git
-cd q-e && git checkout --detach 44f769116fb2fd738761ff99a34ea480f04e4f63
+cd q-e && git checkout --detach dff555ad98a8121e0c50e7980dfbc3294353b646
+git submodule sync
 git submodule update --init external/devxlib external/mbd external/wannier90
 ```
 
 When the QE patches change, update the fork's `lux-gpu-port` branch and the
-commit given here together.
+commit given here together; when the Wannier90 patch changes, update the
+Wannier90 fork, the gitlink, and `submodule_commit_hash_records` together.
 
 ### Workarounds baked into the build script
 
@@ -235,9 +254,10 @@ A third patch,
 moves the main PW hot spots to the GPU: the Davidson preconditioner, the
 subspace diagonalization (rocSOLVER; `QE_ROCSOLVER=0` disables it,
 `QE_ROCSOLVER_MIN_N` sets the size threshold, default 256), the projectors
-(`init_us_2`), and `usnldiag`. On a 128-atom W-alloy SCF with 8 GPUs it cuts the time
-for three SCF steps from 11m28 to 7m04, with identical energies. The new code is
-compiled only in the GPU build.
+(`init_us_2`), and `usnldiag`. The new code is compiled only in the GPU build
+(`__OPENMP_GPU` with `__ROCBLAS`); the CPU build contains an empty
+`laxlib_rocsolver` module. For its effect on run time, see
+[Status](#status-and-support-boundary).
 
 Build and link:
 
@@ -492,6 +512,33 @@ module, without which the CPU build fails from clean sources). All runs used one
 per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
 patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
 from QE's `test-suite` or `NEB/examples`.
+
+### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `f90103ec…`)
+
+The results in the rest of this section predate this patch. What has been
+checked for it so far:
+
+- On development builds (jobs 459722–459724), phonon frequencies agree with
+  the build without the patch within 3e-5 cm⁻¹, and the total energies of a
+  k-point SCF (−11039.66698278 Ry) and a Γ-point SCF (−11038.42496306 Ry) are
+  identical.
+- The recipe was run from clean sources on 2026-12-04, both from upstream plus
+  the three patches and from the fork. This found two defects, both fixed in
+  the current patch and fork: the CPU build stopped in LAXlib because the
+  whole `laxlib_rocsolver` module was inside the GPU guard, and the fork did
+  not configure until `submodule_commit_hash_records` named the Wannier90
+  commit.
+- Builds from the fixed sources are running: upstream route GPU (job 459785)
+  and CPU (job 459786), fork GPU (job 459787). The standard set below, rerun
+  with the upstream-route GPU executables, is queued behind the GPU build:
+  70 `pw.x` inputs and the chained runs (job 459788), the 35 `ph.x` steps (job
+  459789), the `hp.x`, DFT+U phonon, post-processing, and phonon-tool chains
+  with the 17 `pw_lda+U` inputs on one and two GPUs (job 459790), and NEB,
+  silicon, and two-pool checks (job 459791).
+
+Until those jobs report, this patch is not validated against the standard
+set. The `release` executables and the environment module were built
+without the GPU port.
 
 Launcher, with telemetry and kernel trace both enabled:
 
