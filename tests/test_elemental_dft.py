@@ -1129,6 +1129,8 @@ def test_vasp_overrides_are_explicit(setup_references):
     [
         ("ENCUT = 520; PSTRESS = 10\n", True),
         ("PSTRESS = 0; ENCUT = 520\n", False),
+        ("PSTRESS = \\\n 10\nENCUT = 520\n", True),
+        ("PSTRESS = 10\npstress = 0\n", False),
     ],
 )
 def test_vasp_template_parses_semicolon_separated_pressure(
@@ -1158,6 +1160,48 @@ def test_vasp_template_parses_semicolon_separated_pressure(
     )
     if rejects:
         with pytest.raises(ValueError, match="nonzero PSTRESS"):
+            elemental_dft._phase_config(dft, phase)
+    else:
+        elemental_dft._phase_config(dft, phase)
+
+
+@pytest.mark.parametrize(
+    ("template_text", "extra_incar", "rejects"),
+    [
+        ("ENCUT = 520\n", {}, False),
+        ("ENCUT = 520\nLSORBIT = \\\n .TRUE.\n", {}, True),
+        ("ENCUT = 520\nLSORBIT = .TRUE.\n", {"lsorbit": ".FALSE."}, False),
+        ("ENCUT = 520\n", {"nupdown": "2"}, True),
+    ],
+)
+def test_nonmagnetic_vasp_phase_reads_the_rendered_incar(
+    setup_references, template_text, extra_incar, rejects
+):
+    setup = setup_references
+    template = setup.tmp / "INCAR"
+    template.write_text(template_text)
+    dft = DFTConfig.model_validate(
+        {
+            "backend": "vasp",
+            "vasp": {
+                "vasp_bin": setup.tmp / "vasp",
+                "vasp_wrapper": setup.tmp / "wrapper",
+                "incar_template": template,
+                "potcar_dir": setup.tmp / "potcar",
+                "extra_incar": extra_incar,
+            },
+        }
+    )
+    phase = setup.plan.phases[0].model_copy(
+        update={
+            "qe_magnetic_settings": {},
+            "kpts": None,
+            "vasp_magnetic_settings": {"ISPIN": "1"},
+        },
+        deep=True,
+    )
+    if rejects:
+        with pytest.raises(ValueError, match="conflicts with spinor"):
             elemental_dft._phase_config(dft, phase)
     else:
         elemental_dft._phase_config(dft, phase)

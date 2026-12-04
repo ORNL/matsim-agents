@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 from ase.build import bulk
 
-from matsim_agents.science.magnetism.advanced import DLMEnsembleRequest, SpinSpiralRequest
+from matsim_agents.science.magnetism.advanced import (
+    DLMEnsembleRequest,
+    SpinSpiralRequest,
+    execute_dlm,
+    execute_spin_spiral,
+)
 from matsim_agents.science.magnetism.config import (
     MagneticConfiguration,
     qe_polarization_from_moment,
@@ -152,10 +157,36 @@ def test_spin_spiral_and_dlm_requests_are_explicit_but_not_executable():
     )
     assert SpinSpiralRequest.model_validate_json(spiral.model_dump_json()) == spiral
     assert DLMEnsembleRequest.model_validate_json(dlm.model_dump_json()) == dlm
-    with pytest.raises(NotImplementedError, match="no numerically qualified backend"):
+    with pytest.raises(NotImplementedError, match="implements execute_spin_spiral"):
         spiral.require_backend_support()
-    with pytest.raises(NotImplementedError, match="no qualified backend"):
+    with pytest.raises(NotImplementedError, match="implements execute_dlm"):
         dlm.require_backend_support()
+
+    class QualifiedBackend:
+        def execute_spin_spiral(self, request):
+            return {"q": list(request.q_vector_reciprocal_lattice)}
+
+        def execute_dlm(self, request):
+            return {"temperature_K": request.temperature_K}
+
+    assert execute_spin_spiral(spiral, QualifiedBackend())["q"] == [0.0, 0.25, 0.0]
+    assert execute_dlm(dlm, QualifiedBackend())["temperature_K"] == 600.0
+
+    class NonFiniteBackend:
+        def execute_spin_spiral(self, request):
+            return {"value": float("nan")}
+
+        def execute_dlm(self, request):
+            return {"value": {1, 2}}
+
+    with pytest.raises(ValueError, match="not finite JSON data"):
+        execute_spin_spiral(spiral, NonFiniteBackend())
+    with pytest.raises(ValueError, match="not finite JSON data"):
+        execute_dlm(dlm, NonFiniteBackend())
+    with pytest.raises(NotImplementedError):
+        execute_spin_spiral(spiral, object())
+    with pytest.raises(NotImplementedError):
+        execute_dlm(dlm, object())
 
     with pytest.raises(ValueError, match="q-vector must be nonzero"):
         SpinSpiralRequest.model_validate(

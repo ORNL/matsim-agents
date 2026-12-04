@@ -229,3 +229,15 @@ def test_parse_relax_outputs_static_run_converges_on_normal_termination(
 ) -> None:
     _finished_run(tmp_path, monkeypatch, nsw=0, reached=False)
     assert parse_relax_outputs(tmp_path, return_code=0).converged is True
+
+
+def test_write_incar_renders_each_tag_once(tmp_path: Path) -> None:
+    s = recommend_settings(bulk("Si"))
+    s.extra_incar = {"encut": 300, "ispin": 1}
+    out = write_incar(s, tmp_path / "INCAR", {"ISPIN": 2, "MAGMOM": "1 -1"})
+    assignments = [line.split("=", 1) for line in Path(out).read_text().splitlines() if "=" in line]
+    tags = [tag.strip().upper() for tag, _ in assignments]
+    values = {tag.strip().upper(): value.strip() for tag, value in assignments}
+    assert len(tags) == len(set(tags))
+    assert (values["ENCUT"], values["ISPIN"], values["MAGMOM"]) == ("300", "2", "1 -1")
+    assert values["LORBIT"] == "11"

@@ -1,10 +1,11 @@
-"""Collinear magnetic configuration contract keyed by stable atom identity.
+"""Magnetic configuration contract keyed by stable atom identity.
 
 Assignments are stored per ``atom_id`` (never per array position). Three quantities are kept
 apart and never converted silently: the initial moment in mu_B, the QE starting spin
 polarization (a fraction of the valence charge in [-1, 1]), and the converged moment.
-Noncollinear magnetism, spin-orbit coupling, spin spirals and disordered-local-moment models
-are not representable here and are rejected rather than treated as collinear AFM.
+Noncollinear and spin-orbit states carry Cartesian ``initial_moment_vectors_muB`` and are
+never reduced to collinear order. Spin spirals and disordered-local-moment models are not
+representable here; they are requests in ``science.magnetism.advanced``.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ ZERO_TOLERANCE = 1e-9
 
 
 class MagneticConfiguration(BaseModel):
-    """One collinear magnetic initialization of one structure."""
+    """One magnetic initialization of one structure."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

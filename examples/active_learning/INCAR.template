@@ -1,6 +1,7 @@
 # INCAR template for AL VASP single-points on Frontier (MI250X / gfx90a).
 # Python str.format() slots: {natoms}
-# Per-job overrides (e.g. NCORE) are appended automatically by vasp_io.write_incar.
+# Per-job overrides (e.g. NCORE) replace the tags below (vasp_io.write_incar); a spin-polarized
+# magnetic configuration sets ISPIN, MAGMOM and LORBIT = 11 that way.
 
 SYSTEM = AL single-point ({natoms} atoms)
 

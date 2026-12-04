@@ -1,4 +1,8 @@
-"""Request contracts for magnetic models that current backends cannot execute."""
+"""Request contracts for spin spirals and disordered local moments.
+
+A request is executed only by a backend that implements ``execute_spin_spiral`` or
+``execute_dlm``; ``backends.dft.vasp_advanced_magnetism`` does for VASP. No QE adapter does.
+"""
 
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ class QualifiedDLMBackend(Protocol):
 
 
 class SpinSpiralRequest(BaseModel):
-    """Explicit generalized-Bloch spin-spiral request; not executable by current QE adapter."""
+    """Explicit generalized-Bloch spin-spiral request; executed by a qualified backend only."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -54,9 +58,32 @@ class SpinSpiralRequest(BaseModel):
 
     def require_backend_support(self) -> None:
         raise NotImplementedError(
-            "spin-spiral requests are represented but no numerically qualified backend "
-            "executes generalized-Bloch spin spirals"
+            "spin-spiral requests need a backend that implements execute_spin_spiral; "
+            "this one does not execute generalized-Bloch spin spirals"
         )
+
+
+def _validate_json_evidence(evidence: object, kind: str) -> dict:
+    if not isinstance(evidence, dict):
+        raise ValueError(f"qualified {kind} backend must return a JSON object")
+    try:
+        import json
+
+        json.dumps(evidence, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"qualified {kind} backend evidence is not finite JSON data") from exc
+    return evidence
+
+
+def execute_spin_spiral(request: SpinSpiralRequest, backend: object) -> dict:
+    """Execute a spin-spiral request only through a structurally qualified backend."""
+    execute = getattr(backend, "execute_spin_spiral", None)
+    if not callable(execute):
+        request.require_backend_support()
+    if not callable(execute):
+        raise AssertionError("spin-spiral backend support check did not fail closed")
+    evidence = execute(request)
+    return _validate_json_evidence(evidence, "spin-spiral")
 
 
 class DLMEnsembleRequest(BaseModel):
@@ -88,14 +115,27 @@ class DLMEnsembleRequest(BaseModel):
 
     def require_backend_support(self) -> None:
         raise NotImplementedError(
-            "DLM ensembles are represented but no qualified backend provides configurational "
-            "sampling and magnetic free energies"
+            "DLM ensembles need a backend that implements execute_dlm; this one provides "
+            "no configurational sampling or magnetic free energies"
         )
+
+
+def execute_dlm(request: DLMEnsembleRequest, backend: object) -> dict:
+    """Execute a DLM request only through a structurally qualified backend."""
+    execute = getattr(backend, "execute_dlm", None)
+    if not callable(execute):
+        request.require_backend_support()
+    if not callable(execute):
+        raise AssertionError("DLM backend support check did not fail closed")
+    evidence = execute(request)
+    return _validate_json_evidence(evidence, "DLM")
 
 
 __all__ = [
     "DLMEnsembleRequest",
+    "execute_dlm",
     "QualifiedDLMBackend",
     "QualifiedSpinSpiralBackend",
     "SpinSpiralRequest",
+    "execute_spin_spiral",
 ]

@@ -33,6 +33,14 @@ class VASPConfig(BaseModel):
         None, description="Trusted Bash runtime setup script; overrides wrapper module defaults."
     )
     vasp_expected_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    vasp_ncl_bin: Path | None = Field(
+        None,
+        description=(
+            "Noncollinear (spinor) VASP executable. Required to run a noncollinear, "
+            "spin-orbit or spin-spiral magnetic configuration."
+        ),
+    )
+    vasp_ncl_expected_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     vasp_wrapper: Path = Field(
         ...,
         description=(
@@ -48,12 +56,30 @@ class VASPConfig(BaseModel):
     timeout_sec: int = 7200
     extra_incar: dict[str, str] = Field(default_factory=dict)
 
-    def runtime_environment(self) -> dict[str, str]:
+    def executable(self, *, spinor: bool = False, required: bool = True) -> Path:
+        """The binary for a run: ``vasp_ncl_bin`` for spinor runs, else ``vasp_bin``.
+
+        A spinor run with no ``vasp_ncl_bin`` is refused when ``required``; otherwise it falls
+        back to ``vasp_bin`` (an INCAR the user wrote for a binary the user chose).
+        """
+        if not spinor:
+            return self.vasp_bin
+        if self.vasp_ncl_bin is not None:
+            return self.vasp_ncl_bin
+        if required:
+            raise ValueError(
+                "a noncollinear, spin-orbit or spin-spiral VASP run requires dft.vasp.vasp_ncl_bin"
+            )
+        return self.vasp_bin
+
+    def runtime_environment(self, *, spinor: bool = False) -> dict[str, str]:
         env: dict[str, str] = {}
         if self.vasp_env_setup is not None:
             env["VASP_ENV_SETUP"] = str(self.vasp_env_setup.resolve())
-        if self.vasp_expected_sha256 is not None:
-            env["VASP_EXPECTED_SHA256"] = self.vasp_expected_sha256
+        ncl = spinor and self.vasp_ncl_bin is not None
+        expected = self.vasp_ncl_expected_sha256 if ncl else self.vasp_expected_sha256
+        if expected is not None:
+            env["VASP_EXPECTED_SHA256"] = expected
         return env
 
     @model_validator(mode="before")

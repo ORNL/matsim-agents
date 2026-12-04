@@ -57,6 +57,75 @@ def write_poscar(atoms: Atoms, path: str | Path, sort: bool = True) -> str:
     return path
 
 
+def _incar_statements(line: str) -> tuple[list[str], bool]:
+    """Split one INCAR line at ``;`` after dropping ``#``/``!`` comments; empty parts are kept.
+
+    The flag reports a trailing backslash, which continues the last statement on the next line.
+    """
+    body = line.split("#", 1)[0].split("!", 1)[0].rstrip()
+    return body.split(";"), body.endswith("\\")
+
+
+def _incar_tag(statement: str) -> str | None:
+    if "=" not in statement:
+        return None
+    return statement.split("=", 1)[0].strip().upper()
+
+
+def parse_incar_assignments(text: str) -> dict[str, str]:
+    """Return ``{TAG: value}`` for INCAR text; tags are upper-cased and a later one replaces.
+
+    A statement ending in a backslash continues with the first ``;``-separated part of the next
+    line; the parts are joined with one space and the backslash is not part of the value.
+    """
+    values: dict[str, str] = {}
+    pending: str | None = None  # statement still waiting for its continuation
+    for line in text.splitlines():
+        parts, continues = _incar_statements(line)
+        if pending is not None:
+            parts[0] = f"{pending} {parts[0].strip()}"
+            pending = None
+        if continues:
+            pending = parts.pop().rstrip()[:-1].rstrip()
+        _record_incar_statements(values, parts)
+    if pending is not None:
+        _record_incar_statements(values, [pending])
+    return values
+
+
+def _record_incar_statements(values: dict[str, str], statements: list[str]) -> None:
+    for statement in statements:
+        tag = _incar_tag(statement)
+        if tag:
+            values[tag] = statement.split("=", 1)[1].strip()
+
+
+def _drop_incar_tags(text: str, tags: set[str]) -> str:
+    """Remove every assignment of ``tags`` from INCAR text, keeping all other content.
+
+    A dropped value continued with a backslash ends at the first ``;`` of the next line; the
+    statements after that ``;`` are separate assignments and are kept.
+    """
+    kept: list[str] = []
+    in_dropped_value = False
+    for line in text.splitlines():
+        parts, continues = _incar_statements(line)
+        statements = parts[1:] if in_dropped_value else parts
+        present = [s for s in statements if s.strip()]
+        remaining = [s for s in present if _incar_tag(s) not in tags]
+        changed = in_dropped_value or len(remaining) != len(present)
+        # The backslash belongs to the last part: a dropped tag, or the dropped value itself.
+        if statements:
+            in_dropped_value = continues and _incar_tag(statements[-1]) in tags
+        else:
+            in_dropped_value = continues
+        if not changed:
+            kept.append(line)
+        elif remaining:
+            kept.append(";".join(remaining).rstrip())
+    return "\n".join(kept)
+
+
 def write_incar(
     template_path: str | Path,
     out_path: str | Path,
@@ -65,10 +134,10 @@ def write_incar(
 ) -> str:
     """Render an INCAR from a template file.
 
-    The template is read as text and ``str.format(**fmt_kwargs)`` is applied,
-    then any ``extra`` key=value pairs are appended (one per line). This lets
-    the caller hard-code most of the INCAR while overriding e.g. NSW or NCORE
-    per job.
+    The template is read as text and ``str.format(**fmt_kwargs)`` is applied. Each ``extra``
+    tag then replaces the template's assignment of that tag (tags compare case-insensitively)
+    and is written once in a trailing block, so the INCAR never states a tag twice and does not
+    depend on which duplicate VASP would read.
     """
     template_path = Path(template_path)
     out_path = os.path.abspath(str(out_path))
@@ -76,7 +145,13 @@ def write_incar(
     if fmt_kwargs:
         text = text.format(**fmt_kwargs)
     if extra:
-        appended = "\n".join(f"{k} = {v}" for k, v in extra.items())
+        overrides: dict[str, tuple[str, Any]] = {}
+        for key, value in extra.items():
+            tag = str(key).strip().upper()
+            overrides.pop(tag, None)  # a later spelling of the same tag wins and keeps its place
+            overrides[tag] = (str(key), value)
+        text = _drop_incar_tags(text, set(overrides))
+        appended = "\n".join(f"{key} = {value}" for key, value in overrides.values())
         text = text.rstrip() + "\n\n# --- per-job overrides ---\n" + appended + "\n"
     Path(out_path).write_text(text)
     return out_path
@@ -226,6 +301,54 @@ def prepare_vasp_workdir(
 _OSZICAR_E_RE = re.compile(r"E0\s*=\s*([-+]?\d*\.\d+(?:E[-+]?\d+)?)")
 
 
+_RE_SITE_MAGNETIZATION = re.compile(r"^\s*magnetization \(([xyz])\)\s*$")
+
+
+def parse_outcar_site_magnetization(text: str) -> dict[str, list[float]]:
+    """Last per-ion ``magnetization (x|y|z)`` table of each axis in OUTCAR text.
+
+    Returns ``{axis: [total moment of ion 1, ion 2, ...]}`` in POSCAR order, taking the ``tot``
+    column. A collinear run prints only ``x``; a spinor run prints all three. An axis whose
+    last table is incomplete is left out.
+    """
+    lines = text.splitlines()
+    tables: dict[str, list[float]] = {}
+    for start, line in enumerate(lines):
+        match = _RE_SITE_MAGNETIZATION.match(line)
+        if match is None:
+            continue
+        rows: list[float] = []
+        in_table = False
+        complete = False
+        for row in lines[start + 1 :]:
+            words = row.split()
+            if not in_table:
+                if row.lstrip().startswith("# of ion"):
+                    in_table = True
+                elif words:
+                    break  # another section started before the table header
+                continue
+            if not words or set(row.strip()) == {"-"}:
+                if rows:
+                    complete = True
+                    break
+                continue
+            try:
+                if int(words[0]) != len(rows) + 1:
+                    break
+                rows.append(float(words[-1]))
+            except ValueError:
+                complete = bool(rows) and words[0] == "tot"
+                break
+        else:
+            complete = bool(rows)
+        if complete:
+            tables[match.group(1)] = rows
+        else:
+            tables.pop(match.group(1), None)
+    return tables
+
+
 def _parse_walltime_outcar(outcar_path: str) -> float | None:
     """Best-effort wall-time extraction from OUTCAR's ``Total CPU time used``."""
     try:
@@ -243,13 +366,23 @@ def _parse_walltime_outcar(outcar_path: str) -> float | None:
     return None
 
 
+def _scf_unconverged(outcar_path: str) -> bool:
+    """True when the last electronic loop in OUTCAR stopped at NELM without reaching EDIFF."""
+    reached = True
+    with open(outcar_path, errors="replace") as handle:
+        for line in handle:
+            if "aborting loop" in line:
+                reached = "EDIFF is reached" in line
+    return not reached
+
+
 def parse_vasp_workdir(work_dir: str | Path, return_code: int = 0) -> VASPResult:
     """Parse VASP outputs from ``work_dir``.
 
     Strategy: prefer ``vasprun.xml`` (gives Atoms + energy + forces + stress
     in one shot via ASE). Fall back to ``OUTCAR`` if vasprun is missing or
     truncated. Convergence is reported as True iff the output files parsed
-    cleanly *and* return_code == 0.
+    cleanly, return_code == 0 and the last electronic loop reached EDIFF.
     """
     import numpy as np  # local to keep module import cheap
 
@@ -296,6 +429,10 @@ def parse_vasp_workdir(work_dir: str | Path, return_code: int = 0) -> VASPResult
                 )
         except Exception as exc:  # noqa: BLE001
             notes.append(f"OUTCAR parse failed: {exc}")
+
+    if converged and os.path.isfile(outcar) and _scf_unconverged(outcar):
+        converged = False
+        notes.append("electronic self-consistency was not reached within NELM")
 
     if final_atoms is None and os.path.isfile(contcar):
         try:

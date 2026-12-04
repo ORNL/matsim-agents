@@ -352,7 +352,7 @@ def test_vasp_backend_satisfies_dft_protocol() -> None:
         assert hasattr(VASPBackend, attr)
 
 
-def test_vasp_backend_rejects_magnetic_config(tmp_path) -> None:
+def test_vasp_backend_rejects_unsupported_magnetic_config(tmp_path) -> None:
     from types import SimpleNamespace
 
     from ase import Atoms
@@ -362,9 +362,15 @@ def test_vasp_backend_rejects_magnetic_config(tmp_path) -> None:
 
     backend = VASPBackend(SimpleNamespace(timeout_sec=1))
     spec = DFTJobSpec(
-        job_id="j", atoms=Atoms("Fe"), work_dir=str(tmp_path), magnetic_config=object()
+        job_id="j",
+        atoms=Atoms("Fe"),
+        work_dir=str(tmp_path),
+        magnetic_config=SimpleNamespace(
+            magnetism_model="spin_spiral",
+            initial_moment_vectors_muB=((1.0, 0.0, 0.0),),
+        ),
     )
-    with pytest.raises(NotImplementedError, match="magnetic_config"):
+    with pytest.raises(NotImplementedError, match="does not execute spin_spiral"):
         backend.run_one(spec)
     assert not any(tmp_path.iterdir())
 
