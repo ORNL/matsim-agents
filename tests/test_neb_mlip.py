@@ -86,12 +86,10 @@ def test_vacant_sites_of_monovacancy(catalog):
         )
 
 
-def test_run_with_stand_in_calculator(catalog, tmp_path, monkeypatch):
+def stand_in_mlip(monkeypatch):
+    """Patch calculator, endpoint relaxation and model id: EMT checks bookkeeping, not physics."""
     import matsim_agents.backends.mlip.calculator as calc
     import matsim_agents.backends.mlip.pool as pool
-
-    monkeypatch.setattr(calc, "make_mlip_calculator", lambda cfg: EMT())
-    monkeypatch.setattr(pool, "release_device_memory", lambda: None)
     import matsim_agents.backends.mlip.relaxation as relaxation
 
     def fake_relax(args, calculators=None):
@@ -107,10 +105,16 @@ def test_run_with_stand_in_calculator(catalog, tmp_path, monkeypatch):
             optimized_structure_path=str(target),
         )
 
+    monkeypatch.setattr(calc, "make_mlip_calculator", lambda cfg: EMT())
+    monkeypatch.setattr(pool, "release_device_memory", lambda: None)
     monkeypatch.setattr(relaxation, "relax_with_mlip", fake_relax)
     monkeypatch.setattr(relaxation, "RelaxStructureInput", lambda **kw: SimpleNamespace(**kw))
     monkeypatch.setattr(relaxation, "CalculatorCache", lambda: None)
     monkeypatch.setattr(neb_mlip, "_model_identifier", lambda mlip: "stand-in")
+
+
+def test_run_with_stand_in_calculator(catalog, tmp_path, monkeypatch):
+    stand_in_mlip(monkeypatch)
     cfg = _config(
         catalog,
         [{"label": "v", "hops": {"entry": "V1", "max_hops": 1}}],
@@ -118,10 +122,9 @@ def test_run_with_stand_in_calculator(catalog, tmp_path, monkeypatch):
     )
     summary = json.loads(run_neb_mlip(cfg, tmp_path / "out").read_text())
     (item,) = summary["transitions"]
-    assert item["state"] in {"converged_unqualified", "not_converged", "failed"}
-    assert item["state"] != "qualified"
     if item["state"] == "failed":
         pytest.fail(item["error"])
+    assert item["state"] != "qualified"
     record = json.loads((tmp_path / "out" / item["record"]).read_text())
     assert record["magnetic_verdict"] == "not_assessed"
     assert record["transition"]["calculation"]["method_id"].endswith("stand-in")
