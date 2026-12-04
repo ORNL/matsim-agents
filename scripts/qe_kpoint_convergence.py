@@ -28,6 +28,7 @@ import numpy as np
 
 from matsim_agents.backends.dft.pseudo_validation import load_manifest
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
+from matsim_agents.backends.dft.qe_scf_profiles import scf_settings_kwargs
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
 from matsim_agents.workflows.full_supercell_campaign import FullSupercellCampaign
 
@@ -47,8 +48,8 @@ def _test_meshes(cfg: FullSupercellCampaign) -> dict[int, int]:
     return {m: m * full // TEST_REPEATS for m in FULL_MESHES}
 
 
-def prepare(campaign: Path, out: Path) -> dict:
-    cfg = FullSupercellCampaign.from_yaml(campaign)
+def prepare(campaign: Path, out: Path, scf_profile: str | None = None) -> dict:
+    cfg = FullSupercellCampaign.from_yaml(campaign).with_scf_profile(scf_profile)
     parent = cfg.parent_supercell
     scale = math_prod(parent.conventional_repeats) // TEST_REPEATS**3
     counts = {k: v // scale for k, v in parent.composition.items()}
@@ -68,6 +69,7 @@ def prepare(campaign: Path, out: Path) -> dict:
     q = cfg.qe
     pseudo_manifest = load_manifest(q.pseudo_manifest) if q.pseudo_manifest else None
     meshes = _test_meshes(cfg)
+    scf_kwargs = scf_settings_kwargs(q.scf_profile, q.mixing_beta)
     manifest = {
         "natoms": len(atoms),
         "composition": counts,
@@ -80,6 +82,8 @@ def prepare(campaign: Path, out: Path) -> dict:
         "hubbard_projector": q.hubbard_projector,
         "cases": {},
     }
+    if q.scf_profile != "default":
+        manifest["scf_profile"] = q.scf_profile
     for full_mesh, mesh in meshes.items():
         d = out / f"k{mesh}"
         d.mkdir(parents=True, exist_ok=True)
@@ -93,7 +97,6 @@ def prepare(campaign: Path, out: Path) -> dict:
             degauss_ry=q.degauss_ry,
             kpts=(mesh, mesh, mesh),
             conv_thr_ry=q.conv_thr_ry,
-            mixing_beta=q.mixing_beta,
             hubbard_u_eV={
                 symbol: value
                 for symbol, value in q.hubbard_u_eV.items()
@@ -107,6 +110,7 @@ def prepare(campaign: Path, out: Path) -> dict:
             hubbard_projector=q.hubbard_projector,
             pseudopotentials=dict(q.pseudopotentials),
             pseudo_manifest=pseudo_manifest,
+            **scf_kwargs,
         )
         write_pw_input(atoms, settings, str(d / "pw.in"), prefix=f"k{mesh}", outdir="./tmp")
         manifest["cases"][f"k{mesh}"] = {"mesh": mesh, "equivalent_full_cell_mesh": full_mesh}
@@ -181,11 +185,17 @@ def main() -> None:
     a = sub.add_parser("prepare")
     a.add_argument("--campaign", type=Path, required=True)
     a.add_argument("--out", type=Path, required=True)
+    a.add_argument(
+        "--scf-profile",
+        default=None,
+        help="named SCF-solver profile (matsim_agents.backends.dft.qe_scf_profiles); "
+        "default: the campaign's qe.scf_profile",
+    )
     b = sub.add_parser("analyze")
     b.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     if args.cmd == "prepare":
-        print(json.dumps(prepare(args.campaign, args.out), indent=2))
+        print(json.dumps(prepare(args.campaign, args.out, args.scf_profile), indent=2))
     else:
         for row in analyze(args.out):
             print(row)

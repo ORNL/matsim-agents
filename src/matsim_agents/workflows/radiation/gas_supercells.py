@@ -44,6 +44,7 @@ from ase.io import write as ase_write
 
 from matsim_agents.backends.dft.pseudo_validation import load_manifest
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
+from matsim_agents.backends.dft.qe_scf_profiles import get_scf_profile, scf_settings_kwargs
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file as _sha256
 from matsim_agents.core.methods import method_signature
@@ -421,6 +422,9 @@ def prepare_gas_campaign(
         "hubbard_manifold": dict(cfg.qe.hubbard_manifold),
         "hubbard_projector": cfg.qe.hubbard_projector,
     }
+    scf_kwargs = scf_settings_kwargs(cfg.qe.scf_profile, cfg.qe.mixing_beta)
+    if not get_scf_profile(cfg.qe.scf_profile).is_default():
+        settings.update({"scf_profile": cfg.qe.scf_profile, **scf_kwargs})
     entries: list[dict[str, Any]] = []
     for ex in examples:
         want = expected_gas_atoms(n_parent, ex.n_vacancies, ex.n_he, ex.n_h)
@@ -506,12 +510,12 @@ def prepare_gas_campaign(
             degauss_ry=cfg.qe.degauss_ry,
             kpts=cfg.qe.kpts,
             conv_thr_ry=cfg.qe.conv_thr_ry,
-            mixing_beta=cfg.qe.mixing_beta,
             hubbard_u_eV=structure_hubbard_u,
             hubbard_manifold=structure_hubbard_manifold,
             hubbard_projector=cfg.qe.hubbard_projector,
             pseudopotentials={r.species: r.file for r in pseudo.records if r.file is not None},
             pseudo_manifest=pseudo_manifest,
+            **scf_kwargs,
         )
         path = Path(
             write_pw_input(ex.atoms, qs, str(d / "pw.in"), prefix=ex.calc_id, outdir="./tmp")
