@@ -549,10 +549,15 @@ to run (0.048696, 0.068123, and 0.078227 Ry/bohr; the CPU build gives
 0.071841 with the same layout, jobs 458175, 458228, and 459155), while one
 rank and `-nk 2` gave the CPU value. Patch `f4474567…` adds the copy: three
 runs of that input on two ranks without pools each give 0.071841 Ry/bohr
-(`build-gpu`, job 459176). The other `pw_lda+U` inputs were not rerun with
-this patch before it was committed, and the recipe was not rerun with it; the
-`release` executables and the environment module still come from patch
-`6cdf41fb…`.
+(`build-gpu`, job 459176). In the same job the 17 `pw_lda+U` inputs agree
+with the CPU build within the tolerances above when both use the same
+layout: 17 of 17 on one rank, 17 of 17 on two ranks without pools, and 16
+of 16 on two ranks with `-nk 2` (the Γ-only input has one k-point). The CPU
+build on two ranks differs from the CPU build on one rank by more than those
+tolerances (Hubbard energy up to 7e-7 Ry, different SCF iteration counts),
+so a GPU run is compared with a CPU run of the same layout. The recipe was
+not rerun with this patch; the `release` executables and the environment
+module still come from patch `6cdf41fb…`.
 
 Post-processing tools (job 457692): four chains (Si norm-conserving; Ni
 ultrasoft and Ni PAW, both spin-polarized; Pt ultrasoft with spin-orbit) of
