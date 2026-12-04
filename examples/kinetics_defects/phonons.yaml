@@ -1,0 +1,9 @@
+# Harmonic frequencies (THz, real modes) per NEB transition, used by build.yaml `vibrations_file`.
+# transition_id is NebTransition.transition_id from neb-mlip-record.json. Saddle lists one mode
+# fewer than the minimum (imaginary reaction coordinate removed). Values here are placeholders.
+transitions:
+  - transition_id: vacancy_hop-XXXXXXXXXXXX
+    frequencies_min_THz: [7.5, 6.8, 6.1]        # all modes of the initial minimum
+    frequencies_saddle_THz: [7.0, 5.9]          # saddle, N-1 real modes
+    frequencies_final_THz: [7.5, 6.8, 6.1]      # optional: enables the reverse-direction prefactor
+    source: phonon run <path or id>
