@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 from typing import Any, Literal
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from matsim_agents.core.fileio import atomic_write_text
@@ -19,6 +20,8 @@ from matsim_agents.science.kinetics.contracts import NetworkProvenance
 from matsim_agents.science.kinetics.ensemble import run_ensemble
 from matsim_agents.science.kinetics.evidence import attach_neb_result
 from matsim_agents.science.kinetics.graph import TransitionNetwork
+from matsim_agents.science.kinetics.harmonic_tst import vineyard_prefactor_hz
+from matsim_agents.science.kinetics.rates import RateError
 from matsim_agents.science.kinetics.serialization import read_network, write_network
 from matsim_agents.science.kinetics.transitions import add_candidate_transition
 from matsim_agents.science.kinetics.validation import validate_network
@@ -36,11 +39,38 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+THZ_TO_HZ = 1.0e12
+PREFACTOR_SOURCE_KEY = "prefactor_source"
+HARMONIC = "harmonic_vineyard"
+FIXED = "fixed_attempt_frequency"
+NONE_SOURCE = "none"
+
+
+class VibrationSpec(_Model):
+    """Real vibrational frequencies (THz, not angular) for one NEB transition.
+
+    ``frequencies_min_THz`` are all modes of the initial minimum, ``frequencies_saddle_THz``
+    the saddle modes with the imaginary reaction coordinate removed (one fewer). Optional
+    ``frequencies_final_THz`` (the final minimum) enables the reverse-direction Vineyard
+    prefactor; without it the reverse event uses the fixed attempt frequency or none.
+    """
+
+    transition_id: str = Field(min_length=1, description="NebTransition.transition_id.")
+    frequencies_min_THz: tuple[float, ...] = Field(min_length=1)
+    frequencies_saddle_THz: tuple[float, ...] = Field(min_length=1)
+    frequencies_final_THz: tuple[float, ...] | None = None
+    source: str | None = Field(None, description="Free-text origin, e.g. a phonon result path.")
+
+
 class BuildConfig(_Model):
     network_id: str = Field(min_length=1)
     records: tuple[Path, ...] = Field(min_length=1, description="Record files or directories.")
     attempt_frequency_hz: float | None = Field(None, gt=0, allow_inf_nan=False)
     prefactor_note: str | None = None
+    vibrations: tuple[VibrationSpec, ...] = ()
+    vibrations_file: Path | None = Field(
+        None, description="YAML/JSON phonon result: a list, or a mapping with key 'transitions'."
+    )
     notes: tuple[str, ...] = ()
 
 
@@ -64,7 +94,42 @@ def _load(model, path: str | Path):
 
 def load_build_config(path: str | Path) -> BuildConfig:
     cfg, base = _load(BuildConfig, path)
-    return cfg.model_copy(update={"records": tuple((base / p) for p in cfg.records)})
+    update: dict[str, Any] = {"records": tuple((base / p) for p in cfg.records)}
+    if cfg.vibrations_file is not None:
+        update["vibrations_file"] = base / cfg.vibrations_file
+    return cfg.model_copy(update=update)
+
+
+def _vibration_table(config: BuildConfig) -> dict[str, VibrationSpec]:
+    specs = list(config.vibrations)
+    if config.vibrations_file is not None:
+        try:
+            data = yaml.safe_load(Path(config.vibrations_file).read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise KineticsError(f"cannot read vibrations_file: {exc}") from None
+        items = data.get("transitions") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise KineticsError("vibrations_file must hold a list or a 'transitions' list")
+        specs.extend(VibrationSpec.model_validate(i) for i in items)
+    table: dict[str, VibrationSpec] = {}
+    for spec in specs:
+        if spec.transition_id in table:
+            raise KineticsError(f"duplicate vibrations for {spec.transition_id!r}")
+        table[spec.transition_id] = spec
+    return table
+
+
+def _harmonic_prefactors(spec: VibrationSpec) -> dict[str, float]:
+    """Vineyard prefactors per direction (Hz); reverse only if final-minimum modes are given."""
+    saddle = [f * THZ_TO_HZ for f in spec.frequencies_saddle_THz]
+    out = {
+        "forward": vineyard_prefactor_hz([f * THZ_TO_HZ for f in spec.frequencies_min_THz], saddle)
+    }
+    if spec.frequencies_final_THz is not None:
+        out["reverse"] = vineyard_prefactor_hz(
+            [f * THZ_TO_HZ for f in spec.frequencies_final_THz], saddle
+        )
+    return out
 
 
 def load_kmc_config(path: str | Path) -> KmcConfig:
@@ -119,25 +184,64 @@ def build_network(config: BuildConfig, out: str | Path) -> tuple[Path, dict[str,
             sources={"records": str(len(loaded))},
         )
     )
+    vib = _vibration_table(config)
+    unknown = set(vib) - {t.transition_id for _, t, _ in loaded}
+    if unknown:
+        raise KineticsError(f"vibrations given for unknown NEB transitions: {sorted(unknown)}")
+    harmonic_by_id: dict[str, dict[str, float]] = {}
+    for tid, spec_ in vib.items():  # a bad frequency set is an error, never a silent fallback
+        try:
+            harmonic_by_id[tid] = _harmonic_prefactors(spec_)
+        except RateError as exc:
+            raise KineticsError(f"vibrations of {tid}: {exc}") from exc
     used = 0
+    counts = {HARMONIC: 0, FIXED: 0, NONE_SOURCE: 0}
     for path, transition, result in loaded:
         try:
+            spec = vib.get(transition.transition_id)
+            harmonic = harmonic_by_id.get(transition.transition_id, {})
             add_candidate_transition(network, transition)
-            attach_neb_result(
+            events = attach_neb_result(
                 network,
                 transition,
                 result,
                 attempt_frequency_hz=config.attempt_frequency_hz,
                 prefactor_note=config.prefactor_note,
                 artifacts={"record": str(path)},
+                attempt_frequencies_hz=harmonic,
             )
+            for event in events:
+                direction = event.provenance.get("direction", "forward")
+                if direction in harmonic:
+                    source = HARMONIC
+                    note = (
+                        "harmonic TST (Vineyard) prefactor from supplied frequencies"
+                        + (f" [{spec.source}]" if spec and spec.source else "")
+                        + "; high-T limit, no tunnelling/anharmonicity"
+                    )
+                elif event.attempt_frequency_hz is not None:
+                    source, note = FIXED, event.prefactor_note
+                else:
+                    source, note = NONE_SOURCE, None
+                counts[source] += 1
+                prov = {**event.provenance, PREFACTOR_SOURCE_KEY: source}
+                if source == HARMONIC:
+                    prov["vineyard_prefactor_hz"] = f"{event.attempt_frequency_hz:.6e}"
+                network.replace_transition(
+                    event.model_copy(update={"provenance": prov, "prefactor_note": note})
+                )
             used += 1
         except ValueError as exc:
             skipped.append({"record": str(path), "reason": str(exc)})
     if used == 0:
         raise KineticsError(f"no record gave barrier evidence; skipped: {skipped}")
     target = write_network(network, out)
-    return target, {"n_records": len(loaded), "n_used": used, "skipped": skipped}
+    return target, {
+        "n_records": len(loaded),
+        "n_used": used,
+        "skipped": skipped,
+        "prefactor_sources": counts,
+    }
 
 
 def _resolve_initial(network: TransitionNetwork, key: str) -> str:

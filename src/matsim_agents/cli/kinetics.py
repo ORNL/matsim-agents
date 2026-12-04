@@ -64,3 +64,34 @@ def validate_command(
     except (KineticsError, ValueError, OSError) as exc:
         fail(str(exc))
     console.print_json(json.dumps(report))
+
+
+@kinetics_app.command("cluster-dynamics")
+def cluster_dynamics_command(
+    config: Path = CONFIG,
+    out: Path = typer.Option(None, "--out", help="Directory for cluster-dynamics.json."),
+    validate_only: bool = typer.Option(
+        False, "--validate", "--dry-run", help="Build and check the network; do not solve."
+    ),
+):
+    """Solve the linear cluster-dynamics master equation (exploratory; never qualified)."""
+
+    from matsim_agents.science.kinetics.cluster_dynamics import ClusterError
+    from matsim_agents.workflows.cluster_dynamics_run import (
+        load_cluster_config,
+        run_cluster_dynamics,
+    )
+    from matsim_agents.workflows.kinetics_run import KineticsError
+
+    if out is None and not validate_only:
+        fail("--out is required unless --validate/--dry-run is given")
+    try:
+        summary = run_cluster_dynamics(
+            load_cluster_config(config), out, validate_only=validate_only
+        )
+    except (ClusterError, KineticsError, ValueError, OSError) as exc:
+        fail(str(exc))
+    if validate_only:
+        console.print_json(json.dumps(summary))
+    else:
+        console.print(f"Wrote {summary['path']} (exploratory)")

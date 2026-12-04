@@ -1,0 +1,18 @@
+# Validate: matsim-agents kinetics cluster-dynamics cluster_dynamics.yaml --validate
+# Solve:    matsim-agents kinetics cluster-dynamics cluster_dynamics.yaml --out cd_out
+# Exploratory only; every rate needs explicit evidence (no defaults).
+temperature_K: 700
+states:
+  a: {n_vacancies: 1, n_helium: 1, n_hydrogen: 0, environment: bulk}
+  b: {n_vacancies: 1, n_helium: 1, n_hydrogen: 0, environment: gb}
+reactions:
+  - {mechanism: trap_mutation, source: a, target: b, evidence_ref: illustrative-synthetic,
+     qualification: synthetic, barrier_eV: 0.4, attempt_frequency_hz: 1.0e13}
+sinks:
+  - {state: b, rate_per_s: 1.0, sink: gb_wall, basis: illustrative}
+initial_populations: {a: 1.0}
+times_s: [1.0e-6, 1.0e-3, 1.0]
+steady_state: true
+# transition_network:       # optional: import a built network (kinetics build-network)
+#   network: network.json
+#   state_map: {<transition state id or config label>: a}
