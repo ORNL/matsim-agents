@@ -219,7 +219,7 @@ def run_workflow(
     )
 
     energies: list[float] | None = None
-    if cfg.training.energies_file:
+    if cfg.training.energies_file and not dry_run:
         energies = [float(v) for v in json.loads(cfg.training.energies_file.read_text())]
         if len(energies) != len(occ):
             raise ValueError(

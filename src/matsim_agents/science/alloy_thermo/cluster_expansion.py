@@ -90,6 +90,11 @@ class ClusterSpace(BaseModel):
             raise ValueError("duplicate species")
         if self.quadruplet_shells and not self.triplet_shells:
             raise ValueError("quadruplets require triplets (triplet_shells >= 1)")
+        if self.quadruplet_shells > self.triplet_shells:
+            raise ValueError(
+                "quadruplet_shells must not exceed triplet_shells: quadruplets are built from "
+                "triangles within the triplet cutoff"
+            )
         return self
 
     @property
@@ -119,6 +124,38 @@ class _Group:
         return parts[0] if len(parts) == 1 else np.unique(np.concatenate(parts))
 
 
+def orbit_decorations(
+    size: int, shells: tuple[int, ...], n_species: int
+) -> list[tuple[tuple[int, ...], tuple[tuple[int, ...], ...]]]:
+    """Decoration classes of an orbit: ``(representative, members)``.
+
+    ``shells`` lists the leg shells of the canonically ordered cluster in pair order
+    (01, 02, ..., 12, ...). Two assignments of point-function indices to the vertices are the same
+    cluster function only if a vertex permutation that preserves the leg labels maps one onto
+    the other, so the apex and base sites of a BCC (0, 0, 1) triangle stay distinct.
+    """
+    pairs = list(itertools.combinations(range(size), 2))
+    label = dict(zip(pairs, shells, strict=True))
+
+    def leg_of(a: int, b: int) -> int:
+        return label[(min(a, b), max(a, b))]
+
+    autos = [
+        perm
+        for perm in itertools.permutations(range(size))
+        if all(leg_of(perm[a], perm[b]) == leg_of(a, b) for a, b in pairs)
+    ]
+    seen: set[tuple[int, ...]] = set()
+    out = []
+    for d in itertools.product(range(n_species - 1), repeat=size):
+        if d in seen:
+            continue
+        members = sorted({tuple(d[perm[p]] for p in range(size)) for perm in autos})
+        seen.update(members)
+        out.append((members[0], tuple(members)))
+    return out
+
+
 class OrbitInfo(BaseModel):
     size: int
     shells: tuple[int, ...]
@@ -146,6 +183,17 @@ class ClusterLattice:
                 f"supercell is too small for {space.n_shells_needed} shells: every perpendicular "
                 f"width must be at least {2 * cutoff:.2f} A (smallest is {widths.min():.2f} A)"
             )
+        if space.triplet_shells:
+            # Two sites each within the cutoff of a root can be 2 cutoffs apart; their minimum
+            # image must then still be farther than the cutoff, or a spurious (wrapped) leg
+            # makes a cluster that does not exist in the infinite lattice.
+            multi = radii[space.triplet_shells - 1] + _SHELL_TOL * a
+            if np.any(widths < 3 * multi):
+                raise ValueError(
+                    f"supercell is too small for triplets in {space.triplet_shells} shells: "
+                    f"every perpendicular width must be at least {3 * multi:.2f} A "
+                    f"(smallest is {widths.min():.2f} A)"
+                )
         i, j, d = neighbor_list("ijd", atoms, cutoff)
         idx = np.argmin(np.abs(d[:, None] - np.asarray(radii)[None, :]), axis=1)
         ok = np.abs(d - np.asarray(radii)[idx]) < _SHELL_TOL * a
@@ -160,11 +208,9 @@ class ClusterLattice:
     def _enumerate(self) -> None:
         sp, n, leg = self.space, self.n_sites, self.leg
         point = np.arange(n)[:, None]
-        self._add_group(1, point, [()] * n)
+        self._add_group(1, point)
         iu, ju = np.nonzero(np.triu(leg >= 0, 1) & (leg < sp.pair_shells))
-        self._add_group(
-            2, np.stack([iu, ju], axis=1), [(int(leg[a, b]),) for a, b in zip(iu, ju, strict=True)]
-        )
+        self._add_group(2, np.stack([iu, ju], axis=1))
         if sp.triplet_shells:
             valid = (leg >= 0) & (leg < sp.triplet_shells)
             triples = []
@@ -175,26 +221,45 @@ class ClusterLattice:
                     for b in nb[x + 1 :][ok]:
                         triples.append((a, nb[x], b))
             tri = np.asarray(triples, dtype=np.int64).reshape(-1, 3)
-            keys = [self._key(c) for c in tri]
-            self._add_group(3, tri, keys)
+            self._add_group(3, tri)
             if sp.quadruplet_shells:
                 vq = (leg >= 0) & (leg < sp.quadruplet_shells)
-                quads = []
+                quads: list[tuple[int, int, int, int]] = []
                 for a, b, c in tri:
                     if not (vq[a, b] and vq[a, c] and vq[b, c]):
                         continue
                     common = np.flatnonzero(vq[a] & vq[b] & vq[c])
-                    quads.extend((a, b, c, dd) for dd in common[common > c])
+                    quads.extend((int(a), int(b), int(c), int(dd)) for dd in common[common > c])
                     if len(quads) > _MAX_CLUSTERS:
                         raise ValueError("too many quadruplets: reduce quadruplet_shells")
                 quad = np.asarray(quads, dtype=np.int64).reshape(-1, 4)
-                self._add_group(4, quad, [self._key(c) for c in quad])
+                self._add_group(4, quad)
 
-    def _key(self, cluster: np.ndarray) -> tuple[int, ...]:
-        legs = [int(self.leg[a, b]) for a, b in itertools.combinations(cluster, 2)]
-        return tuple(sorted(legs))
+    def _canonical(self, clusters: np.ndarray) -> tuple[np.ndarray, list[tuple[int, ...]]]:
+        """Order each cluster's sites so its leg-label tuple is lexicographically minimal."""
+        k = clusters.shape[1]
+        if k < 3 or not len(clusters):
+            keys = [(int(self.leg[a, b]),) for a, b in clusters] if k == 2 else [()] * len(clusters)
+            return clusters, keys
+        pairs = list(itertools.combinations(range(k), 2))
+        perms = list(itertools.permutations(range(k)))
+        legs = np.empty((len(perms), len(clusters), len(pairs)), dtype=np.int64)
+        for q, perm in enumerate(perms):
+            c = clusters[:, list(perm)]
+            for r, (a, b) in enumerate(pairs):
+                legs[q, :, r] = self.leg[c[:, a], c[:, b]]
+        code = np.zeros((len(perms), len(clusters)), dtype=np.int64)
+        for r in range(len(pairs)):
+            code = code * 8 + legs[:, :, r]
+        best = np.argmin(code, axis=0)
+        rows = np.arange(len(clusters))
+        order = np.asarray(perms)[best]
+        out = clusters[rows[:, None], order]
+        keys = [tuple(int(v) for v in legs[best[c], c]) for c in rows]
+        return out, keys
 
-    def _add_group(self, k: int, clusters: np.ndarray, keys: Sequence[tuple[int, ...]]) -> None:
+    def _add_group(self, k: int, clusters: np.ndarray) -> None:
+        clusters, keys = self._canonical(np.asarray(clusters, dtype=np.int64))
         if len(clusters) > _MAX_CLUSTERS:
             raise ValueError("too many clusters")
         unique = sorted(set(keys))
@@ -216,16 +281,12 @@ class ClusterLattice:
 
     # ---- feature layout -------------------------------------------------------------------
     def columns(self) -> list[tuple[int, tuple[int, ...]]]:
-        """``(orbit index, decoration)`` per correlation column; column 0 is the constant."""
-        out: list[tuple[int, tuple[int, ...]]] = []
-        for o, orbit in enumerate(self.orbits):
-            out.extend(
-                (o, d)
-                for d in itertools.combinations_with_replacement(
-                    range(self.n_species - 1), orbit.size
-                )
-            )
-        return out
+        """``(orbit index, representative decoration)`` per correlation column."""
+        return [
+            (o, rep)
+            for o, orbit in enumerate(self.orbits)
+            for rep, _ in orbit_decorations(orbit.size, orbit.shells, self.n_species)
+        ]
 
     def _group_offsets(self) -> dict[int, int]:
         offsets, o = {}, 0
@@ -237,25 +298,24 @@ class ClusterLattice:
     def correlations(self, index: np.ndarray) -> np.ndarray:
         """Per-atom correlation sums ``S / N`` for the non-constant columns (see module doc)."""
         phi = point_functions(self.n_species)
-        cols = self.columns()
-        pos = {c: p for p, c in enumerate(cols)}
-        out = np.zeros(len(cols))
+        pos = {c: p for p, c in enumerate(self.columns())}
+        out = np.zeros(len(pos))
         offsets = self._group_offsets()
         for k, group in self.groups.items():
             if not len(group.clusters):
                 continue
             occ = index[group.clusters]  # (n, k)
             n_orb = int(group.orbit.max()) + 1
-            for d in itertools.combinations_with_replacement(range(self.n_species - 1), k):
-                val = np.zeros(len(group.clusters))
-                for perm in set(itertools.permutations(d)):
-                    term = np.ones(len(group.clusters))
-                    for p, m in enumerate(perm):
-                        term = term * phi[m][occ[:, p]]
-                    val += term
-                sums = np.bincount(group.orbit, weights=val, minlength=n_orb)
-                for o in range(n_orb):
-                    out[pos[(offsets[k] + o, d)]] = sums[o]
+            sums = {}
+            for d in itertools.product(range(self.n_species - 1), repeat=k):
+                val = np.ones(len(group.clusters))
+                for p, m in enumerate(d):
+                    val = val * phi[m][occ[:, p]]
+                sums[d] = np.bincount(group.orbit, weights=val, minlength=n_orb)
+            for o in range(n_orb):
+                info = self.orbits[offsets[k] + o]
+                for rep, members in orbit_decorations(k, info.shells, self.n_species):
+                    out[pos[(offsets[k] + o, rep)]] = sum(sums[m][o] for m in members)
         return out / self.n_sites
 
     def design_row(self, index: np.ndarray) -> np.ndarray:
@@ -271,15 +331,18 @@ class ClusterLattice:
             n_orb = int(group.orbit.max()) + 1 if len(group.orbit) else 0
             table = np.zeros((n_orb,) + (self.n_species,) * k)
             states = list(itertools.product(range(self.n_species), repeat=k))
-            for d in itertools.combinations_with_replacement(range(self.n_species - 1), k):
-                dec = np.zeros((self.n_species,) * k)
-                for s in states:
-                    dec[s] = sum(
-                        math.prod(phi[m][s[p]] for p, m in enumerate(perm))
-                        for perm in set(itertools.permutations(d))
-                    )
-                for o in range(n_orb):
-                    table[o] += eci[pos[(offsets[k] + o, d)]] * dec
+            dec = {}
+            for d in itertools.product(range(self.n_species - 1), repeat=k):
+                arr = np.zeros((self.n_species,) * k)
+                for st in states:
+                    arr[st] = math.prod(phi[m][st[p]] for p, m in enumerate(d))
+                dec[d] = arr
+            for o in range(n_orb):
+                info = self.orbits[offsets[k] + o]
+                for rep, members in orbit_decorations(k, info.shells, self.n_species):
+                    coeff = eci[pos[(offsets[k] + o, rep)]]
+                    for m in members:
+                        table[o] += coeff * dec[m]
             out[k] = table
         return out
 
@@ -306,14 +369,11 @@ class ClusterExpansionModel(BaseModel):
 
     def nonzero_ecis(self, tol: float = 0.0) -> list[dict[str, object]]:
         """Orbit-resolved ECIs, for reporting. Uses the template-independent orbit list."""
-        lat_cols: list[tuple[int, tuple[int, ...]]] = []
-        for o, orbit in enumerate(self.orbits):
-            lat_cols.extend(
-                (o, d)
-                for d in itertools.combinations_with_replacement(
-                    range(len(self.space.species) - 1), orbit.size
-                )
-            )
+        lat_cols = [
+            (o, rep)
+            for o, orbit in enumerate(self.orbits)
+            for rep, _ in orbit_decorations(orbit.size, orbit.shells, len(self.space.species))
+        ]
         return [
             {
                 "size": self.orbits[o].size,
@@ -463,23 +523,29 @@ def fit_cluster_expansion(
     y = np.asarray(energies_eV, float) / lattice.n_sites
     if not np.all(np.isfinite(y)):
         raise ValueError("non-finite energies in the fit data")
-    if alphas is None:
-        alphas = np.logspace(-10, -3, 8) if method == "ridge" else np.logspace(-8, -3, 11)
+    grid: list[float] = (
+        [float(v) for v in alphas]
+        if alphas is not None
+        else [
+            float(v)
+            for v in (np.logspace(-10, -3, 8) if method == "ridge" else np.logspace(-8, -3, 11))
+        ]
+    )
     folds = min(n_folds, m)
     perm = numpy_rng(seed, "cluster-expansion-cv").permutation(m)
     parts = np.array_split(perm, folds)
-    cv: dict[str, float] = {}
-    for alpha in alphas:
+    scores: list[float] = []
+    for trial in grid:
         err = np.zeros(m)
         for test in parts:
             train = np.setdiff1d(perm, test)
-            b0, beta = _solve(method, x[train], y[train], float(alpha))
+            b0, beta = _solve(method, x[train], y[train], trial)
             err[test] = y[test] - (b0 + x[test] @ beta)
-        cv[f"{alpha:.3g}"] = float(np.sqrt(np.mean(err**2)))
-    best_key = min(cv, key=lambda s: cv[s])
-    alpha = float(best_key)
-    # Use the exact alpha value, not its 3-digit label.
-    alpha = min(alphas, key=lambda a: abs(a - alpha))
+        scores.append(float(np.sqrt(np.mean(err**2))))
+    best = int(np.argmin(scores))
+    alpha = grid[best]
+    # Keys are lossless (repr of the float), so no two alphas share an entry.
+    cv = {repr(t): sc for t, sc in zip(grid, scores, strict=True)}
     b0, beta = _solve(method, x, y, float(alpha))
     train_rmse = float(np.sqrt(np.mean((b0 + x @ beta - y) ** 2)))
     model = ClusterExpansionModel(
@@ -509,7 +575,7 @@ def fit_cluster_expansion(
         n_parameters=n_par,
         n_nonzero=int(np.count_nonzero(np.abs(beta) > 1e-12)) + 1,
         train_rmse_meV_atom=train_rmse * 1e3,
-        cv_rmse_meV_atom=cv[best_key] * 1e3,
+        cv_rmse_meV_atom=scores[best] * 1e3,
         cv_folds=folds,
         cv_by_alpha={k: v * 1e3 for k, v in cv.items()},
         compositions_varied=varied,
@@ -541,7 +607,7 @@ def random_occupations(
     out = np.empty((n, n_sites), dtype=np.int64)
     for s in range(n):
         f = np.clip(base + rng.uniform(-composition_spread, composition_spread, len(base)), 0, None)
-        f = f / f.sum()
+        f = f / f.sum() if f.sum() > 0 else base
         counts = np.floor(f * n_sites).astype(int)
         counts[np.argmax(f)] += n_sites - counts.sum()
         out[s] = rng.permutation(np.repeat(np.arange(len(base)), counts))

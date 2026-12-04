@@ -66,3 +66,11 @@ def test_cli_dry_run(tmp_path):
     )
     assert result.exit_code == 0, result.output
     assert (tmp_path / "o" / "plan.json").exists()
+
+
+def test_dry_run_does_not_read_energies_file(tmp_path):
+    cfg = ClusterExpansionConfig.model_validate(
+        {**CFG, "training": {**CFG["training"], "energies_file": str(tmp_path / "missing.json")}}
+    )
+    summary = run_workflow(cfg, tmp_path / "o", dry_run=True)
+    assert summary["stages"]["fit"].startswith("skipped")

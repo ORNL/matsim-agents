@@ -194,3 +194,66 @@ def test_monte_carlo_orders_below_and_disorders_above_critical_temperature():
     # Ground state energy per atom: 4 nn bonds per atom, all unlike.
     assert energy[300.0] == pytest.approx(-4 * 0.02, abs=0.01)
     assert not any("drifted" in p for p in result.problems)
+
+
+def test_quadruplet_shells_cannot_exceed_triplet_shells():
+    with pytest.raises(ValueError, match="must not exceed triplet_shells"):
+        ClusterSpace(
+            species=("A", "B"), lattice_parameter_A=A, triplet_shells=1, quadruplet_shells=2
+        )
+
+
+def test_orbits_do_not_depend_on_supercell_size_and_wrapped_triangles_are_refused():
+    sp = ClusterSpace(species=("A", "B"), lattice_parameter_A=A, pair_shells=2, triplet_shells=2)
+    # 3 repeats would wrap sites 0, a, 2a into a spurious (1, 1, 1) triangle.
+    with pytest.raises(ValueError, match="triplets"):
+        ClusterLattice(sp, supercell(3))
+    per_site = []
+    for repeat in (4, 5):
+        lat = ClusterLattice(sp, supercell(repeat))
+        per_site.append({(o.size, o.shells): o.clusters_per_site for o in lat.orbits})
+    assert per_site[0] == per_site[1]
+    assert (3, (1, 1, 1)) not in per_site[0]
+
+
+def test_ternary_apex_and_base_triplet_terms_are_distinct_and_recovered():
+    from matsim_agents.science.alloy_thermo.cluster_expansion import orbit_decorations
+
+    # 8 assignments of 2 functions to 3 vertices; only the base swap preserves the geometry.
+    assert len(orbit_decorations(3, (0, 0, 1), 3)) == 6
+    atoms = supercell()
+    sp = ClusterSpace(
+        species=("A", "B", "C"), lattice_parameter_A=A, pair_shells=2, triplet_shells=2
+    )
+    lat = ClusterLattice(sp, atoms)
+    rng = np.random.default_rng(11)
+    eci = rng.normal(0, 0.01, len(lat.columns()))
+    truth = ClusterExpansionModel(
+        space=sp, intercept_eV_atom=-3.0, eci_eV=eci.tolist(), orbits=lat.orbits
+    )
+    ham = ClusterExpansionHamiltonian(truth, atoms)
+    occ = random_occupations(lat.n_sites, [0.4, 0.35, 0.25], 160, seed=8, composition_spread=0.15)
+    fit = fit_cluster_expansion(lat, occ, [ham.total(o) for o in occ], method="ridge")
+    assert fit.cv_rmse_meV_atom < 1e-2
+    assert np.allclose(fit.model.eci_eV, eci, atol=5e-4)
+    assert not fit.problems
+
+
+def test_cv_alphas_keep_distinct_keys_and_selected_alpha_matches_reported_error():
+    atoms = supercell()
+    sp = ClusterSpace(species=("A", "B"), lattice_parameter_A=A, pair_shells=2)
+    lat = ClusterLattice(sp, atoms)
+    occ = random_occupations(lat.n_sites, [0.5, 0.5], 30, seed=1, composition_spread=0.2)
+    energies = [analytic_binary_energy(atoms, o, 0.03, 0.0, 0.0, 0.0) for o in occ]
+    alphas = [1.0001e-6, 1.0004e-6, 1e-3]
+    fit = fit_cluster_expansion(lat, occ, energies, alphas=alphas)
+    assert len(fit.cv_by_alpha) == 3
+    assert fit.alpha in alphas
+    assert fit.cv_rmse_meV_atom == pytest.approx(fit.cv_by_alpha[repr(fit.alpha)])
+    assert fit.cv_rmse_meV_atom == pytest.approx(min(fit.cv_by_alpha.values()))
+
+
+def test_random_occupations_survive_all_fractions_clipping_to_zero():
+    occ = random_occupations(16, [0.25] * 4, 400, seed=2, composition_spread=0.49)
+    assert occ.shape == (400, 16)
+    assert occ.min() >= 0 and occ.max() <= 3
