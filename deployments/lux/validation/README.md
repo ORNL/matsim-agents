@@ -55,6 +55,7 @@ The QE test-suite inputs and benchmark outputs come from the QE source tree (`<r
    | `gpsi-fix.sh` | The 12 inputs of the g_psi npol=2 fix. Use `SKIP_BUILD=1 GPU_PW=<root>/release/develop_omp5-gpu-47ac73d3/bin/pw.x` |
    | `perf-walloy128.sh` | W-alloy 128-atom performance benchmark (`deployments/lux/benchmarks/qe-walloy128-pw.in`, 8 GPUs) |
    | `perf-walloy128-cpu.sh` | The same input on all 128 cores with the default CPU build (OpenMP + ScaLAPACK), as 128×1, 64×2 and 32×4 ranks × threads. Builds it first unless `SKIP_BUILD=1` |
+   | `cpu-thread-level-check.sh` | Si64 on 128 ranks with the CPU build, with and without ScaLAPACK, at `MPI_THREAD_MULTIPLE` (ScaLAPACK runs abort in `MPI_Finalize`) and with the modulefile's `OMPI_MPI_THREAD_LEVEL=serialized` (all exit 0) |
    | `clean-recipe-check.sh` | Builds pw/neb/ph with the recipe from scratch and runs a smoke test of each |
 
    Results go to `<root>/feature-tests/runs/` and to `comparison-*.txt` and `*-<jobid>.out` next to the scripts.

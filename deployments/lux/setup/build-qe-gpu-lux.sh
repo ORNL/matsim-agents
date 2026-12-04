@@ -244,7 +244,10 @@ setenv("OMP_NUM_THREADS", "1")
 setenv("OMP_TARGET_OFFLOAD", "MANDATORY")'
 elif [[ "${QE_CPU_OPENMP}" == 1 ]]; then
     MODULE_SETTINGS='-- One thread per MPI rank unless set otherwise after loading (BLIS is threaded too).
-setenv("OMP_NUM_THREADS", "1")'
+setenv("OMP_NUM_THREADS", "1")
+-- QE asks for MPI_THREAD_MULTIPLE; with it, Open MPI 5.0.10 pml/ucx aborts in MPI_Finalize after
+-- Fortran MPI_ISEND (ScaLAPACK runs). QE only calls MPI from one thread at a time (!$omp single).
+setenv("OMPI_MPI_THREAD_LEVEL", "serialized")'
 fi
 mkdir -p "$(dirname "${MODULEFILE}")"
 cat > "${MODULEFILE}" <<EOF
