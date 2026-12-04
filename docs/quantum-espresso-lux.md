@@ -254,6 +254,10 @@ and sets compiler flags for the differences in AMD LLVM Flang and its OpenMP
 runtime. A second patch,
 [`patches/wannier90-lux-amdflang.patch`](../deployments/lux/setup/patches/wannier90-lux-amdflang.patch),
 is applied to the Wannier90 submodule that `epw.x` uses.
+The current patches are `qe-develop-omp5-lux-amdflang.patch` SHA-256
+`56e1d6199d68…`, `qe-lux-gpu-port.patch` `47ac73d3c2c4…`, and
+`wannier90-lux-amdflang.patch` `4d5c75c60c63…`. `qe-build-record.txt` in the
+install directory records the SHA-256 of each patch the build applied.
 A third patch,
 [`patches/qe-lux-gpu-port.patch`](../deployments/lux/setup/patches/qe-lux-gpu-port.patch),
 moves the main PW hot spots to the GPU: the Davidson preconditioner, the
