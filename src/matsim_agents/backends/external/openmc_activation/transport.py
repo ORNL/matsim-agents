@@ -22,6 +22,10 @@ class SlabSpec(BaseModel):
 
     kind: Literal["slab"]
     composition: dict[str, float]
+    # Optional explicit isotope fractions within an element (mass number -> fraction summing
+    # to 1), shaped like the SPECTRA-PKA campaign's isotope_overrides. Elements not listed use
+    # OpenMC's natural abundances. Declare the same isotopics in both tools so they agree.
+    isotope_overrides: dict[str, dict[int, float]] = {}
     density_g_cm3: float = Field(gt=0, allow_inf_nan=False)
     dimensions_cm: tuple[float, float, float]
     domain_dimensions_cm: tuple[float, float, float]
@@ -37,6 +41,20 @@ class SlabSpec(BaseModel):
             raise ValueError("composition must contain positive finite atom fractions")
         if not math.isclose(sum(self.composition.values()), 1, abs_tol=1e-6):
             raise ValueError("composition atom fractions must sum to 1")
+        for element, isotopes in self.isotope_overrides.items():
+            if element not in self.composition:
+                raise ValueError(
+                    f"isotope_overrides names {element}, which is not in the composition"
+                )
+            if not isotopes or any(
+                mass <= 0 or not math.isfinite(value) or value <= 0
+                for mass, value in isotopes.items()
+            ):
+                raise ValueError(
+                    f"isotope_overrides for {element} needs positive mass numbers and fractions"
+                )
+            if not math.isclose(sum(isotopes.values()), 1, abs_tol=1e-6):
+                raise ValueError(f"isotope_overrides for {element} must sum to 1")
         if any(
             not math.isfinite(value) or value <= 0
             for value in (*self.dimensions_cm, *self.domain_dimensions_cm)
@@ -65,6 +83,101 @@ class SlabSpec(BaseModel):
         return self
 
 
+def _check_composition(
+    composition: dict[str, float], isotope_overrides: dict[str, dict[int, float]]
+) -> None:
+    if not composition or any(
+        not math.isfinite(value) or value <= 0 for value in composition.values()
+    ):
+        raise ValueError("composition must contain positive finite fractions")
+    if not math.isclose(sum(composition.values()), 1, abs_tol=1e-6):
+        raise ValueError("composition fractions must sum to 1")
+    for element, isotopes in isotope_overrides.items():
+        if element not in composition:
+            raise ValueError(f"isotope_overrides names {element}, which is not in the composition")
+        if not isotopes or any(
+            mass <= 0 or not math.isfinite(value) or value <= 0 for mass, value in isotopes.items()
+        ):
+            raise ValueError(
+                f"isotope_overrides for {element} needs positive mass numbers and fractions"
+            )
+        if not math.isclose(sum(isotopes.values()), 1, abs_tol=1e-6):
+            raise ValueError(f"isotope_overrides for {element} must sum to 1")
+
+
+class ComponentSpec(BaseModel):
+    """One homogeneous material inside a layer, with its share of the layer's volume."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    composition: dict[str, float]
+    fraction_type: Literal["ao", "wo"] = "ao"
+    isotope_overrides: dict[str, dict[int, float]] = {}
+    density_g_cm3: float = Field(gt=0, allow_inf_nan=False)
+    volume_fraction: float = Field(default=1.0, gt=0, le=1, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _valid(self) -> ComponentSpec:
+        _check_composition(self.composition, self.isotope_overrides)
+        if self.isotope_overrides and self.fraction_type != "ao":
+            raise ValueError("isotope_overrides require fraction_type ao")
+        return self
+
+
+class LayerSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1)
+    thickness_cm: float = Field(gt=0, allow_inf_nan=False)
+    components: tuple[ComponentSpec, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _valid(self) -> LayerSpec:
+        if not math.isclose(sum(c.volume_fraction for c in self.components), 1, abs_tol=1e-6):
+            raise ValueError(f"layer {self.name}: component volume fractions must sum to 1")
+        return self
+
+
+class LayeredSlabSpec(BaseModel):
+    """Planar stack of layers along +z with a plane neutron source in a vacuum gap in front.
+
+    Lateral faces are reflective (an infinite 1D stack) and the back face is vacuum. The flux is
+    tallied in ``tally_layer``, which must be a single homogeneous component so its composition
+    and isotopics can be checked against the PKA campaign.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["layered_slab"]
+    layers: tuple[LayerSpec, ...] = Field(min_length=1)
+    tally_layer: str
+    lateral_dimensions_cm: tuple[float, float]
+    source_gap_cm: float = Field(default=1.0, gt=0, allow_inf_nan=False)
+    source_energy_eV: float = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _valid(self) -> LayeredSlabSpec:
+        names = [layer.name for layer in self.layers]
+        if len(set(names)) != len(names):
+            raise ValueError("layer names must be unique")
+        if self.tally_layer not in names:
+            raise ValueError("tally_layer is not one of the layers")
+        if len(self.layers[names.index(self.tally_layer)].components) != 1:
+            raise ValueError("tally_layer must be a single homogeneous component")
+        if any(not math.isfinite(value) or value <= 0 for value in self.lateral_dimensions_cm):
+            raise ValueError("lateral dimensions must be positive and finite")
+        return self
+
+    @property
+    def tally_component(self) -> ComponentSpec:
+        return next(layer for layer in self.layers if layer.name == self.tally_layer).components[0]
+
+    @property
+    def tally_volume_cm3(self) -> float:
+        layer = next(layer for layer in self.layers if layer.name == self.tally_layer)
+        return self.lateral_dimensions_cm[0] * self.lateral_dimensions_cm[1] * layer.thickness_cm
+
+
 class ModelSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -90,7 +203,7 @@ class ModelSpec(BaseModel):
 class TransportSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    model: SlabSpec | ModelSpec = Field(discriminator="kind")
+    model: SlabSpec | LayeredSlabSpec | ModelSpec = Field(discriminator="kind")
     cross_sections: Path
     executable: Path
     energy_boundaries_eV: tuple[float, ...] = Field(min_length=2)
@@ -134,7 +247,12 @@ def load_transport_spec(path: Path) -> TransportSpec:
 def _slab_model(openmc, spec: SlabSpec):
     material = openmc.Material()
     for element, fraction in spec.composition.items():
-        material.add_element(element, fraction, percent_type="ao")
+        isotopes = spec.isotope_overrides.get(element)
+        if isotopes is None:
+            material.add_element(element, fraction, percent_type="ao")
+            continue
+        for mass, within in isotopes.items():
+            material.add_nuclide(f"{element}{mass}", fraction * within, percent_type="ao")
     material.set_density("g/cm3", spec.density_g_cm3)
     width, height, depth = spec.dimensions_cm
     region = (
@@ -168,6 +286,73 @@ def _slab_model(openmc, spec: SlabSpec):
     ), cell
 
 
+def _component_material(openmc, spec: ComponentSpec):
+    material = openmc.Material()
+    for element, fraction in spec.composition.items():
+        isotopes = spec.isotope_overrides.get(element)
+        if isotopes is None:
+            material.add_element(element, fraction, percent_type=spec.fraction_type)
+            continue
+        for mass, within in isotopes.items():
+            material.add_nuclide(f"{element}{mass}", fraction * within, percent_type="ao")
+    material.set_density("g/cm3", spec.density_g_cm3)
+    return material
+
+
+def _layered_slab_model(openmc, spec: LayeredSlabSpec):
+    width, height = spec.lateral_dimensions_cm
+
+    def lateral(boundary_type: str = "reflective"):
+        return (
+            +openmc.XPlane(x0=-width / 2, boundary_type=boundary_type)
+            & -openmc.XPlane(x0=width / 2, boundary_type=boundary_type)
+            & +openmc.YPlane(y0=-height / 2, boundary_type=boundary_type)
+            & -openmc.YPlane(y0=height / 2, boundary_type=boundary_type)
+        )
+
+    gap = spec.source_gap_cm
+    edges = [0.0]
+    for layer in spec.layers:
+        edges.append(edges[-1] + layer.thickness_cm)
+    planes = [openmc.ZPlane(z0=-gap, boundary_type="vacuum")]
+    planes += [openmc.ZPlane(z0=z) for z in edges[:-1]]
+    planes.append(openmc.ZPlane(z0=edges[-1], boundary_type="vacuum"))
+    # planes[0] is the vacuum front, planes[1] the wall (z=0) ... planes[-1] the vacuum back.
+    lateral_region = lateral()
+    cells = [openmc.Cell(name="vacuum-gap", region=lateral_region & +planes[0] & -planes[1])]
+    materials = []
+    tally_cell = None
+    for index, layer in enumerate(spec.layers):
+        parts = [_component_material(openmc, component) for component in layer.components]
+        if len(parts) == 1:
+            material = parts[0]
+        else:
+            material = openmc.Material.mix_materials(
+                parts, [c.volume_fraction for c in layer.components], "vo"
+            )
+        materials.append(material)
+        cell = openmc.Cell(
+            name=layer.name,
+            fill=material,
+            region=lateral_region & +planes[index + 1] & -planes[index + 2],
+        )
+        cells.append(cell)
+        if layer.name == spec.tally_layer:
+            tally_cell = cell
+    settings = openmc.Settings()
+    settings.run_mode = "fixed source"
+    half = min(gap, 0.2) / 2
+    settings.source = openmc.IndependentSource(
+        space=openmc.stats.Box(
+            (-width / 2, -height / 2, -gap / 2 - half), (width / 2, height / 2, -gap / 2 + half)
+        ),
+        angle=openmc.stats.Isotropic(),
+        energy=openmc.stats.Discrete([spec.source_energy_eV], [1.0]),
+    )
+    model = openmc.Model(openmc.Geometry(cells), openmc.Materials(materials), settings)
+    return model, tally_cell
+
+
 def _validate_model_material(openmc, cell, expected: dict[str, float]) -> None:
     if not isinstance(cell.fill, openmc.Material):
         raise ValueError("tally cell must be directly filled by a material")
@@ -184,6 +369,16 @@ def _validate_model_material(openmc, cell, expected: dict[str, float]) -> None:
         for element, fraction in expected.items()
     ):
         raise ValueError("tally cell material does not match the declared composition")
+
+
+def _elemental_composition(openmc, material) -> dict[str, float]:
+    """Atom fraction of each element in the tally material, as OpenMC actually built it."""
+    by_element: dict[str, float] = {}
+    for nuclide, density in material.get_nuclide_atom_densities().items():
+        symbol = openmc.data.ATOMIC_SYMBOL[openmc.data.zam(nuclide)[0]]
+        by_element[symbol] = by_element.get(symbol, 0.0) + float(density)
+    total = sum(by_element.values())
+    return {element: value / total for element, value in by_element.items()}
 
 
 def _isotopic_composition(openmc, material) -> dict[str, dict[str, float]]:
@@ -244,6 +439,9 @@ def run_transport(spec: TransportSpec, output_dir: Path) -> Path:
     if isinstance(spec.model, SlabSpec):
         model, cell = _slab_model(openmc, spec.model)
         volume = math.prod(spec.model.dimensions_cm)
+    elif isinstance(spec.model, LayeredSlabSpec):
+        model, cell = _layered_slab_model(openmc, spec.model)
+        volume = spec.model.tally_volume_cm3
     else:
         for path in (spec.model.geometry, spec.model.materials, spec.model.settings):
             if not path.is_file():
@@ -335,6 +533,7 @@ def run_transport(spec: TransportSpec, output_dir: Path) -> Path:
             "tally_volume_cm3": volume,
             "flux_standard_deviation": (deviation * scale).tolist(),
             "model": spec.model.model_dump(mode="json"),
+            "tally_composition": _elemental_composition(openmc, cell.fill),
             "isotopic_composition": _isotopic_composition(openmc, cell.fill),
             "particles": spec.particles,
             "batches": spec.batches,

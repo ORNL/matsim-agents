@@ -156,7 +156,8 @@ def stage_inputs(spec: CampaignSpec, run_dir: Path) -> StagedInputs:
         provenance = spectrum.detail.get("provenance")
         if isinstance(provenance, dict) and provenance.get("source") == "matsim-openmc-transport":
             model = provenance["model"]
-            composition = model["composition"]
+            # Layered models carry the tally material's composition explicitly.
+            composition = provenance.get("tally_composition") or model["composition"]
             isotopes = provenance["isotopic_composition"]
             if set(composition) != set(spec.composition) or any(
                 not math.isclose(composition[element], fraction, abs_tol=1e-6)

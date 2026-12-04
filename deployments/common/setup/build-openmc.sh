@@ -72,7 +72,7 @@ python -m pip install --quiet --no-deps "${SRC}"
 BUILD="${SRC}/build"
 cmake -S "${SRC}" -B "${BUILD}" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_COMPILER="${CXX_BIN}" -DCMAKE_C_COMPILER="${CC_BIN}" \
-    -DHDF5_ROOT="${HDF5}" -DOPENMC_USE_MPI=off -DOPENMC_USE_OPENMP=off
+    -U'HDF5_*' -DHDF5_ROOT="${HDF5}" -DOPENMC_USE_MPI=off -DOPENMC_USE_OPENMP=off
 cmake --build "${BUILD}" --parallel "${OPENMC_JOBS:-8}"
 LIB="${BUILD}/lib/libopenmc.so"
 [[ -f "${LIB}" ]] || LIB="$(find "${BUILD}" -name 'libopenmc.so' | head -1)"

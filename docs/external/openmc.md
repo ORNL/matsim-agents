@@ -76,6 +76,21 @@ normalization, energy coverage, tally volume, isotope composition and statistica
 before using it. Zero sampled bins are not proof of zero physical flux. The current
 SPECTRA-PKA interface does not propagate transport uncertainty. When staging the generated JSON,
 SPECTRA-PKA checks its composition and isotope fractions against the campaign's channels.
+By default the slab uses OpenMC's natural abundances, which can include isotopes the campaign's
+abundance source lacks (for example Ta-180 at 0.012 %). Declare the isotopics once with
+`model.isotope_overrides` (element -> mass number -> fraction, summing to 1, e.g.
+`isotope_overrides: {Ta: {181: 1.0}}`) and give the same `isotope_overrides` in the SPECTRA-PKA
+campaign; the guard stays strict and rejects any remaining mismatch.
+
+### Layered slab (`kind: layered_slab`)
+
+For first-wall or blanket spectra, a planar stack of layers replaces the single block. Layers run along +z from the wall at
+z = 0; a plane isotropic source sits in a vacuum gap in front (`source_gap_cm`), the lateral faces are reflective and the back face is
+vacuum. Each layer lists one or more `components` (composition by `ao` or `wo` fractions, optional `isotope_overrides`, `density_g_cm3`,
+`volume_fraction`), mixed by volume. The flux is tallied in `tally_layer`, which must be a single component so its composition
+and isotopics can be checked against the PKA campaign. The provenance carries `tally_composition` for that check. Normalise by setting
+`source_rate_per_s`; for a plane source adjacent to the wall, a wall flux J (n/cm2/s) needs 2 x J x lateral area. See the W-alloy
+campaign's `config/radiation-transport-lux.yaml` for a worked D-T first-wall example.
 The integrated cascade runner can invoke both stages automatically with `pka.nuclear`; see
 [the integrated workflow status](../radiation-damage-status.md). That path needs an explicit
 dispatch and currently runs SPECTRA-PKA locally, not through its standalone Slurm interface.
