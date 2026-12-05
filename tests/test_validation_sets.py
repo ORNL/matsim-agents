@@ -95,3 +95,10 @@ def test_excess_energy_cancels_a_constant_offset(built):
     ed, em = vs._excess(dict(dft), built), vs._excess(dict(mlip), built)
     assert ed.keys() == em.keys() and ed
     assert all(em[k] == pytest.approx(ed[k]) for k in ed)
+
+
+def test_hf_constant_is_bcc_at_the_hcp_volume():
+    """pbe.yaml lists HCP Hf; the BCC constant must carry the HCP atomic volume, not the HCP a."""
+    v_hcp = (3**0.5 / 2) * vs.HF_HCP_A**2 * vs.HF_HCP_C / 2
+    assert vs.A_PBE["Hf"] ** 3 / 2 == pytest.approx(v_hcp, rel=1e-3)
+    assert vs.A_PBE["Hf"] == pytest.approx(3.5567, abs=1e-4)

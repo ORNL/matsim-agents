@@ -238,11 +238,23 @@ stages and the same QE protocol (100/1200 Ry, mv 0.01 Ry) apply:
 
 | family | frames | content |
 |---|---|---|
-| `alloy` | 56 | 4 random 54-site orderings at the campaign composition (W34 Ta7 V5 Cr3 Mo3 Hf2) at the Vegard PBE constant 3.162 Å: EOS ±2 %, rattles at 3 volumes; the 6 Voigt strains ±1 % on one ordering |
+| `alloy` | 56 | 4 random 54-site orderings at the campaign composition (W34 Ta7 V5 Cr3 Mo3 Hf2) at the Vegard PBE constant 3.162 Å (see the note below the table): EOS ±2 %, rattles at 3 volumes; the 6 Voigt strains ±1 % on one ordering |
 | `transmutation` | 20 | Re1, Re3, Os1, Os2, Re2Os1 on W sites of pure W and of one alloy ordering, unrattled and rattled |
 | `gas` | 46 | in pure W and in one alloy ordering: bulk; He and H tetrahedral and octahedral; V1, V1He1, V1He2, V1H1, V1H2, V1He1H1, 1NN V2He2; unrattled and rattled |
 | `gasref` | 4 | H2 at 0.70/0.75/0.80 Å and an isolated He atom in a 10 Å box, Gamma point |
 | `kref` | 214 | k-point reference unit cells, below |
+
+Note on Hf. The set above was built when `A_PBE["Hf"]` in `validation_sets.py` was 3.2027 Å. That
+value is the HCP `a` from `benchmarks/refractory_physics/pbe.yaml`, but the generators use it as a
+BCC constant. A BCC cell at 3.2027 Å has 16.4 Å³/atom, while PBE HCP Hf has 22.5 Å³/atom, so the
+Hf contribution to the Vegard constant was too small. `A_PBE["Hf"]` is now the BCC constant at
+the HCP atomic volume, `(2·V_hcp)^(1/3)` = 3.5567 Å. This changes:
+- the campaign Vegard constant: 3.162 → 3.178 Å;
+- every Hf-containing cell built from `A_PBE` in `validation_sets.py`: the W–Hf mixing pair, the
+  Vegard random cells, and the Hf collision cells.
+
+Frames already built or labelled keep their old geometry, and a rebuild gives new frame
+fingerprints. The round-0 QE EOS of BCC Hf will replace the equal-volume estimate.
 
 The 54-site cells use the fixed 3×3×3 mesh. They are put on the 18³ mesh of the pure-element
 labels as described above, with one change for mixed cells: each frame names one reference pair
