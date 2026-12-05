@@ -159,6 +159,24 @@ Validated on a Lux login node (2026-12-04): dagmc 3.2.4, moab 5.7.0, hdf5 1.14.6
 k = 0.95809 +/- 0.00016 (5 batches x 200 particles; the regression reference of 1.083 used other data), and the
 DAGMC-cell flux was finite and non-zero in every group. Both checks passed. Not run on a compute node.
 
+**Reproducibility record (DAGMC build).** Everything the build depends on is pinned or recorded:
+
+- *Libraries.* The conda-forge solve moves over time, so the wrapper writes the exact prefix
+  (`conda list --explicit --md5`) to `.hpc-build/lux/openmc-dagmc/dagmc-conda-explicit.txt` and records its SHA-256.
+  Rebuild the same libraries with `OPENMC_DAGMC_LOCKFILE=<that file>` (the prefix is created from it, not re-solved).
+  The record also lists the transitive `double-down` (1.1.0) and `embree` (4.4.1), plus the Python and GCC used.
+- *Nuclear data.* The publisher gives no checksums, so the installer checks size and then SHA-256 of `chain_endfb80_pwr.xml`
+  (`98bf49c9...e87e`) and `cross_sections.xml` (`ba7f6d5a...f489`), the values of the validated build. A mismatch stops the
+  build; `OPENMC_CHAIN_SHA256` / `OPENMC_XS_XML_SHA256` set other expected values, `OPENMC_SKIP_DATA_HASH=1` disables it.
+- *Smoke test.* The record ends with `dagmc_smoke=PASS` (log in `dagmc-smoke.log`), `skipped` or `not-run`. A missing
+  regression model prints a warning instead of passing silently, and a failing smoke test fails the build.
+- *Studio wrapper.* `ai4science-studio` campaigns/w-alloy-lux/deployments-lux/setup/build-openmc-lux.sh only execs this
+  script, so there is one installer.
+
+The validated Lux install used Python 3.13 (not the 3.11 of the first Lux build above). The CAD-to-DAGMC conversion
+tooling (gmsh, `cad_to_dagmc`) is **not** installed: a reactor `.h5m` has to be produced elsewhere and no such model
+exists yet, so no 3D reactor spectrum has been computed with this build.
+
 ### Other systems
 
 ```bash

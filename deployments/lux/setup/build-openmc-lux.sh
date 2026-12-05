@@ -14,7 +14,7 @@
 # after the build.
 #
 # usage: OPENMC_BASE_PYTHON=<python >= 3.11> [OPENMC_HDF5_ROOT=<SERIAL hdf5 prefix with include/hdf5.h>] \
-#        [OPENMC_USE_DAGMC=1] [LUX_BUILD_ROOT=<dir, default <repo>/.hpc-build/lux>] \
+#        [OPENMC_USE_DAGMC=1 [OPENMC_DAGMC_LOCKFILE=<dagmc-conda-explicit.txt of an earlier build>]] [LUX_BUILD_ROOT=<dir, default <repo>/.hpc-build/lux>] \
 #        [LUX_CONDA=<conda or mamba executable>] \
 #        [OPENMC_CXX=<g++>] [OPENMC_CC=<gcc>] [OPENMC_DATA_DIR=<existing nuclear data>] \
 #        bash deployments/lux/setup/build-openmc-lux.sh
@@ -50,10 +50,16 @@ if [[ "${USE_DAGMC}" == "1" ]]; then
     OPENMC_HDF5_ROOT="${DAGMC_PREFIX}"
     if [[ ! -d "${DAGMC_PREFIX}/lib/cmake/dagmc" || ! -d "${DAGMC_PREFIX}/include/eigen3" ]]; then
         find_conda "DAGMC requested"
-        echo "installing ${DAGMC_PACKAGES[*]} (conda-forge) into ${DAGMC_PREFIX}"
-        if [[ -d "${DAGMC_PREFIX}/conda-meta" ]]; then
+        if [[ -n "${OPENMC_DAGMC_LOCKFILE:-}" ]]; then
+            # Exact rebuild of a previous prefix from its explicit lockfile (dagmc-conda-explicit.txt).
+            [[ -f "${OPENMC_DAGMC_LOCKFILE}" ]] || { echo "OPENMC_DAGMC_LOCKFILE not found: ${OPENMC_DAGMC_LOCKFILE}" >&2; exit 2; }
+            echo "creating ${DAGMC_PREFIX} from ${OPENMC_DAGMC_LOCKFILE}"
+            "${CONDA_BIN}" create -y -q -p "${DAGMC_PREFIX}" --file "${OPENMC_DAGMC_LOCKFILE}"
+        elif [[ -d "${DAGMC_PREFIX}/conda-meta" ]]; then
+            echo "installing ${DAGMC_PACKAGES[*]} (conda-forge) into ${DAGMC_PREFIX}"
             "${CONDA_BIN}" install -y -q -p "${DAGMC_PREFIX}" -c conda-forge --override-channels "${DAGMC_PACKAGES[@]}"
         else
+            echo "installing ${DAGMC_PACKAGES[*]} (conda-forge) into ${DAGMC_PREFIX}"
             "${CONDA_BIN}" create -y -q -p "${DAGMC_PREFIX}" -c conda-forge --override-channels "${DAGMC_PACKAGES[@]}"
         fi
     fi
@@ -122,14 +128,26 @@ EOT
     # Versions of the conda-forge libraries the DAGMC build links against.
     [[ -n "${CONDA_BIN:-}" ]] || find_conda "cannot list the DAGMC prefix"
     "${CONDA_BIN}" list -p "${DAGMC_PREFIX}" \
-        '^(dagmc|moab|hdf5|eigen)$' | awk '!/^#/ {print $1 "=" $2 " (" $3 ")"}' | tee -a "${OPENMC_RECORD}"
+        '^(dagmc|moab|hdf5|eigen|double-down|embree)$' | awk '!/^#/ {print $1 "=" $2 " (" $3 ")"}' | tee -a "${OPENMC_RECORD}"
+    # Exact package URLs and checksums of the whole prefix: feed this file back as OPENMC_DAGMC_LOCKFILE
+    # to recreate the same libraries (the conda-forge solve itself moves over time).
+    "${CONDA_BIN}" list -p "${DAGMC_PREFIX}" --explicit --md5 > "${ENV_ROOT}/dagmc-conda-explicit.txt"
+    echo "dagmc_lockfile=${ENV_ROOT}/dagmc-conda-explicit.txt sha256=$(sha256sum "${ENV_ROOT}/dagmc-conda-explicit.txt" | cut -d' ' -f1)" \
+        | tee -a "${OPENMC_RECORD}"
     H5M="${OPENMC_DIR}/tests/regression_tests/dagmc/legacy/dagmc.h5m"
-    if [[ "${OPENMC_SKIP_SMOKE:-0}" != "1" && -f "${H5M}" ]]; then
+    if [[ "${OPENMC_SKIP_SMOKE:-0}" == "1" ]]; then
+        echo "dagmc_smoke=skipped (OPENMC_SKIP_SMOKE=1)" | tee -a "${OPENMC_RECORD}"
+    elif [[ ! -f "${H5M}" ]]; then
+        echo "WARNING: ${H5M} not found, so the DAGMC smoke test did NOT run" >&2
+        echo "dagmc_smoke=not-run (no test model)" | tee -a "${OPENMC_RECORD}"
+    else
         (
             # shellcheck disable=SC1091
             source "${ENV_ROOT}/activate.sh"
             python "${SCRIPT_DIR}/../../common/setup/openmc-dagmc-smoke.py" "${H5M}"
-        )
+        ) 2>&1 | tee "${ENV_ROOT}/dagmc-smoke.log"
+        # set -o pipefail makes a failing smoke test stop the script before this line.
+        echo "dagmc_smoke=PASS log=${ENV_ROOT}/dagmc-smoke.log" | tee -a "${OPENMC_RECORD}"
     fi
 fi
 echo "Environment for jobs: source ${ENV_ROOT}/activate.sh"

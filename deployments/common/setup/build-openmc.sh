@@ -12,6 +12,8 @@
 #          OPENMC_HDF5_ROOT    HDF5 prefix (default: $HDF5_ROOT, else $HDF5_DIR)
 #          OPENMC_SKIP_DATA=1  do not download the 3.4 GB cross sections or the 27 MB chain
 #          OPENMC_SKIP_SMOKE=1 skip the Co-59 activation check
+#          OPENMC_SKIP_DATA_HASH=1  accept nuclear data whose SHA-256 differs from the validated build
+#          OPENMC_CHAIN_SHA256 / OPENMC_XS_XML_SHA256  expected hashes for other data
 #          OPENMC_USE_DAGMC=1  build with DAGMC (CAD geometry); OPENMC_DAGMC_ROOT must then be a
 #                      prefix with lib/cmake/dagmc, MOAB and Eigen (default: off, as validated)
 #          OPENMC_BUILD_DIR    CMake build directory (default: <OPENMC_DIR>/build)
@@ -116,6 +118,22 @@ if [[ "${OPENMC_SKIP_DATA:-0}" != "1" ]]; then
         tar -xJf "${ARCHIVE}" -C "${DATA}"
         rm -f "${ARCHIVE}"
     fi
+fi
+
+# Data identity: the publisher gives no hashes, so these are the SHA-256 of the files of the validated
+# Lux build (OpenMC 0.15.3, ENDF/B-VIII.0). A different file stops the build; override both with
+# OPENMC_CHAIN_SHA256 / OPENMC_XS_XML_SHA256 for another data set, or OPENMC_SKIP_DATA_HASH=1.
+EXPECT_CHAIN_SHA256="${OPENMC_CHAIN_SHA256:-98bf49c92c821280087ee180763ce11b849be5faf5c2ff8ef8a3cd90bd93e87e}"
+EXPECT_XS_XML_SHA256="${OPENMC_XS_XML_SHA256:-ba7f6d5a371b5a8de8157356f8ef5d1c17cb0ed60accccfbc3075f46ae13f489}"
+if [[ "${OPENMC_SKIP_DATA:-0}" != "1" && "${OPENMC_SKIP_DATA_HASH:-0}" != "1" ]]; then
+    for pair in "${CHAIN}:${EXPECT_CHAIN_SHA256}" "${XS_XML}:${EXPECT_XS_XML_SHA256}"; do
+        f="${pair%%:*}"; want="${pair##*:}"
+        have="$(sha256sum "${f}" | cut -d' ' -f1)"
+        [[ "${have}" == "${want}" ]] || {
+            echo "SHA-256 of ${f} is ${have}, expected ${want} (set OPENMC_SKIP_DATA_HASH=1 to accept other data)" >&2
+            exit 1
+        }
+    done
 fi
 
 # 5. Record what was built; data hashes are local, the publisher gives none.
