@@ -52,7 +52,12 @@ from matsim_agents.science.defects.source_terms import (
 )
 from matsim_agents.science.irradiation.contracts import RATE_BASIS_PER_ATOM_PER_S, PKASpectrum
 from matsim_agents.science.kinetics.cluster_dynamics import SourceTerm
-from matsim_agents.workflows.radiation.source_terms import ClusterSourceSpec
+from matsim_agents.workflows.radiation.source_terms import (
+    ClusterSourceSpec,
+    check_species_mappings,
+    check_unit_defect_mapping,
+    species_inventory,
+)
 
 
 class BuildSourcesError(ValueError):
@@ -75,6 +80,11 @@ class SourceBuildConfig(BaseModel):
         for element, f in self.substitutional_fraction.items():
             if not (0.0 <= f <= 1.0) or not math.isfinite(f):
                 raise ValueError(f"substitutional_fraction[{element}] must be in [0, 1]")
+        for defect_class, mapping in self.defect_sources.items():
+            check_unit_defect_mapping(defect_class, mapping)
+        check_species_mappings(
+            self.species_interstitial_sources, self.species_substitutional_sources
+        )
         return self
 
 
@@ -84,6 +94,17 @@ class DepletionProduct(BaseModel):
     solute: str = Field(min_length=1)
     rate_per_target_atom_per_s: float = Field(ge=0, allow_inf_nan=False)
     target: ClusterSourceSpec
+
+    @model_validator(mode="after")
+    def _one_solute_atom(self) -> DepletionProduct:
+        inventory = self.target.state.inventory
+        allowed = (species_inventory(self.solute, False), species_inventory(self.solute, True))
+        if inventory not in allowed:
+            raise ValueError(
+                f"depletion target for {self.solute} must hold exactly one {self.solute} atom "
+                f"(substitutional or interstitial) and nothing else; got {inventory}"
+            )
+        return self
 
 
 class DepletionInput(BaseModel):
@@ -122,9 +143,17 @@ def load_yield_tables(path: Path) -> list[YieldTable]:
 
 
 def _subset(spectrum: PKASpectrum, keep) -> PKASpectrum:
-    spectra = tuple(s for s in spectrum.spectra if keep(s))
-    if not spectra:
-        raise BuildSourcesError("no spectrum entries left for the yield lookup")
+    """Zero the rates of entries not routed to the yield lookup.
+
+    Entries keep their positions so that indexed yield bins (``YieldBin.spectrum_index``) still
+    point at the entry they were computed for; the lookup skips zero-rate bins.
+    """
+    spectra = tuple(
+        s if keep(s) else s.model_copy(update={"rates": (0.0,) * len(s.rates)})
+        for s in spectrum.spectra
+    )
+    if not math.fsum(s.total_rate for s in spectra) > 0.0:
+        raise BuildSourcesError("no spectrum rate is left for the yield lookup")
     return spectrum.model_copy(update={"spectra": spectra})
 
 
@@ -169,7 +198,9 @@ def build_sources(
             f"{sorted(stray)}"
         )
     if depletion is not None:
-        overlap = {p.solute for p in depletion.products} & (set(daughters) | set(light_ions))
+        overlap = {p.solute for p in depletion.products} & (
+            set(daughters) | set(light_ions) | set(host_drift)
+        )
         if overlap:
             raise BuildSourcesError(
                 f"{sorted(overlap)} appear both as PKA daughters/ions and in the depletion input; "
@@ -197,6 +228,18 @@ def build_sources(
     terms: list[SourceTerm] = []
     defects: dict[str, Any] = {}
     for table in tables:
+        routed_away = {
+            b.spectrum_index
+            for b in table.bins
+            if b.spectrum_index is not None
+            and b.spectrum_index < len(spectrum.spectra)
+            and not is_yield_entry(spectrum.spectra[b.spectrum_index])
+        }
+        if routed_away:
+            raise BuildSourcesError(
+                f"{table.defect_class} yield bins index spectrum entries {sorted(routed_away)} "
+                "that are not displacement or host-daughter recoils"
+            )
         mapping = config.defect_sources.get(table.defect_class)
         if mapping is None:
             raise BuildSourcesError(f"no defect_sources mapping for {table.defect_class!r}")
@@ -299,10 +342,14 @@ def run_build_sources(
         DepletionInput.model_validate_json(depletion_file.read_text()) if depletion_file else None
     )
     result = build_sources(spectrum, load_yield_tables(yields_file), config, depletion)
+    inputs = {
+        "spectrum": spectrum_file,
+        "yields": yields_file,
+        "config": config_file,
+        "depletion": depletion_file,
+    }
     result["inputs_sha256"] = {
-        p.name: sha256_file(p)
-        for p in (spectrum_file, yields_file, config_file, depletion_file)
-        if p
+        role: {"path": str(p), "sha256": sha256_file(p)} for role, p in inputs.items() if p
     }
     out.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(out, json.dumps(result, indent=2, sort_keys=True) + "\n")
