@@ -61,7 +61,20 @@ nq = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(nq)
 
 # DFT-PBE lattice constants (benchmarks/refractory_physics/pbe.yaml) for the Vegard constant.
-A_PBE = {"W": 3.184, "Mo": 3.163, "Ta": 3.319, "V": 2.997, "Cr": 2.846, "Hf": 3.2027}
+# These are BCC constants: every cell built from them is BCC. pbe.yaml holds Hf only in its HCP
+# ground state (a = 3.2027, c = 5.0649 Å), and that a is not a BCC constant (a BCC cell at
+# 3.2027 Å holds 16.4 Å^3/atom against 22.5). BCC Hf is taken at the HCP atomic volume,
+# a = (2 V_hcp)^(1/3), until the round-0 QE EOS of BCC Hf replaces it.
+HF_HCP_A, HF_HCP_C = 3.2027, 5.0649
+
+
+def bcc_a_at_hcp_volume(a: float, c: float) -> float:
+    """BCC lattice constant with the atomic volume of an HCP crystal of lattice ``a``, ``c``."""
+    return (2 * (3**0.5 / 2) * a * a * c / 2) ** (1 / 3)
+
+
+A_PBE = {"W": 3.184, "Mo": 3.163, "Ta": 3.319, "V": 2.997, "Cr": 2.846,
+         "Hf": round(bcc_a_at_hcp_volume(HF_HCP_A, HF_HCP_C), 4)}  # fmt: skip
 TARGET = {"W": 640, "Ta": 128, "Cr": 64, "V": 96, "Hf": 32, "Mo": 64}  # examples/fusion_bcc_1024
 SOLUTES = ("Ta", "Cr", "V", "Hf", "Mo")
 KSPACING = 0.22

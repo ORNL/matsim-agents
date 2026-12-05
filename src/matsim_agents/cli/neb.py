@@ -47,7 +47,15 @@ def _load(config: Path):
         data = yaml.safe_load(config.read_text())
         if not isinstance(data, dict):
             raise ValueError("the config must be a mapping")
-        unknown = set(data) - {"parent", "defect", "hop_distance", "qe", "images", "method_id"}
+        unknown = set(data) - {
+            "parent",
+            "defect",
+            "hop_distance",
+            "qe",
+            "images",
+            "method_id",
+            "magnetism",
+        }
         if unknown:
             raise ValueError(f"unknown keys {sorted(unknown)}")
         parent = generate_alloy(AlloySpec(**data["parent"]))
@@ -73,6 +81,87 @@ def _load(config: Path):
     return data, pair, qe
 
 
+def _campaign_handoff(selection_path: Path, key: str, pair, qe):
+    """The magnetic state the full-supercell campaign selected for one NEB entry."""
+    from matsim_agents.science.magnetism.config import MagneticConfiguration
+
+    selection = json.loads(selection_path.read_text())
+    if not isinstance(selection, dict):
+        raise ValueError("magnetic selection JSON must be an object")
+    handoffs = selection.get("neb_magnetic_handoffs")
+    if not isinstance(handoffs, dict):
+        raise ValueError("magnetic selection has no neb_magnetic_handoffs object")
+    handoff = handoffs.get(key)
+    if not isinstance(handoff, dict):
+        raise ValueError(f"magnetic handoff {key!r} is missing or invalid")
+    if handoff.get("ready_for_review") is not True:
+        raise ValueError(f"magnetic handoff {key!r} is not ready for review")
+    raw = handoff.get("magnetic_config")
+    if not isinstance(raw, dict):
+        raise ValueError(f"magnetic handoff {key!r} has no magnetic config")
+    selected = MagneticConfiguration.model_validate(raw)
+    selected.validate_against(pair.initial)
+    selected.validate_against(pair.final)
+    hubbard = handoff.get("hubbard", {})
+    if not isinstance(hubbard, dict):
+        raise ValueError(f"magnetic handoff {key!r} has invalid Hubbard settings")
+    expected_hubbard = {
+        "hubbard_u_eV": hubbard.get("u_eV", {}),
+        "hubbard_manifold": hubbard.get("manifold", {}),
+        "hubbard_projector": hubbard.get("projector", "ortho-atomic"),
+    }
+    if any(getattr(qe, setting) != value for setting, value in expected_hubbard.items()):
+        raise ValueError("NEB QE Hubbard settings do not match the campaign magnetic handoff")
+    return selected
+
+
+MAGNETIC_STATES = ("nonmagnetic", "ferromagnetic", "antiferromagnetic")
+
+
+def _surveyed_state(data: dict, pair, mode: str):
+    """One NM/FM/AFM survey state of the parent, carried to the path by ``atom_id``.
+
+    Uses the same survey as the full-supercell campaign (``magnetism.elements`` starting values,
+    two-sublattice AFM on the parent's nearest-neighbour graph, removed atoms dropped); DFT
+    decides the final moments, so each state gives its own barrier.
+    """
+    import numpy as np
+
+    from matsim_agents.science.magnetism.generators import bcc_nn_cutoff
+    from matsim_agents.science.magnetism.survey import (
+        MagneticSurvey,
+        derive_survey_for_defect,
+        survey_configurations,
+    )
+    from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
+
+    if mode not in MAGNETIC_STATES:
+        raise ValueError(f"magnetic state must be one of {', '.join(MAGNETIC_STATES)}")
+    if not isinstance(data.get("magnetism"), dict):
+        raise ValueError("--magnetic-state needs a magnetism: {elements: ...} block in the config")
+    survey = MagneticSurvey(**data["magnetism"])
+    spec = AlloySpec(**data["parent"])
+    if spec.crystal_structure != "bcc":
+        raise ValueError("the magnetic survey's sublattices are defined for bcc parents only")
+    parent = generate_alloy(spec)
+    # Same identities as the defect generators: parent atoms keep atom_id == parent index.
+    parent.set_array("atom_id", np.arange(len(parent), dtype=np.int64))
+    states = survey_configurations(
+        parent,
+        "parent",
+        survey,
+        nn_cutoff_A=bcc_nn_cutoff(spec.lattice_parameter),
+        omit_impossible_antiferromagnetic=mode != "antiferromagnetic",
+    )
+    chosen = [state for state in states if state.mode == mode]
+    if not chosen:
+        raise ValueError(f"the parent has no {mode} state (no surveyed element present)")
+    (selected,) = derive_survey_for_defect(chosen, pair.initial, "neb_initial", "vacancy", survey)
+    selected.validate_against(pair.initial)
+    selected.validate_against(pair.final)
+    return selected
+
+
 @neb_app.command("prepare")
 def neb_prepare(
     config: Path = CONFIG_ARGUMENT,
@@ -82,6 +171,12 @@ def neb_prepare(
     ),
     magnetic_handoff: str | None = typer.Option(
         None, "--magnetic-handoff", help="NEB calc_id key in neb_magnetic_handoffs."
+    ),
+    magnetic_state: str | None = typer.Option(
+        None,
+        "--magnetic-state",
+        help="Survey state for the path: nonmagnetic, ferromagnetic or antiferromagnetic "
+        "(needs a magnetism block in the config).",
     ),
     dispatch: bool = typer.Option(
         False, "--dispatch", help="Actually run neb.x. Default is a dry run."
@@ -99,58 +194,38 @@ def neb_prepare(
     data, pair, qe = _load(config)
     if (magnetic_selection is None) != (magnetic_handoff is None):
         raise _fail("--magnetic-selection and --magnetic-handoff must be supplied together")
+    if magnetic_state is not None and magnetic_selection is not None:
+        raise _fail("--magnetic-state and --magnetic-selection are mutually exclusive")
+    selected = None
     if magnetic_selection is not None and magnetic_handoff is not None:
         try:
-            selection = json.loads(magnetic_selection.read_text())
-            if not isinstance(selection, dict):
-                raise ValueError("magnetic selection JSON must be an object")
-            handoffs = selection.get("neb_magnetic_handoffs")
-            if not isinstance(handoffs, dict):
-                raise ValueError("magnetic selection has no neb_magnetic_handoffs object")
-            handoff = handoffs.get(magnetic_handoff)
-            if not isinstance(handoff, dict):
-                raise ValueError(f"magnetic handoff {magnetic_handoff!r} is missing or invalid")
-            if handoff.get("ready_for_review") is not True:
-                raise ValueError(f"magnetic handoff {magnetic_handoff!r} is not ready for review")
-            raw = handoff.get("magnetic_config")
-            if not isinstance(raw, dict):
-                raise ValueError(f"magnetic handoff {magnetic_handoff!r} has no magnetic config")
-            from matsim_agents.backends.dft.qe_neb import QENebMagnetism
-            from matsim_agents.science.magnetism.config import MagneticConfiguration
+            selected = _campaign_handoff(magnetic_selection, magnetic_handoff, pair, qe)
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            raise _fail(f"magnetic handoff: {exc}") from None
+    elif magnetic_state is not None:
+        try:
+            selected = _surveyed_state(data, pair, magnetic_state)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise _fail(f"magnetic state: {exc}") from None
+    if selected is not None:
+        from matsim_agents.backends.dft.qe_neb import QENebMagnetism
 
-            selected = MagneticConfiguration.model_validate(raw)
-            selected.validate_against(pair.initial)
-            selected.validate_against(pair.final)
-            hubbard = handoff.get("hubbard", {})
-            if not isinstance(hubbard, dict):
-                raise ValueError(
-                    f"magnetic handoff {magnetic_handoff!r} has invalid Hubbard settings"
-                )
-            expected_hubbard = {
-                "hubbard_u_eV": hubbard.get("u_eV", {}),
-                "hubbard_manifold": hubbard.get("manifold", {}),
-                "hubbard_projector": hubbard.get("projector", "ortho-atomic"),
-            }
-            if any(getattr(qe, setting) != value for setting, value in expected_hubbard.items()):
-                raise ValueError(
-                    "NEB QE Hubbard settings do not match the campaign magnetic handoff"
-                )
-            handoff_config = QENebMagnetism(
-                spin_polarized=selected.spin_polarized,
-                atom_ids=selected.atom_ids,
-                species=selected.species,
-                group_labels=selected.group_labels,
-                qe_starting_magnetization=selected.qe_starting_magnetization,
-            )
+        try:
             qe = qe.model_copy(
                 update={
-                    "magnetic_config": handoff_config,
+                    "magnetic_config": QENebMagnetism(
+                        spin_polarized=selected.spin_polarized,
+                        atom_ids=selected.atom_ids,
+                        species=selected.species,
+                        group_labels=selected.group_labels,
+                        qe_starting_magnetization=selected.qe_starting_magnetization,
+                    ),
                     "nspin": (2 if selected.spin_polarized else 1),
                     "starting_magnetization": {},
                 }
             )
-        except (KeyError, TypeError, ValueError, OSError) as exc:
-            raise _fail(f"magnetic handoff: {exc}") from None
+        except ValueError as exc:
+            raise _fail(f"magnetic configuration: {exc}") from None
     images = data.get("images", {})
     try:
         outcome = run_neb_workflow(
