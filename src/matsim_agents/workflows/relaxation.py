@@ -28,6 +28,7 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
+from matsim_agents.backends.dft.qe_checkpoint import QECheckpointConfig
 from matsim_agents.backends.mlip.config import MLIPConfig
 from matsim_agents.backends.mlip.relaxation import RelaxStructureInput, relax_with_mlip
 from matsim_agents.core.contracts import (
@@ -93,6 +94,13 @@ class DFTBackendConfig(BaseModel):
     )
     environment: dict[str, str] = Field(default_factory=dict)
     timeout_sec: int | None = Field(None, gt=0)
+    checkpoint: QECheckpointConfig = Field(
+        default_factory=QECheckpointConfig,
+        description=(
+            "QE only: stop pw.x cleanly before timeout_sec or the job end and continue the "
+            "relaxation when the same run directory is relaxed again."
+        ),
+    )
     launch: ProcessLaunch | None = Field(
         None,
         description=(
@@ -419,6 +427,7 @@ def _dft_stage(
         dft.launcher_argv("pw.x"),
         timeout_sec=dft.timeout_sec,
         env=dft.launch_environment("pw.x"),
+        checkpoint=dft.checkpoint,
     )
     optimized = None
     try:
@@ -443,6 +452,11 @@ def _dft_stage(
         converged=result.converged,
         failure_reason=None
         if result.converged
+        else (
+            "QE stopped at max_seconds before the job end; rerun the same run directory to "
+            "resume from its checkpoint"
+        )
+        if result.checkpoint_status == "stopped"
         else _not_converged("QE", result.return_code, stdout, result.scf_iterations_total > 0),
         return_code=result.return_code,
         scf_converged=_qe_scf_converged(stdout),

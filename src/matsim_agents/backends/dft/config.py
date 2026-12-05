@@ -18,6 +18,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from matsim_agents.backends.dft.qe_checkpoint import QECheckpointConfig
+
 # Placement settings that moved to the ``resources:`` plan (docs/resource-dispatch.md).
 _MOVED_TO_RESOURCES = {
     "nodes_per_job": "resources.pools.dft.nodes_per_job",
@@ -160,6 +162,8 @@ class QEBackendConfig(BaseModel):
     hubbard_manifold: dict[str, str] = Field(default_factory=dict)
     hubbard_projector: str = "ortho-atomic"
     timeout_sec: int = 7200
+    # Stop pw.x cleanly before the timeout / job end and resume it on rerun (qe_checkpoint).
+    checkpoint: QECheckpointConfig = Field(default_factory=QECheckpointConfig)
 
     @model_validator(mode="after")
     def _check_hubbard(self) -> QEBackendConfig:

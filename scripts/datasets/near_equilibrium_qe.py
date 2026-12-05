@@ -225,9 +225,10 @@ def kmesh(atoms, spacing):
     return tuple(max(1, math.ceil(b / spacing - 1e-9)) for b in recip)
 
 
-# QE settings that do not change the result: the binary (CPU or GPU build), its wrapper and
-# the timeout. ``kpts`` is per frame and part of the structure fingerprint instead.
-_NON_PHYSICS_QE_FIELDS = {"pw_bin", "pw_wrapper", "timeout_sec", "kpts"}
+# QE settings that do not change the result: the binary (CPU or GPU build), its wrapper, the
+# timeout and the checkpoint/restart policy (a resumed SCF reaches the same conv_thr). ``kpts``
+# is per frame and part of the structure fingerprint instead.
+_NON_PHYSICS_QE_FIELDS = {"pw_bin", "pw_wrapper", "timeout_sec", "kpts", "checkpoint"}
 
 
 def _frame_kpts(f) -> tuple[int, int, int]:

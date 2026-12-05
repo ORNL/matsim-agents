@@ -45,7 +45,8 @@ The jobs that were producing the last two were cancelled on 2026-12-05.
 | k-points | **4×4×4 Monkhorst–Pack on every cell**, with no correction of any kind. H₂ and He gas references: Γ point in a 10 Å box |
 | Cell size | 54 sites (3×3×3 conventional BCC) unless stated; elements are also run as 54-site cells so all frames have the same k-point sampling; 128-atom cells in 2-A |
 | Labels | total energy, forces, stress, per-site magnetic moments, each used as computed |
-| Timeout | 21,600 s per calculation |
+| Timeout | 21,600 s per calculation segment |
+| Checkpoint/restart | on for every `pw.x` run: stop at `min(timeout, job end) − 900 s`, resume in the next job (section 2, *Checkpoint and restart*) |
 
 Values come from `deployments/lux/jobs/job-near-eq-qe-lux.sh` at commit 4d315ae7. The user fixed
 them on 2026-12-04, except the k-mesh, which was set to 4×4×4 on 2026-12-05.
@@ -83,6 +84,66 @@ All references are computed in set 0-A with exactly the settings above.
   round-0 equation of state of BCC Hf replaces this estimate.
 - With it, the Vegard constant of the campaign alloy W34 Ta7 Cr3 V5 Hf2 Mo3 is 3.178 Å.
 
+### Checkpoint and restart
+A 54-atom frame at 4×4×4 can take longer than one 6 h job. Every `pw.x` calculation therefore runs
+as one or more *segments*. Each segment stops cleanly before the job ends, and the next job on the
+same run directory continues it. This applies to every `pw.x` calculation type: single points
+through `QEBackend.run_one`, and relax, vc-relax and MD through `qe_relax.run_pw`. The code is in
+`src/matsim_agents/backends/dft/qe_checkpoint.py`, with tests in `tests/test_qe_checkpoint.py`.
+
+How QE stops and restarts (QE source of the Lux builds, `Modules/check_stop.f90`,
+`PW/src/electrons.f90`, `PW/src/c_bands.f90`):
+- `pw.x` stops when its wall time passes `max_seconds` (`&CONTROL`), or when a file
+  `<prefix>.EXIT` (`pwscf.EXIT`) appears in the run directory or in `tmp/`.
+- It checks at every SCF iteration, at every k-point of the diagonalisation and at every ionic step.
+- On a stop it writes the charge density, the SCF restart data and, for relaxations, the BFGS
+  history to `tmp/`. It then prints `Maximum CPU time exceeded` (or
+  `Program stopped by user request`) and exits with status 255.
+- Rerunning with `restart_mode='restart'`, `startingpot='file'` and `startingwfc='file'`
+  continues the SCF, or the relaxation from its last ionic step.
+- The Lux builds do not trap SIGTERM. A calculation killed by Slurm at the wall-time limit
+  therefore saves nothing, which is why the stop is set before the job end.
+
+What the engine does (`checkpoint: {enabled: true, margin_sec: 900}` in the QE config):
+1. Before each launch it writes the input fresh and adds `max_seconds`. The value is the earlier
+   of `timeout_sec` (21,600 s) and the job end (`SLURM_JOB_END_TIME`), minus the 900 s margin.
+   The margin covers finishing the current k-point and writing the restart files.
+2. If an earlier segment stopped, or was killed after QE had written `tmp/pwscf.save/`, it also
+   adds the three restart keys. Without saved state the calculation starts again from scratch.
+3. It refuses to resume when the fresh input differs from the one the checkpoint was written
+   for. Any change to the structure, k-mesh or QE settings counts. Such a run must move to
+   `superseded/` or use a new directory.
+4. It refuses an input that already sets `max_seconds`, `restart_mode`, `startingwfc` or
+   `startingpot`. It also stops after 20 segments, and will not start a segment with less than
+   60 s left.
+5. A stopped segment counts as not converged. `label` writes its `result.json` with
+   `converged: false` and the note `stopped; rerun the same input to resume`. The next `label`
+   job on the same round reruns that frame, which resumes it.
+
+Settings that must stay the same between segments: the QE build is not checked and must not be
+changed, while the GPU and CPU slot layout may change. The checkpoint policy is not part of the
+settings fingerprint: turning it on does not change the fingerprint of an existing label.
+
+Files added to each run directory (section 3):
+- `qe_checkpoint.json`, schema `matsim-qe-checkpoint/1`, with:
+  - the SHA-256 of the fresh input;
+  - per segment: restart or fresh, `max_seconds`, start and end times, return code, wall time,
+    and status (`stopped`, `done`, `failed`);
+  - the total wall time.
+- `pw.out.seg01`, `pw.out.seg02`, …: the output of each earlier segment. `pw.out` is the last one.
+- `pw.in` is the input of the last segment, with the added keys. The fresh input is recorded
+  only by its hash.
+
+What is not covered:
+- `neb.x` does not act on `max_seconds` in its path loop. NEB calculations keep the explicit
+  restart stages of `backends/dft/qe_neb_stages.py`, which continue a path after an iteration
+  limit or a failed process from hash-checked `.path` files.
+- `ph.x` is not used in this protocol: phonons come from finite displacements run as `pw.x` single
+  points.
+
+**planned**: one stop/resume check of a real `pw.x` run on Lux, on a small cell with a short
+`max_seconds`, before the pilot. It compares the resumed energy with an uninterrupted run.
+
 ## 3. Directory layout and naming
 
 All calculations live under
@@ -97,8 +158,10 @@ round-0/ round-1/ round-2/
                           generator commit, parent frame/trajectory
   runs/<frame_id>/        ONE directory per DFT calculation
       structure.extxyz      input structure, written once, never edited
-      pw.in  pw.out         QE input and output
-      tmp/                  QE outdir (wavefunctions, charge density), private to this run
+      pw.in  pw.out         QE input and output (of the last segment)
+      pw.out.segNN          output of each earlier segment of a resumed calculation
+      qe_checkpoint.json    input hash and the list of segments (section 2, checkpoint and restart)
+      tmp/                  QE outdir (wavefunctions, charge density, restart data), private to this run
       result.json           energy, forces, stress, moments, structure and settings fingerprints
   jobs/                   sbatch scripts and Slurm logs, named by job id
   superseded/             runs replaced later, each with a note saying why
@@ -158,6 +221,11 @@ The labelling path is the existing one, `scripts/datasets/near_equilibrium_qe.py
   4 OpenMP threads.
 - Cells of 16 atoms or fewer run on the CPU build: 8 slots of 12 ranks.
 - Concurrent jobs on one round take disjoint frames with `SHARD=i/n`.
+- The job script turns on checkpoint/restart (`QE_CHECKPOINT=true`, `QE_CHECKPOINT_MARGIN_SEC=900`).
+  If Slurm did not export `SLURM_JOB_END_TIME`, the script derives it from `squeue`.
+- A frame that stopped at the job end is resumed by the next job on the same round and shard.
+  `label` lists stopped frames among the failed ones, with the note above in their `result.json`.
+  A round is finished when `label` reports no failed frames.
 
 What is still to be added:
 - a round generator that writes `structures.extxyz`, `manifest.json` and the run directories with
@@ -300,3 +368,4 @@ Only a passing checkpoint is used in the campaign.
 | 2026-12-05 | BCC Hf constant corrected to 3.5567 Å (4d315ae7) |
 | 2026-12-05 | Older labels excluded from all fine-tuning; jobs producing them cancelled |
 | 2026-12-05 | Directory layout and run-naming convention of section 3 |
+| 2026-12-05 | Checkpoint/restart on for every `pw.x` calculation type; NEB keeps its staged restarts |
