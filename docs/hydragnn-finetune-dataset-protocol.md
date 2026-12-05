@@ -10,6 +10,7 @@ is implemented: the generator `scripts/datasets/finetune_round0.py`, magnetic la
 collection in `scripts/datasets/near_equilibrium_qe.py`, and the job script
 `deployments/lux/jobs/job-finetune-round-lux.sh` (section 4). Rounds 1 and 2 are still
 **planned**. GPU-hour figures are estimates; the pilot measures the real cost.
+Section 6 gives the reason for every choice and marks the choices the user imposed.
 
 ## 1. Why the dataset is needed
 
@@ -44,13 +45,13 @@ The jobs that were producing the last two were cancelled on 2026-12-05.
 | Occupations | smearing, Marzari–Vanderbilt, degauss 0.01 Ry |
 | SCF | conv_thr 1e-9 Ry, mixing_beta 0.3, electron_maxstep 200 |
 | k-points | **4×4×4 Monkhorst–Pack on every cell**, with no correction of any kind. H₂ and He gas references: Γ point in a 10 Å box |
-| Cell size | 54 sites (3×3×3 conventional BCC) unless stated; elements are also run as 54-site cells so all frames have the same k-point sampling; 128-atom cells in 2-A |
+| Cell size | 54 sites (3×3×3 conventional BCC) unless stated; elements are also run as 54-site cells so all frames have the same k-point sampling; round 2-A (planned) uses 128-atom cells |
 | Labels | total energy, forces, stress, per-site magnetic moments, each used as computed |
-| Timeout | 21,600 s per calculation segment |
+| Timeout | `timeout_sec` 86,400 s in the round jobs (`job-finetune-round-lux.sh`, 24 h jobs); the older `job-near-eq-qe-lux.sh` uses 21,600 s |
 | Checkpoint/restart | on for every `pw.x` run: stop at `min(timeout, job end) − 900 s`, resume in the next job (section 2, *Checkpoint and restart*) |
 
-Values come from `deployments/lux/jobs/job-near-eq-qe-lux.sh` at commit 4d315ae7. The user fixed
-them on 2026-12-04, except the k-mesh, which was set to 4×4×4 on 2026-12-05.
+Values come from `deployments/lux/jobs/job-near-eq-qe-lux.sh` at commit 4d315ae7. The reason for
+each value, and whether the user imposed it, is in section 6.
 
 Why 4×4×4. On a 54-atom cell, 4×4×4 samples the Brillouin zone like 12×12×12 on the 2-atom
 cell. Against 18×18×18 that is within about 1.5 meV/atom and 0.11 GPa (W measurement,
@@ -96,7 +97,7 @@ All references are computed in set 0-A with exactly the settings above.
 - With it, the Vegard constant of the campaign alloy W34 Ta7 Cr3 V5 Hf2 Mo3 is 3.178 Å.
 
 ### Checkpoint and restart
-A 54-atom frame at 4×4×4 can take longer than one 6 h job. Every `pw.x` calculation therefore runs
+A 54-atom spin-polarized frame at 4×4×4 can take longer than one job. Every `pw.x` calculation therefore runs
 as one or more *segments*. Each segment stops cleanly before the job ends, and the next job on the
 same run directory continues it. This applies to every `pw.x` calculation type: single points
 through `QEBackend.run_one`, and relax, vc-relax and MD through `qe_relax.run_pw`. The code is in
@@ -117,7 +118,7 @@ How QE stops and restarts (QE source of the Lux builds, `Modules/check_stop.f90`
 
 What the engine does (`checkpoint: {enabled: true, margin_sec: 900}` in the QE config):
 1. Before each launch it writes the input fresh and adds `max_seconds`. The value is the earlier
-   of `timeout_sec` (21,600 s) and the job end (`SLURM_JOB_END_TIME`), minus the 900 s margin.
+   of `timeout_sec` (86,400 s in the round jobs) and the job end (`SLURM_JOB_END_TIME`), minus the 900 s margin.
    The margin covers finishing the current k-point and writing the restart files.
 2. If an earlier segment stopped, or was killed after QE had written `tmp/pwscf.save/`, it also
    adds the three restart keys. Without saved state the calculation starts again from scratch.
@@ -442,7 +443,82 @@ Only a passing checkpoint is used in the campaign.
 | Round 2 | ~670 + 4 relaxations | ~19,900 | ~2,500 |
 | **Total** | **~5,660** | **~94,500** | **~11,800** |
 
-## 6. Decision log
+## 6. Rationale of the design choices
+
+This section gives the reason for each choice and who made it. The "Set by" column uses:
+- **User**: the user imposed it. The time is that of the user's message, in UTC.
+- **Agent**: the agent (Claude Code) chose it, and the user did not object. The reason given is the agent's. Unless a measurement or reference is cited, it was not tested.
+- **Not recorded**: no reason can be traced. The value is a judgement call, and a later round may revise it.
+
+"Measured" and "Literature" in the reason column point to the evidence. Measurements are in
+`docs/hydragnn-stress-and-phonons.md` unless stated. The published studies are in that file's
+table *DFT settings against published studies*. On 2026-12-05 04:20–04:24 UTC the user asked
+whether the settings are defensible against that literature, and then asked for the table to be
+added to the documentation as the justification.
+
+### DFT settings
+
+| Choice | Set by | Reason and evidence |
+|---|---|---|
+| PBE, no Hubbard U | Agent (campaign QE settings, 2026-12-04) | Literature: all 13 studies use PBE without U for these metals, so the labels stay comparable with published W–Ta–Cr–V–Hf–Mo data |
+| PAW pslibrary 1.0.0 with semicore (`spn`, V `spnl`) | Agent (campaign QE settings) | Semicore states matter under compression and for the early 5d metals. Literature: Byggmästar 2021/2025 use `_pv`/`_sv` sets and El Atwani 2023 leaves the p semicore out, so this choice is at the conservative end |
+| ecutwfc / ecutrho 100 / 1200 Ry | **User**, 2026-12-05 02:42 ("we should use 100/1200 Ry") | 100 Ry clears every pslibrary suggested cutoff of the element set (largest: wfc 53.8 Ry for Os, rho 645 Ry for V; `docs/quantum-espresso-frontier.md`). Stress converges more slowly with cutoff than energy, and stress is a target. Measured: 80/960 Ry differs from 100/1200 Ry by 3.5 meV/atom and 0.10 GPa on 54-site W |
+| Marzari–Vanderbilt smearing, 0.01 Ry | Agent (campaign QE settings) | Cold smearing keeps the energy close to the zero-smearing value and avoids the negative occupations of Methfessel–Paxton. Literature: 0.01 Ry (0.136 eV) is about the width of the published Methfessel–Paxton 0.1 eV. Not scanned |
+| conv_thr 1e-9 Ry, mixing_beta 0.3, electron_maxstep 200 | Agent | A tight SCF so that forces and stress are converged labels. A low mixing is used for spin-polarized transition-metal cells. Not scanned, and no failure rate was recorded at other values |
+| Settings fixed, not chosen from a convergence scan | Agent | Only spot checks were run: the cutoff check above and the k-mesh check below. One fixed set keeps every frame comparable |
+| 4×4×4 on every dataset cell, no k-point correction | **User**, 2026-12-05 08:40, rejecting the agent's 3×3×3 + dense-mesh correction ("can we simply run 4x4x4 for all calculations?") | Measured: on 54 sites, 4×4×4 equals 12×12×12 on the 2-atom cell. For W at −1 % strain that is within 1.0 meV/atom and 0.06 GPa of 24×24×24 (1.5 meV/atom and 0.11 GPa of 18×18×18). A label that needs no correction is computed and stored as one QE run. Cost: about 2.8× the SCF time of 3×3×3. The 6×6×6 check frame (job 462540) tests 4×4×4 on a 54-atom alloy cell |
+| 1,024-atom production cells keep 3×3×3 | **User**, 2026-12-05 08:52 (confirming the agent's campaign setting) | A 1,024-atom cell at 3×3×3 samples more finely than a 54-atom cell at 4×4×4 |
+| 54-site cells for labels | Agent | Cost: a spin-polarized 54-atom frame takes about 150–190 s per SCF iteration on one GPU, so about 2,300 frames fit in one round. Literature: the published studies use 80–251-atom cells, mostly 128-atom SQS. The comparison table judges 54 atoms enough for training labels, but no 54-vs-128 test has been run here. Larger cells (128 atoms) are kept for the six-element round 2-A, where 54 sites dilute the minority species too far |
+| Elements also as 54-site cells | Agent | Same k-point sampling as the alloy frames, so formation energies carry no mesh mismatch |
+| Checkpoint/restart for every `pw.x` calculation type | **User**, 2026-12-05 09:04 | A 54-atom spin-polarized frame at 4×4×4 can exceed one job. The Lux builds do not trap SIGTERM, so a frame killed at the wall-time limit saves nothing |
+| 900 s checkpoint margin | Agent | Covers finishing the current k-point and writing the restart files. One k-point of a 54-atom frame takes a few seconds (150–190 s per iteration over 36 k-points), so the margin is generous. The margin itself was not measured |
+| 24 h jobs, `timeout_sec` 86,400 s | Agent | A long job wastes fewer of the frames that are cut off mid-run (one per GPU per job). It also lets most frames finish in one segment |
+
+### Magnetism and references
+
+| Choice | Set by | Reason and evidence |
+|---|---|---|
+| The alloy contains Cr (not Ti) | **User**, 2026-12-05 06:03 ("It was meant to be Cr (this is why we need to run NM, FM, and AFM DFT calculations)") | It fixes the element set |
+| The whole campaign spans NM, FM and AFM (structures, NEB, active learning) | **User**, 2026-12-05 07:19 | Measured: job 461651 (2-atom BCC Cr, 21×21×21, `runs/validation-qe/cr-mag.json`) gives E_AFM − E_NM = +0.1, −9.5, −33.6 and −74.0 meV/atom at a = 2.732, 2.846, 2.903 and 2.960 Å. AFM is lower at and above the equilibrium volume, so labels that are only NM would be wrong for Cr-rich cells |
+| NM, FM and AFM for every binary and ternary that contains Cr | **User**, 2026-12-05 08:25 | As above. The magnetic ground state of a Cr-containing alloy is not known in advance |
+| Cells with one Cr atom: NM and FM only | Agent | A single moment has no antiparallel partner, so its AFM start equals FM |
+| AFM = two-sublattice (B2) pattern | Agent | The commensurate approximation of the Cr spin-density wave, and the state measured in job 461651. In alloys, the B2 colouring is defined on the BCC lattice regardless of where the Cr atoms are |
+| Starting magnetization 0.1 | Agent | The same value as `scripts/datasets/qe_protocol_check.py`, which produced the AFM result of job 461651 |
+| 0-C FM screen of the Cr-free elements and binaries | Agent | Detects unexpected magnetism at the cost of 15 calcs, not a tripling of every Cr-free set |
+| 0-H random-sign starts | Agent | Checks whether frustrated alloys have states below the B2 AFM |
+| Magnetic moments become a HydraGNN input; data first, model change afterwards | **User**, 2026-12-05 08:10 | Labels are needed before the input can be trained |
+| Formation-energy labels | Agent, prompted by the user's question at 2026-12-05 08:20 about how formation energy is obtained | `E_QE − Σ n_Z ε_Z` removes the large per-element constants from the target |
+| Cr reference = BCC AFM; Hf reference = HCP; others BCC NM | Agent | Each reference is the ground state of the element with these settings: Cr from job 461651, Hf being HCP. BCC Hf is also computed because it is the end member of the BCC alloy |
+
+### Sampling
+
+| Choice | Set by | Reason and evidence |
+|---|---|---|
+| Fine-tune HydraGNN before the campaign | **User**, 2026-12-05 07:06 | Measured: the base model fails the qualification gate (job 461898, section 1) |
+| Binaries → sparse ternaries → higher order | **User** pointed to Lupo Pasini et al., *Comput. Mater. Sci.* (2025) on 2026-12-05 08:00; the agent derived the rounds from it | That paper's sequence for building a dataset for multicomponent alloys |
+| Earlier Nb–Ta–V and Ta–V data not used | **User**, 2026-12-05 08:07 | Different element set and settings |
+| Older labels of this campaign not used in any fine-tuning | **User**, 2026-12-05 08:52 | They differ from this protocol in cutoff, k-mesh or correction (section 1) |
+| HydraGNN drives the relaxations and MD of rounds 1–2 (not QE relaxations or AIMD, not MACE) | **User**, 2026-12-05 08:18 ("No, I want to use HydraGNN") | The model being fine-tuned is the one sampled from |
+| Active learning labels only frames sampled at an interval from the trajectories | **User**, 2026-12-05 07:13 | Avoids redundant, correlated frames and the cost of labelling every MD step |
+| Random orderings in addition to SQS | **User**, 2026-12-05 08:27 | SQS cells represent only the ideal random alloy. Random orderings add the short-range-order variation that MD will visit |
+| SQS objective α = 0 in shells 1 and 2 | Agent | The standard SQS target (Zunger et al., *Phys. Rev. Lett.* 65, 353, 1990). Two shells are what a 54-site cell can constrain |
+| Binary compositions 1/54, ¼, ½, ¾, 53/54 | Agent | Dilute limits (solution energies) plus three concentrated points |
+| Ternary compositions: equiatomic plus three corner-rich | Agent | Covers the centre and each corner of the ternary triangle with four cells |
+| EOS ±3 % (elements), ±2 % (binaries), ±1 % (equiatomic ternaries), linear strain | Agent | Bulk modulus and the volume range of QHA up to high temperature. The amplitudes are **not recorded** as derived from a calculation |
+| Elastic strains ±1 % (xx and yz) | Agent | Small enough for the linear regime of C_ij. The same amplitude as the W k-point check |
+| Finite displacements ±0.01 Å at five volumes (−2…+2 %) | Agent | 0.01 Å is the usual finite-displacement amplitude (the phonopy default). Five volumes support a QHA fit. Elements only; alloy phonons come from round 1 MD |
+| Rattle widths σ = 0.02, 0.05, 0.10 Å | **Not recorded** | Intended to span small to thermal displacements. Not derived from a temperature or a force target |
+| 0-I QE vc-relaxations of the x = ½ binaries | Agent | Exact relaxed ΔH, used for the entry check of fine-tune 1 |
+| Entry-check thresholds (lattice constants within 1 %, no imaginary phonons, B, C_ij and ΔH within the gate tolerances) | Agent | Section 1: errors of this kind are why the base model cannot drive sampling. The 1 % value is **not recorded** as derived |
+| Master seed 20261205, one seeded stream per structure | Agent | Reproducible generation. Adding a structure does not change the others |
+| Directory per round and per DFT run | **User**, 2026-12-05 08:56 | Inputs and outputs of different calculations cannot interfere |
+| Run names contain the formula | **User**, 2026-12-05 08:59 | Unique, readable names. The rest of the name scheme (section 3) is the agent's |
+| This document (naming, setup, DFT settings, calcs per round) | **User**, 2026-12-05 09:00 | Traceability |
+| Submit all of round 0 at once | **User**, 2026-12-05 | — |
+| Pilot first in every shard, with no separate gate; 8-node groups of 6 chained 24 h jobs; one GPU per frame | Agent, to meet the all-at-once submission | The pilot is labelled first and reviewed while the round continues. One GPU per frame keeps eight frames running per node. Smoke job 462355 measured this setup |
+| Round 0 before any MLIP-driven sampling | Agent | The base model fails the gate, so its trajectories cannot be trusted (section 1) |
+
+## 7. Decision log
 
 | Date | Decision |
 |---|---|
