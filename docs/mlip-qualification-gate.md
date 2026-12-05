@@ -44,5 +44,15 @@ spread on held-out frames.
 
 ## Known limits (not addressed here)
 
-Finite temperature is quasi-harmonic only (no anharmonic or electronic free energy); an MD
-thermal-expansion check against QHA has not been written. The neutron spectrum is illustrative.
+Finite temperature in the evaluation is quasi-harmonic (no anharmonic or electronic free energy); MD
+thermal expansion (md_thermal_expansion.py) is the check on it. The neutron spectrum is illustrative.
+
+## Finite temperature: MD vs QHA
+
+`scripts/diagnostics/md_thermal_expansion.py` runs zero-pressure Berendsen NPT at several
+temperatures and fits `alpha_L = d ln a / dT`, to compare with the QHA `alpha_L` of
+`mlip_physics_eval.py`. Classical MD has no zero-point motion, so compare only above about the
+Debye temperature (W: ~400 K), and use the QHA value of the same range. Unit-tested on EMT only;
+the 0.3 relative tolerance is a proposed default. Anharmonic and electronic free-energy terms are
+still absent from the QHA itself; the MD number shows how much they matter for the model, not
+what they are in DFT.
