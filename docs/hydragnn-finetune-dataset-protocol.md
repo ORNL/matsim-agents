@@ -513,6 +513,7 @@ added to the documentation as the justification.
 | Moment-input cutoff 4.5 Å | Agent | Covers the first three neighbour shells of BCC Cr (2.5, 2.9, 4.1 Å) and stays inside the 5 Å graph radius of BEST6. **Not tuned** |
 | A non-magnetic control variant in each fine-tune | Agent | Separates the effect of the moment inputs from that of the new data |
 | Magnetic models evaluated with Cr AFM, against PBE and the campaign's QE | Agent | The PBE Cr B and C_ij are AFM values (`pbe.yaml`), and the QE values use exactly the training settings |
+| Moment sizes predicted by a HydraGNN head from the local environment (option (a)), not constrained-moment DFT with dE/dm training (option (b), the mMTP route) | **User**, 2026-12-05 ~20:20 ("let's go ahead with (a)") | The user's own approach. It was first shown to work with HydraGNN in M. Lupo Pasini, P. Zhang, S. T. Reeve and J. Y. Choi, "Multi-task graph neural networks for simultaneous prediction of global and atomic properties in ferromagnetic systems", *Mach. Learn.: Sci. Technol.* **3**, 025007 (2022), doi:10.1088/2632-2153/ac6a51. That paper trained one HydraGNN (PNA layers, hard parameter sharing) to predict the mixing enthalpy, the charge transfer per atom and the magnetic moment per atom of FePt from 28,033 LSMS configurations. Learning the moments together with the enthalpy lowered the enthalpy error compared with learning it alone. Option (b) needs extra constrained-moment DFT for every frame, and option (a) reuses the moments the round-0 labels already contain. The agent's earlier note calling (a) "our own idea, no precedent found" was wrong and is corrected here. Design and limitations: section 6, *Moment-size head* |
 
 ### Sampling
 
@@ -542,6 +543,45 @@ added to the documentation as the justification.
 | Pilot first in every shard, with no separate gate; 8-node groups of 6 chained 24 h jobs; one GPU per frame | Agent, to meet the all-at-once submission | The pilot is labelled first and reviewed while the round continues. One GPU per frame keeps eight frames running per node. Smoke job 462355 measured this setup |
 | Round 0 before any MLIP-driven sampling | Agent | The base model fails the gate, so its trajectories cannot be trusted (section 1) |
 
+### Moment-size head
+
+Chosen by the user on 2026-12-05 (table above). The approach is from Lupo Pasini, Zhang, Reeve and
+Choi, *Mach. Learn.: Sci. Technol.* **3**, 025007 (2022), doi:10.1088/2632-2153/ac6a51. That
+paper was the first to show it with HydraGNN: one message-passing backbone with several heads
+learns the global energy and the per-atom magnetic moments together, and the shared training
+improves the energy. Code: `backends/mlip/hydragnn_magnetic.py` (`MagneticConditioning`,
+`moment_pattern`, `evaluate_with_predicted_moments`), trained by
+`finetune_hydragnn_newhead --magnetic-moment-head`, run by variant magnetic = 2 of
+`deployments/lux/jobs/job-hydragnn-formation-ft-lux.sh`.
+
+How it works:
+
+1. The input gives each site only a moment direction s_i: +1, −1 or 0 for collinear moments, or a
+   unit vector. A pass of the backbone with moments s_i gives node features h_i, and the size head
+   gives |m_i| = softplus(MLP(h_i)), so the size depends on the local chemistry, the volume and
+   the magnetic order around the site.
+2. A second pass with m_i = |m_i| s_i gives the energy. Forces and stress are derivatives of this
+   energy, including the dependence through the predicted sizes, so the model stays conservative.
+   This matches DFT, where self-consistency makes dE/dm = 0 and the Hellmann–Feynman forces need no
+   moment term.
+3. Training directions come from the QE starting pattern (`qe_start_mag`). A site whose SCF
+   reversed its sign keeps the converged sign. A site started at 0 keeps direction 0, and its
+   induced moment is not trained. Without a starting pattern, the DFT moments of the magnetizable
+   elements with |m| ≥ 0.1 μB (`--magnetic-sign-threshold`) set the directions. The energy pass
+   trains with the DFT sizes along these directions, and a mean-squared size loss over the sites
+   with a direction, weighted by `--moment-size-weight` (1.0), trains the head.
+4. At inference the requested moments are reduced to their directions, and the calculator
+   returns the predicted moments as `magmoms`. A requested size, such as the M of
+   `mlip_physics_eval --crystal Cr:bcc:a:afm=M`, is then ignored. Only its sign is used.
+
+Extensions beyond the 2022 work, which used FePt on a fixed BCT lattice at one volume, with collinear
+LSMS moments and no forces: varying volume and strain, forces and stress through the predicted
+sizes, and dependence on the imposed magnetic order (NM, FM, AFM). Limitations: the head width
+(64), the sign threshold and the loss weight are **not tuned**. The unit tests use a stand-in
+backbone (`tests/test_hydragnn_moment_head.py`: conservative forces by finite differences,
+time-reversal and spin-rotation symmetry, the NM limit, size dependence on the order). No model
+with the head has been trained on Lux yet, and none will be until round-0 labels exist.
+
 ## 7. Decision log
 
 | Date | Decision |
@@ -561,3 +601,4 @@ added to the documentation as the justification.
 | 2026-12-05 | Pending round-0 jobs given `TimeMin=04:00:00` to fit before reservation `ces-dec8` (user approved) |
 | 2026-12-05 | Fine-tune path: `finetune_training_set.py` → `job-hydragnn-formation-ft-lux.sh` → AFM-aware evaluation and `gate-magnetic.yaml` (user approved items 1–3; the MD moment policy is a proposal) |
 | 2026-12-05 | Smoke test passed on Lux (462355, 462487) after two checker fixes; round 0 queued as 462488–462541 |
+| 2026-12-05 | Moment sizes: option (a), a HydraGNN head predicting them from the local environment, as in Lupo Pasini et al., *Mach. Learn.: Sci. Technol.* 3, 025007 (2022) (user's decision). Implemented as `--magnetic-moment-head` (job variant magnetic = 2); not yet trained on Lux |

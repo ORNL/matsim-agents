@@ -59,6 +59,8 @@ from pathlib import Path
 
 import numpy as np
 
+from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY
+
 VOIGT = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)]
 EOS_STRAINS = (-0.04, -0.03, -0.02, -0.01, -0.005, 0.0, 0.005, 0.01, 0.02, 0.03, 0.04)
 ELASTIC_AMPS = (-0.01, -0.005, 0.005, 0.01)
@@ -67,7 +69,7 @@ RATTLE_VOLUME_STRAINS = (-0.01, 0.0, 0.01)
 RATTLE_SIGMAS = (0.02, 0.05, 0.10)
 KREF_FAMILY = "kref"  # unit cells for the k-point correction of the rattled supercells
 # Per-atom QE starting_magnetization of a spin-polarized frame (absent or all zero: NM).
-START_MAG_ARRAY = "qe_start_mag"
+START_MAG_ARRAY = STARTING_MOMENTS_ARRAY
 
 
 def _strained(atoms, eps):

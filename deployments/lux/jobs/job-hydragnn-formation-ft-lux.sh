@@ -20,7 +20,12 @@
 # physics-reference.yaml and eval-crystals.txt (scripts/datasets/finetune_training_set.py build).
 # A variant with magnetic 1 adds the moment inputs (--magnetic-cutoff FT_MAGNETIC_CUTOFF,
 # --magnetic-elements FT_MAGNETIC_ELEMENTS); with 0 it trains the same data without them, as the
-# control. Training refuses a frame whose moment on an element outside FT_MAGNETIC_ELEMENTS
+# control. With magnetic 2 it also trains the moment-size head (--magnetic-moment-head): the
+# model takes only moment directions and predicts the sizes from the local environment, the
+# multi-task approach of Lupo Pasini et al., Mach. Learn.: Sci. Technol. 3, 025007 (2022),
+# doi:10.1088/2632-2153/ac6a51 (see docs/hydragnn-finetune-dataset-protocol.md). FT_MOMENT_WEIGHT
+# (1.0) weights its loss and FT_MAGNETIC_SIGN_THRESHOLD (0.1 muB) sets which DFT moments keep a
+# direction. Training refuses a frame whose moment on an element outside FT_MAGNETIC_ELEMENTS
 # exceeds the induced tolerance (0.5 muB): add that element rather than raise the tolerance.
 #
 # Optional: FT_READOUT (node_sum: extensive, needed for E(V), stress and phonons; graph keeps
@@ -45,6 +50,7 @@ OUT=${FT_OUT:?set FT_OUT}
 VARIANTS=${FT_VARIANTS-}
 MAG_ELEMENTS=${FT_MAGNETIC_ELEMENTS-}
 MAG_CUTOFF=${FT_MAGNETIC_CUTOFF:-4.5}
+MOMENT_WEIGHT=${FT_MOMENT_WEIGHT:-1.0}; SIGN_THRESHOLD=${FT_MAGNETIC_SIGN_THRESHOLD:-0.1}
 READOUT=${FT_READOUT:-node_sum}; STRATEGY=${FT_STRATEGY:-unfrozen}
 EPOCHS=${FT_EPOCHS:-60}; LR=${FT_LR:-1e-4}; BATCH=${FT_BATCH:-8}
 SEED=${FT_SEED:-0}; MAX_NEIGHBOURS=${FT_MAX_NEIGHBOURS:-80}
@@ -60,8 +66,9 @@ done
 [[ -n "${VARIANTS}" || "${EVAL_INIT}" == 1 ]] || { echo "nothing to do: set FT_VARIANTS" >&2; exit 2; }
 for v in ${VARIANTS}; do
   IFS=: read -r _ _ mag <<< "${v}"
-  [[ "${mag}" == 0 || "${mag}" == 1 ]] || { echo "variant ${v}: magnetic must be 0 or 1" >&2; exit 2; }
-  if [[ "${mag}" == 1 && -z "${MAG_ELEMENTS}" ]]; then
+  [[ "${mag}" == 0 || "${mag}" == 1 || "${mag}" == 2 ]] || {
+    echo "variant ${v}: magnetic must be 0, 1 or 2" >&2; exit 2; }
+  if [[ "${mag}" != 0 && -z "${MAG_ELEMENTS}" ]]; then
     echo "variant ${v} is magnetic: set FT_MAGNETIC_ELEMENTS" >&2; exit 2
   fi
 done
@@ -79,7 +86,7 @@ PY="${REPO}/.venv/bin/python"
 
 echo "[Lux HydraGNN formation fine-tune] $(date) job ${SLURM_JOB_ID:-N/A} on $(hostname)"
 echo "data ${DATA}  init ${INIT}  variants '${VARIANTS}'  readout ${READOUT}  epochs ${EPOCHS}"
-echo "magnetic elements '${MAG_ELEMENTS}'  cutoff ${MAG_CUTOFF}  dry_run ${DRY_RUN}"
+echo "magnetic elements '${MAG_ELEMENTS}'  cutoff ${MAG_CUTOFF}  moment weight ${MOMENT_WEIGHT}  dry_run ${DRY_RUN}"
 
 evaluate() {  # evaluate NAME LOGDIR MAGNETIC
   local name=$1 model=$2 mag=$3 dest=${OUT}/eval-$1
@@ -93,7 +100,7 @@ evaluate() {  # evaluate NAME LOGDIR MAGNETIC
       "${cargs[@]}" --reference "${PBE}" --reference "${DATA}/physics-reference.yaml" \
       --out "${dest}/physics-eval.json" "${EVAL_EXTRA[@]}" > "${dest}/eval.log" 2>&1 || return 1
   local limits=benchmarks/refractory_physics/gate.yaml
-  [[ "${mag}" == 1 ]] && limits=benchmarks/refractory_physics/gate-magnetic.yaml
+  [[ "${mag}" != 0 ]] && limits=benchmarks/refractory_physics/gate-magnetic.yaml
   # A model that is not qualified is a result, not a job failure.
   if "${PY}" scripts/diagnostics/mlip_qualification_gate.py --physics-eval "${dest}/physics-eval.json" \
       --thresholds "${limits}" --out "${dest}/qualification.json" \
@@ -108,10 +115,12 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
   local name=$1 sw=$2 mag=$3 model=${OUT}/model-$1
   local extra=()
   [[ -f "${DATA}/validation.extxyz" ]] && extra+=(--validation-dataset "${DATA}/validation.extxyz")
-  if [[ "${mag}" == 1 ]]; then
+  if [[ "${mag}" != 0 ]]; then
     read -r -a elements <<< "${MAG_ELEMENTS}"
     extra+=(--magnetic-cutoff "${MAG_CUTOFF}" --magnetic-elements "${elements[@]}")
   fi
+  [[ "${mag}" == 2 ]] && extra+=(--magnetic-moment-head \
+    --magnetic-sign-threshold "${SIGN_THRESHOLD}" --moment-size-weight "${MOMENT_WEIGHT}")
   [[ "${DRY_RUN}" == 1 ]] && extra+=(--dry-run)
   srun -N 1 -n 1 -c 8 --gpus-per-task=1 --exact \
     "${PY}" -m matsim_agents.backends.mlip.training.finetune_hydragnn_newhead \
