@@ -430,6 +430,37 @@ drive round 1 it must pass the entry check:
 
 **Fine-tune 2**, then the held-out higher-order check.
 
+### Magnetic moments in HydraGNN MD (rounds 1–2 and the campaign)
+
+Approved by the user on 2026-12-05. The MD sets only the moment **directions**. The moment-size head
+(section 6, *Moment-size head*) predicts the **sizes** at every step from the current geometry, so
+they follow volume, chemistry and neighbours. The model never chooses directions itself: it was
+trained only at self-consistent moments for the imposed directions, not on dE/dm, so minimizing
+the energy over the directions is not defined for it.
+
+- **Below the Néel temperature** (bcc Cr: T_N = 311 K, `benchmarks/refractory_physics/README.md`):
+  three runs of each Cr-containing cell, NM, FM and two-sublattice (B2) AFM. The signs come from
+  the same sublattice colouring as the round-0 labels (`finetune_round0.start_moments`). In
+  round 1 this is the 300 K run.
+- **Above the Néel temperature** (the 1000 K and 1500 K runs, round 2 up to 2000 K, and the campaign
+  MD): long-range AFM order is gone. Use disordered local moments: random collinear signs on the
+  Cr sites, re-drawn at a fixed interval during the MD. This is the method of Steneteg, Alling and
+  Abrikosov, *Phys. Rev. B* **85**, 144404 (2012), doi:10.1103/PhysRevB.85.144404, for paramagnetic
+  CrN. Shulumba et al., *Phys. Rev. B* **89**, 174108 (2014), doi:10.1103/PhysRevB.89.174108, use
+  it for the vibrational free energy, which is the QHA case. An NM run is kept next to each
+  disordered run. If the predicted sizes collapse, the two runs agree, and that shows the local
+  moments vanish at that temperature and volume.
+- **Moments follow the atoms**, and directions are stored per frame (`qe_start_mag`) so that a
+  sampled frame is labelled by QE from the same pattern.
+- **Every sampled frame is relabelled by QE**, which finds the true moments. A wrong pattern
+  biases which geometries are sampled, not the labels.
+
+Open points (**not set**): the re-draw interval of the disordered runs, and the temperature at
+which an alloy switches from ordered to disordered. Alloying lowers T_N, and no alloy T_N of this
+element set has been measured here. Only 0-H (60 calcs) trains random-sign states, so sizes
+predicted in disordered runs are the least tested. Sample those frames with a higher quota in
+round 1. Not implemented yet: the MD driver does not re-draw signs.
+
 ### Round 2: campaign-like active learning and the final gate
 
 | ID | Set | QE calcs | ≈ GPU-h |
@@ -524,6 +555,7 @@ added to the documentation as the justification.
 | Earlier Nb–Ta–V and Ta–V data not used | **User**, 2026-12-05 08:07 | Different element set and settings |
 | Older labels of this campaign not used in any fine-tuning | **User**, 2026-12-05 08:52 | They differ from this protocol in cutoff, k-mesh or correction (section 1) |
 | HydraGNN drives the relaxations and MD of rounds 1–2 (not QE relaxations or AIMD, not MACE) | **User**, 2026-12-05 08:18 ("No, I want to use HydraGNN") | The model being fine-tuned is the one sampled from |
+| MD moment directions imposed (NM/FM/AFM below T_N; disordered local moments re-drawn above it, plus NM); sizes from the moment-size head | **User** approved the agent's revised proposal, 2026-12-05 ~20:45 | The model is trained only at self-consistent moments for imposed directions, so it cannot choose directions (no dE/dm labels). Above T_N, fixed AFM order is unphysical; disordered local moments are the established MD treatment of a paramagnet (Steneteg et al., PRB 85, 144404, 2012). Re-draw interval **not set** |
 | Active learning labels only frames sampled at an interval from the trajectories | **User**, 2026-12-05 07:13 | Avoids redundant, correlated frames and the cost of labelling every MD step |
 | Random orderings in addition to SQS | **User**, 2026-12-05 08:27 | SQS cells represent only the ideal random alloy. Random orderings add the short-range-order variation that MD will visit |
 | SQS objective α = 0 in shells 1 and 2 | Agent | The standard SQS target (Zunger et al., *Phys. Rev. Lett.* 65, 353, 1990). Two shells are what a 54-site cell can constrain |
@@ -601,4 +633,6 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | Pending round-0 jobs given `TimeMin=04:00:00` to fit before reservation `ces-dec8` (user approved) |
 | 2026-12-05 | Fine-tune path: `finetune_training_set.py` → `job-hydragnn-formation-ft-lux.sh` → AFM-aware evaluation and `gate-magnetic.yaml` (user approved items 1–3; the MD moment policy is a proposal) |
 | 2026-12-05 | Smoke test passed on Lux (462355, 462487) after two checker fixes; round 0 queued as 462488–462541 |
+| 2026-12-05 | Moment policy for HydraGNN MD (section 5): directions imposed (NM/FM/AFM below T_N, disordered local moments re-drawn above it, plus NM), sizes from the moment-size head. Re-draw interval and alloy switch temperature open |
+| 2026-12-05 | After the W-ALLOY-LUX report: round-0 jobs held; k-point check (4/6/8 on W27Mo27, a six-element SQS, Cr54 AFM; jobs 462921–462922) and cutoff check (140/1680 against 100/1200; 462923–462925) submitted from worktree `matsim-agents-checks` (d993d883). Round 0 to be resubmitted with 16 OpenMP threads per frame after the k-point result |
 | 2026-12-05 | Moment sizes: option (a), a HydraGNN head predicting them from the local environment, as in Lupo Pasini et al., *Mach. Learn.: Sci. Technol.* 3, 025007 (2022) (user's decision). Implemented as `--magnetic-moment-head` (job variant magnetic = 2); not yet trained on Lux |
