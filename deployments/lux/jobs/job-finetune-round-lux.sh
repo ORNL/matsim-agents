@@ -24,7 +24,8 @@
 # <round_dir>/structures.extxyz), FRAMES_FILE (optional frame-id list), MODE=label|relax
 # (relax: set 0-I, scripts/datasets/finetune_round0.py relax), GPUS_PER_FRAME=1, GPU_THREADS=4,
 # QE_CHECKPOINT_MARGIN_SEC=900, ECUTWFC_RY=100 ECUTRHO_RY=1200 DEGAUSS_RY=0.01 CONV_THR_RY=1e-9.
-# The QE settings are those of job-near-eq-qe-lux.sh (the six alloy pseudopotentials only).
+# The QE settings are those of job-near-eq-qe-lux.sh (the six alloy pseudopotentials only), except
+# electron_maxstep 300 (user, 2026-12-05: Cr54 AFM needed 118-150 of 200; conv_thr is unchanged).
 # =============================================================================
 set -euo pipefail
 [[ $# -eq 1 ]] || { echo "usage: $0 <round_dir>" >&2; exit 2; }
@@ -63,7 +64,7 @@ occupations: smearing
 smearing: mv
 degauss_ry: ${DEGAUSS_RY:-0.01}
 functional: PBE
-extra_electrons: {conv_thr: ${CONV_THR_RY:-1.0e-9}, mixing_beta: 0.3, electron_maxstep: 200}
+extra_electrons: {conv_thr: ${CONV_THR_RY:-1.0e-9}, mixing_beta: 0.3, electron_maxstep: 300}
 timeout_sec: 86400
 checkpoint: {enabled: true, margin_sec: ${QE_CHECKPOINT_MARGIN_SEC:-900}}
 EOF
