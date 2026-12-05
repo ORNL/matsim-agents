@@ -22,7 +22,9 @@
 #
 # Environment: PROJECT_ROOT, QE_RELEASE (directory with bin/pw.x and bin/neb.x), MATSIM_PSEUDO_DIR,
 # PHYS_NEB_DIR, MATSIM_NEB_ELEMENT (W), MATSIM_NEB_STRUCTURE (bcc), MATSIM_NEB_PSEUDO_FILE,
-# MATSIM_NEB_LATTICE_GUESS (3.184), MATSIM_NEB_ARGS (extra driver arguments, e.g. --resume).
+# MATSIM_NEB_LATTICE_GUESS (3.184), MATSIM_NEB_ARGS (extra driver arguments, e.g. --resume),
+# PHYS_NEB_RANKS (8), PHYS_NEB_THREADS (4), PHYS_NEB_NPOOL (pw.x and neb.x k-pools; default RANKS).
+# A rerun in the same PHYS_NEB_DIR reuses finished relaxations with an identical pw.in.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
@@ -36,6 +38,9 @@ PSEUDO_FILE="${MATSIM_NEB_PSEUDO_FILE:-${ELEMENT}.pbe-spn-kjpaw_psl.1.0.0.UPF}"
 LATTICE_GUESS="${MATSIM_NEB_LATTICE_GUESS:-3.184}"
 WORK_DIR="${PHYS_NEB_DIR:-${REPO}/.hpc-build/lux/physical-neb-vacancy/${SLURM_JOB_ID:-local}}"
 RANKS="${PHYS_NEB_RANKS:-8}"; THREADS="${PHYS_NEB_THREADS:-4}"
+# pw.x k-point pools for the relaxations (_qe-step-lux.sh passes -nk only when QE_NPOOL is set;
+# without it all ranks split one k-point's FFT and the 2-atom vc-relax takes over an hour).
+export QE_NPOOL="${PHYS_NEB_NPOOL:-${RANKS}}"
 PW_LAUNCHER="${REPO}/deployments/lux/launchers/_qe-step-lux.sh"
 NEB_LAUNCHER="${REPO}/deployments/lux/launchers/_qe-neb-step-lux.sh"
 PYTHON="${MATSIM_PY:-${REPO}/.venv/bin/python}"
@@ -56,7 +61,7 @@ echo "vacancy NEB: ${ELEMENT} ${STRUCTURE} on $(hostname), job ${SLURM_JOB_ID:-l
   --element "${ELEMENT}" --structure "${STRUCTURE}" --lattice-guess "${LATTICE_GUESS}" \
   --repeats 2 2 2 --kpts-unit 18 --kpts-super 5 \
   --ecutwfc 100 --ecutrho 1200 --degauss 0.01 \
-  --nimage 1 --npool "${RANKS}" --pw-timeout-sec 7200 --neb-timeout-sec 18000 \
+  --nimage 1 --npool "${QE_NPOOL}" --pw-timeout-sec 7200 --neb-timeout-sec 18000 \
   --pw-launcher bash "${PW_LAUNCHER}" "{work_dir}" "${PW_BIN}" "{input}" 1 "${RANKS}" "${THREADS}" \
   --neb-launcher bash "${NEB_LAUNCHER}" "${RANKS}" "${THREADS}" \
   ${MATSIM_NEB_ARGS:-}

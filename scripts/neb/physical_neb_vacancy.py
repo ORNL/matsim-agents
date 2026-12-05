@@ -27,7 +27,12 @@ from matsim_agents.backends.dft.qe_neb_stages import (
     prepare_stage,
     run_stage,
 )
-from matsim_agents.backends.dft.qe_relax import QESettings, run_pw, write_pw_input
+from matsim_agents.backends.dft.qe_relax import (
+    QESettings,
+    parse_pw_stdout,
+    run_pw,
+    write_pw_input,
+)
 from matsim_agents.science.defects.point_defects import generate_vacancy, geometry_fingerprint
 from matsim_agents.science.neb.contracts import NebEndpoint, NebTransition, build_correspondence
 from matsim_agents.science.neb.endpoints import (
@@ -44,10 +49,20 @@ ENDPOINT_METHOD = "qe-pw-relax"
 
 
 def _relax(atoms: Atoms, settings: QESettings, directory: Path, launcher: list[str], timeout: int):
+    """Run one pw.x relaxation, or reuse a finished one with the identical input.
+
+    A rerun of the driver (e.g. after the job hit its time limit in a later stage) would
+    otherwise repeat every relaxation from scratch.
+    """
     directory.mkdir(parents=True, exist_ok=True)
-    input_path = write_pw_input(
-        atoms, settings, str(directory / "pw.in"), outdir=str(directory / "tmp")
-    )
+    pw_in, pw_out = directory / "pw.in", directory / "pw.out"
+    previous = pw_in.read_text() if pw_in.is_file() else None
+    input_path = write_pw_input(atoms, settings, str(pw_in), outdir=str(directory / "tmp"))
+    if previous == pw_in.read_text() and pw_out.is_file():
+        done = parse_pw_stdout(str(pw_out))
+        if done.converged and done.job_done:
+            print(f"reusing the finished relaxation in {directory}", flush=True)
+            return ase_read(done.stdout_path, index=-1, format="espresso-out"), done
     result = run_pw(input_path, str(directory), launcher, timeout_sec=timeout)
     if not (result.converged and result.job_done):
         raise RuntimeError(f"pw.x did not converge in {directory}; see {result.stdout_path}")

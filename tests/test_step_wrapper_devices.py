@@ -64,6 +64,18 @@ def test_whole_node_placement_keeps_slurm_binding(tmp_path, name):
     assert not any(arg.startswith(f"{vendor}_VISIBLE_DEVICES") for arg in args)
 
 
+@pytest.mark.parametrize("name", ["frontier-qe", "lux-qe"])
+@pytest.mark.parametrize("npool", ["8", None])
+def test_qe_npool_reaches_pw_only_when_set(tmp_path, monkeypatch, name, npool):
+    if npool is None:
+        monkeypatch.delenv("QE_NPOOL", raising=False)
+    else:
+        monkeypatch.setenv("QE_NPOOL", npool)
+    args = _run(tmp_path, WRAPPERS[name][0], "0,1,2,3", "4")
+    tail = args[args.index("pw.x") :]
+    assert tail == (["pw.x", "-in", "pw.in", "-nk", "8"] if npool else ["pw.x", "-in", "pw.in"])
+
+
 AURORA = {
     "aurora-qe": "deployments/aurora/launchers/_qe-step-aurora.sh",
     "aurora-vasp": "deployments/aurora/launchers/_vasp-step-aurora.sh",
