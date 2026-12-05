@@ -89,6 +89,10 @@ HydraGNN is fine-tuned on formation energies `E_QE − Σ n_Z ε_Z`
 - BCC Hf is also computed.
 
 All references are computed in set 0-A with exactly the settings above.
+`scripts/datasets/finetune_training_set.py` does not assume this list: it takes, per element,
+the lowest-energy structure and magnetic state among the 0-A `eq`/`eos-*` frames (the
+Birch–Murnaghan minimum when at least 5 volumes are labelled, else the lowest frame). It writes
+every candidate to `references/audit.json`, so a different ground state shows up there.
 
 ### Lattice constants used to build cells
 - The cells use PBE constants from `scripts/datasets/validation_sets.py:A_PBE`, mixed by Vegard's law.
@@ -273,18 +277,33 @@ Per round:
    - Then the round's sets are submitted as sharded jobs, after approval.
    - Each job's sbatch script and log go to `round-N/jobs/`.
 3. **Collect:** run `collect` over `round-N/runs/`, which gives the training frames with energy,
-   forces, stress and `magmoms`.
-4. **Fine-tune:**
-   - `finetune_hydragnn_newhead` from branch-7 (`newhead.json` with `head_index: 7`).
-   - Magnetic inputs on.
-   - Formation-energy labels.
-   - Per-atom energy, force and stress loss.
-   - Trained on all rounds so far.
-5. **Check:**
+   forces, stress, `magmoms` and the `qe_settings_sha256` of the settings they were computed with.
+4. **Training set:** `scripts/datasets/finetune_training_set.py build --round
+   round-N/labelled.extxyz round-N/manifest.json` (once per round so far)
+   `[--validation-sets …] --out training/ft<N>`. It writes:
+   - `train.extxyz` and `validation.extxyz`, each with a dataset sidecar whose method signature
+     is the shared `qe_settings_sha256` (mixed settings are refused);
+   - the elemental reference manifest (`references/`);
+   - `physics-reference.yaml` and `eval-crystals.txt`: the references' QE `a`, `c/a` and `B`, and
+     the `mlip_physics_eval.py` crystal specs in the same magnetic state (Cr `afm=M`).
+5. **Fine-tune:** `deployments/lux/jobs/job-hydragnn-formation-ft-lux.sh` with
+   `FT_DATA=training/ft<N>`:
+   - `finetune_hydragnn_newhead` from branch-7 (`newhead.json` with `head_index: 7`);
+   - formation-energy labels, node-sum readout, energy, force and stress loss;
+   - variants `name:stress_weight:magnetic`. Magnetic 1 adds the moment inputs
+     (`FT_MAGNETIC_ELEMENTS`, cutoff 4.5 Å), and 0 is the control without them;
+   - `FT_DRY_RUN=1` runs one forward and loss per variant first;
+   - trained on all rounds so far.
+6. **Check:**
    - After round 0: the entry check.
    - After round 1: the held-out higher-order check.
    - After round 2: the full qualification gate.
    - Results are written to the round's README and to this document's history.
+   - The job evaluates each model with `mlip_physics_eval.py` on `eval-crystals.txt`, against both
+     `pbe.yaml` and the round's QE `physics-reference.yaml`. Magnetic variants are gated with
+     `benchmarks/refractory_physics/gate-magnetic.yaml`: Cr is evaluated AFM, so its PBE B and
+     C_ij (AFM values) are gated, and its NM PBE lattice constant is not. The other variants are
+     gated with `gate.yaml`.
 
 ## 5. Calculations per round
 
@@ -489,6 +508,11 @@ added to the documentation as the justification.
 | Magnetic moments become a HydraGNN input; data first, model change afterwards | **User**, 2026-12-05 08:10 | Labels are needed before the input can be trained |
 | Formation-energy labels | Agent, prompted by the user's question at 2026-12-05 08:20 about how formation energy is obtained | `E_QE − Σ n_Z ε_Z` removes the large per-element constants from the target |
 | Cr reference = BCC AFM; Hf reference = HCP; others BCC NM | Agent | Each reference is the ground state of the element with these settings: Cr from job 461651, Hf being HCP. BCC Hf is also computed because it is the end member of the BCC alloy |
+| References selected from the labels (lowest E0 per element), not from a fixed list | Agent | The ground state at these settings is then measured, not assumed. The audit file shows every candidate |
+| Method signature = `qe_settings_sha256` of the labels | Agent | `prepare_formation_training_dataset` refuses data and references of different signatures, so one fine-tune cannot mix QE protocols |
+| Moment-input cutoff 4.5 Å | Agent | Covers the first three neighbour shells of BCC Cr (2.5, 2.9, 4.1 Å) and stays inside the 5 Å graph radius of BEST6. **Not tuned** |
+| A non-magnetic control variant in each fine-tune | Agent | Separates the effect of the moment inputs from that of the new data |
+| Magnetic models evaluated with Cr AFM, against PBE and the campaign's QE | Agent | The PBE Cr B and C_ij are AFM values (`pbe.yaml`), and the QE values use exactly the training settings |
 
 ### Sampling
 
@@ -534,4 +558,6 @@ added to the documentation as the justification.
 | 2026-12-05 | Checkpoint/restart on for every `pw.x` calculation type; NEB keeps its staged restarts |
 | 2026-12-05 | Round 0 generated as specified in section 5 (2,270 calcs, 954 spin-polarized, + 15 relaxations); starting magnitude 0.1; AFM sign from the ideal cell; NM frames carry zero moments |
 | 2026-12-05 | The user asked for all of round 0 to be submitted at once: 8-node 24 h chains behind the smoke test, pilot first in every shard |
+| 2026-12-05 | Pending round-0 jobs given `TimeMin=04:00:00` to fit before reservation `ces-dec8` (user approved) |
+| 2026-12-05 | Fine-tune path: `finetune_training_set.py` → `job-hydragnn-formation-ft-lux.sh` → AFM-aware evaluation and `gate-magnetic.yaml` (user approved items 1–3; the MD moment policy is a proposal) |
 | 2026-12-05 | Smoke test passed on Lux (462355, 462487) after two checker fixes; round 0 queued as 462488–462541 |

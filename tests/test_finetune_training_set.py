@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 from ase.build import bulk
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.io import read, write
@@ -39,14 +40,14 @@ def _load(rel, name):
 fts = _load("scripts/datasets/finetune_training_set.py", "finetune_training_set")
 
 # Synthetic E(V) per atom: a parabola with minimum E0 at V0, for each (element, mag).
-SQS = {"structure": "sqs", "variant": "eq", "mag": "NM"}
-CURVES = {("W", "NM"): (-10.0, 16.0), ("Cr", "NM"): (-9.0, 11.6), ("Cr", "AFM"): (-9.05, 11.9)}
+SQS = {"structure": "sqs", "variant": "eq", "mag": "nm"}
+CURVES = {("W", "nm"): (-10.0, 16.0), ("Cr", "nm"): (-9.0, 11.6), ("Cr", "afm"): (-9.05, 11.9)}
 
 
-def _labelled(atoms, energy, fid, mag="NM", sha=SHA):
+def _labelled(atoms, energy, fid, mag="nm", sha=SHA):
     atoms = atoms.copy()
     moments = np.zeros(len(atoms))
-    if mag == "AFM":
+    if mag == "afm":
         moments = np.array([1.0 if i % 2 == 0 else -1.0 for i in range(len(atoms))])
     atoms.calc = SinglePointCalculator(
         atoms,
@@ -78,6 +79,8 @@ def _round(tmp_path, *, sha=SHA, training=True):
                 "structure": f"{element}-bcc",
                 "variant": variant,
                 "mag": mag,
+                "lattice": "bcc",
+                "a_A": round(float(np.cbrt(2 * v0)), 6),
             }
     alloy = bulk("W", "bcc", a=3.0, cubic=True)
     alloy.symbols[1] = "Cr"
@@ -110,13 +113,22 @@ def test_build_selects_ground_state_references_and_splits(tmp_path):
 
     refs = json.loads((out / "references" / "manifest.json").read_text())
     assert refs["backend"] == "qe" and refs["method_signature"] == SHA
-    assert refs["references"]["Cr"]["magnetic_state"] == "AFM"
+    assert refs["references"]["Cr"]["magnetic_state"] == "afm"
     assert refs["references"]["W"]["source"] == "eos-fit"
     # A Birch-Murnaghan fit of the synthetic parabola: close to, not exactly, its minimum.
     assert refs["references"]["Cr"]["energy_eV"] == pytest.approx(-9.05 * 2, abs=1e-3)
     cr = read(out / "references" / "Cr.extxyz")
     assert cr.get_volume() / len(cr) == pytest.approx(11.9, rel=1e-3)
     assert np.allclose(np.abs(cr.get_initial_magnetic_moments()), 1.0)
+
+    physics = yaml.safe_load((out / "physics-reference.yaml").read_text())
+    assert physics["Cr"]["a_A"] == pytest.approx(np.cbrt(2 * 11.9), rel=1e-3)
+    assert physics["W"]["B_EOS_GPa"] == pytest.approx(0.1 * 16.0 * 160.21766, rel=0.02)
+    specs = (out / "eval-crystals.txt").read_text().split()
+    assert specs == [
+        f"Cr:bcc:{physics['Cr']['a_A']:.5f}:afm=1.000",
+        f"W:bcc:{physics['W']['a_A']:.5f}",
+    ]
 
     train = read(out / "train.extxyz", index=":")
     valid = read(out / "validation.extxyz", index=":")
@@ -134,7 +146,7 @@ def test_output_loads_into_formation_preparation_with_stress_and_moments(tmp_pat
     )
     frames = read(target, index=":")
     ref_energies = json.loads((out / "references" / "manifest.json").read_text())["references"]
-    afm_eq = next(a for a in frames if a.info["frame_id"] == "Cr-AFM-eq")
+    afm_eq = next(a for a in frames if a.info["frame_id"] == "Cr-afm-eq")
     assert afm_eq.get_potential_energy() == pytest.approx(
         afm_eq.info["dft_total_energy_eV"] - ref_energies["Cr"]["energy_eV"], abs=1e-9
     )

@@ -1210,7 +1210,8 @@ def main(argv: list[str] | None = None) -> int:
         "--stress-weight",
         type=float,
         default=0.0,
-        help="Weight of the stress MSE (frames with an info['stress'] label); 0 disables it.",
+        help="Weight of the stress MSE (frames with a stress label in info['stress'] or their "
+        "calculator results); 0 disables it.",
     )
     parser.add_argument(
         "--supplement-dataset",

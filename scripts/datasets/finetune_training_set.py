@@ -25,6 +25,10 @@ Writes into ``--out`` (which must not exist):
 - ``references/manifest.json``: the elemental reference manifest
   (``core.energy_references.load_elemental_reference_manifest``), with one ``<El>.extxyz``
   geometry per element and ``references/audit.json`` listing every candidate.
+- ``physics-reference.yaml`` and ``eval-crystals.txt``: each element's reference state as
+  QE values at the campaign settings (``a_A``, ``c_over_a``, ``B_EOS_GPa`` of the EOS fit) and as
+  a ``mlip_physics_eval.py --crystal`` spec in the same magnetic state (e.g. ``afm=M``, with
+  ``M`` the mean DFT |moment|). The fine-tuned model is then checked against its own labels.
 - ``summary.json``: the counts per set and split, and the rejected and duplicate labels.
 
 Frames:
@@ -58,6 +62,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 if str(REPO / "src") not in sys.path:
@@ -191,6 +196,35 @@ def _reference_geometry(group: list, volume_per_atom: float):
     return atoms
 
 
+def physics_state(group: list, fit: dict, mag: str) -> tuple[str | None, dict]:
+    """The ``--crystal`` spec and the QE reference values of one selected group.
+
+    The lattice parameters are the manifest's, scaled isotropically to the fitted volume (the
+    geometry of :func:`_reference_geometry`). A lattice other than bcc/fcc/hcp gives no spec.
+    """
+    eq = [a for a in group if a.info["round_record"].get("variant") == "eq"]
+    base = eq[0] if eq else min(group, key=lambda a: a.get_potential_energy() / len(a))
+    rec = base.info["round_record"]
+    lattice, symbol = rec.get("lattice"), base.get_chemical_symbols()[0]
+    if lattice not in ("bcc", "fcc", "hcp") or "a_A" not in rec:
+        return None, {}
+    scale = (fit["volume_A3_per_atom"] * len(base) / base.get_volume()) ** (1.0 / 3.0)
+    ref = {"a_A": round(float(rec["a_A"] * scale), 5)}
+    fields = [symbol, lattice, f"{ref['a_A']:.5f}"]
+    if lattice == "hcp":
+        ref["c_over_a"] = round(float(rec["c_A"]) / float(rec["a_A"]), 5)
+        fields.append(f"{ref['c_over_a']:.5f}")
+    eos = fit.get("eos")
+    if fit["source"] == "eos-fit" and eos:
+        ref["B_EOS_GPa"] = round(float(eos["B_GPa"]), 2)
+    moments = np.abs(np.asarray(getattr(base.calc, "results", {}).get("magmoms", [0.0])))
+    if mag in ("fm", "afm"):
+        fields.append(f"{mag}={float(moments.mean()):.3f}")
+    elif mag != "nm":
+        return None, ref
+    return ":".join(fields), ref
+
+
 def write_references(frames, out_dir: Path, signature: str, min_points: int) -> dict:
     """Write ``references/``: one geometry per element, the manifest and the audit."""
     from ase.io import write
@@ -204,7 +238,7 @@ def write_references(frames, out_dir: Path, signature: str, min_points: int) -> 
     if missing:
         raise ValueError(f"no eq/eos pure-element frames for {missing}")
     out_dir.mkdir(parents=True)
-    references, audit = {}, {}
+    references, audit, physics, specs = {}, {}, {}, []
     for element in elements:
         fits = {
             f"{structure}/{mag}": fit_group(group, min_points)
@@ -226,9 +260,23 @@ def write_references(frames, out_dir: Path, signature: str, min_points: int) -> 
             "source": fits[key]["source"],
         }
         audit[element] = {"selected": key, "candidates": fits}
+        spec, physics[element] = physics_state(
+            candidates[element][(structure, mag)], fits[key], mag
+        )
+        if spec:
+            specs.append(spec)
     manifest = {"backend": "qe", "method_signature": signature, "references": references}
     atomic_write_text(out_dir / "manifest.json", json.dumps(manifest, indent=1) + "\n")
     atomic_write_text(out_dir / "audit.json", json.dumps(audit, indent=1) + "\n")
+    header = (
+        f"# QE values of each element's reference state (method signature {signature}),\n"
+        "# from scripts/datasets/finetune_training_set.py; see references/audit.json.\n"
+    )
+    atomic_write_text(
+        out_dir.parent / "physics-reference.yaml",
+        header + yaml.safe_dump(physics, sort_keys=True),
+    )
+    atomic_write_text(out_dir.parent / "eval-crystals.txt", "\n".join(specs) + "\n")
     return manifest
 
 
