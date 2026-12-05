@@ -1,29 +1,6 @@
-# Thresholds of the MLIP qualification gate (src/matsim_agents/backends/mlip/gate.py) against
-# pbe.yaml (DFT-PBE, the functional of the OMat24 training data). PROPOSED defaults: they are
-# deliberately looser than a good MLIP achieves, and tighter than the factor 0.3-5 errors of
-# the models checked so far. Review them before treating a pass as more than "not obviously wrong".
-relative_error:             # |model - reference| / |reference|
-  a_A: 0.02
-  B_EOS_GPa: 0.10
-  C11_GPa: 0.15
-  C12_GPa: 0.20
-  C13_GPa: 0.25
-  C33_GPa: 0.15
-  C44_GPa: 0.20
-phonon_min_THz: -0.05       # lowest frequency on the dense mesh; below this is an imaginary mode
-stress_energy_consistency: 0.05   # |B_Voigt - B_EOS| / B_EOS (stress vs energy of the same model)
+# Held-out limits of the model record (src/matsim_agents/backends/mlip/gate.py). The physics
+# limits against PBE (a, B, Cij, phonons, QHA, Cr handling) live in gate.yaml and are applied by
+# scripts/diagnostics/mlip_qualification_gate.py. PROPOSED defaults; review before trusting a pass.
 held_out:                   # OMat24 test split, after the mean energy shift
   energy_mae_eV_per_atom: 0.03
   force_mae_eV_per_A: 0.10
-# Properties checked per element (those present in pbe.yaml). All six alloy elements are required.
-elements:
-  W:  [a_A, B_EOS_GPa, C11_GPa, C12_GPa, C44_GPa]
-  Mo: [a_A, B_EOS_GPa, C11_GPa, C12_GPa, C44_GPa]
-  Ta: [a_A, B_EOS_GPa, C11_GPa, C12_GPa, C44_GPa]
-  V:  [a_A, B_EOS_GPa, C11_GPa, C12_GPa, C44_GPa]
-  Cr: [a_A, B_EOS_GPa, C11_GPa, C12_GPa, C44_GPa]
-  Hf: [a_A, B_EOS_GPa, C11_GPa, C12_GPa, C13_GPa, C33_GPa, C44_GPa]
-# Reported but not deciding. Cr: pbe.yaml B and Cij are antiferromagnetic while the model and
-# the non-magnetic labels are not; settle that with qe_protocol_check.py magnetism first.
-informational:
-  Cr: [B_EOS_GPa, C11_GPa, C12_GPa, C44_GPa, elastic_stability]

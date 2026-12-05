@@ -1,9 +1,9 @@
 """Pass/fail qualification gate for an MLIP, and the record that stages must check.
 
 The gate does not run the model. It takes the numbers produced by
-``scripts/diagnostics/mlip_physics_eval.py`` (cell, bulk and elastic moduli, phonons) and
+``scripts/diagnostics/mlip_qualification_gate.py`` (physics verdict against PBE) and
 ``scripts/diagnostics/hydragnn_extensivity_gate.py`` (extensivity, held-out errors), applies
-the thresholds of a YAML file, and writes a record holding every check and the identity of
+the held-out thresholds of a YAML file, and writes a record holding every check and the identity of
 the model it was measured on: a SHA-256 over the contents of every model file plus the model
 identifier. A stage that uses the model calls :func:`verify_record`, which fails unless the
 record passed *and* names the model about to be used. A model whose files cannot be pinned
@@ -67,67 +67,26 @@ def model_hash(cfg: Any) -> dict[str, Any]:
     }
 
 
-def _rel_check(name, element, rel_err, tol, informational):
-    if rel_err is None:
-        return Check(
-            name,
-            element,
-            None,
-            f"|rel err| <= {tol:g}; reference or value missing",
-            False,
-            informational,
-        )
-    return Check(
-        name, element, float(rel_err), f"|rel err| <= {tol:g}", abs(rel_err) <= tol, informational
-    )
+def from_verdict(verdict: dict) -> list[Check]:
+    """Checks from the verdict of ``scripts/diagnostics/mlip_qualification_gate.py``.
 
-
-def evaluate_physics(report: dict, thresholds: dict) -> list[Check]:
-    """Checks on a ``mlip_physics_eval.py`` report: a, B, Cij and dynamical stability."""
-    tol = thresholds["relative_error"]
-    elements = thresholds["elements"]
-    info = thresholds.get("informational", {})
-    crystals = report.get("crystals", {})
-    checks: list[Check] = []
-    for el in elements:
-        res = crystals.get(el)
-        if res is None:
-            checks.append(Check("crystal evaluated", el, None, "present in report", False))
-            continue
-        vs = res.get("vs_reference", {})
-        for prop in elements[el]:
-            rel = (vs.get(prop) or {}).get("rel_err")
-            checks.append(_rel_check(prop, el, rel, tol[prop], prop in info.get(el, [])))
-        ph = res.get("phonons", {})
-        checks.append(
-            Check(
-                "phonons: no imaginary modes",
-                el,
-                ph.get("min_mesh_THz"),
-                f"min mesh frequency > {thresholds['phonon_min_THz']:g} THz",
-                bool(
-                    ph.get("min_mesh_THz") is not None
-                    and ph["min_mesh_THz"] > thresholds["phonon_min_THz"]
-                ),
+    That script owns the physics limits (``benchmarks/refractory_physics/gate.yaml``); this
+    module only adds the model identity, the held-out errors and the record that stages verify.
+    """
+    out: list[Check] = []
+    for el, res in verdict.get("crystals", {}).items():
+        for row in res.get("checks", []):
+            val = row.get("value")
+            out.append(
+                Check(
+                    row["check"],
+                    el,
+                    val if isinstance(val, (bool, int, float)) or val is None else str(val),
+                    str(row.get("limit")),
+                    bool(row["passed"]),
+                )
             )
-        )
-        el_res = res.get("elastic", {})
-        checks.append(
-            Check(
-                "elastic: mechanically stable",
-                el,
-                el_res.get("mechanically_stable"),
-                "Born criteria hold",
-                el_res.get("mechanically_stable") is True,
-                "elastic_stability" in info.get(el, []),
-            )
-        )
-        b_eos, b_v = res.get("eos", {}).get("B_EOS_GPa"), el_res.get("B_Voigt_GPa")
-        if b_eos and b_v:
-            d = abs(b_v - b_eos) / abs(b_eos)
-            lim = thresholds["stress_energy_consistency"]
-            checks.append(Check("B(stress) vs B(E(V))", el, d, f"<= {lim:g}", d <= lim))
-    return checks
+    return out
 
 
 def evaluate_extensivity(report: dict, thresholds: dict, element: str) -> list[Check]:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -11,14 +12,22 @@ from ase.calculators.lj import LennardJones
 from matsim_agents.backends.mlip import gate
 from matsim_agents.backends.mlip.committee import disagreement, scan
 
+ROOT = Path(__file__).resolve().parents[1]
 THRESHOLDS = yaml.safe_load(
-    (
-        Path(__file__).resolve().parents[1] / "benchmarks/refractory_physics/gate_thresholds.yaml"
-    ).read_text()
+    (ROOT / "benchmarks/refractory_physics/gate_thresholds.yaml").read_text()
 )
-REF = yaml.safe_load(
-    (Path(__file__).resolve().parents[1] / "benchmarks/refractory_physics/pbe.yaml").read_text()
-)
+PHYS = yaml.safe_load((ROOT / "benchmarks/refractory_physics/gate.yaml").read_text())
+REF = yaml.safe_load((ROOT / "benchmarks/refractory_physics/pbe.yaml").read_text())
+ELEMENTS = ["W", "Ta", "Cr"]
+
+
+def _qualify():
+    spec = importlib.util.spec_from_file_location(
+        "qgate", ROOT / "scripts/diagnostics/mlip_qualification_gate.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.qualify
 
 
 class FakeCfg:
@@ -34,16 +43,19 @@ class FakeCfg:
 
 def _good_physics(scale=1.0):
     crystals = {}
-    for el, props in THRESHOLDS["elements"].items():
+    for el in ELEMENTS:
         vs = {
             p: {"model": REF[el][p] * scale, "reference": REF[el][p], "rel_err": scale - 1.0}
-            for p in props
+            for p in PHYS["tolerances"]
+            if p in REF[el]
         }
         crystals[el] = {
             "vs_reference": vs,
-            "phonons": {"min_mesh_THz": 0.0},
-            "elastic": {"mechanically_stable": True, "B_Voigt_GPa": 100.0},
-            "eos": {"B_EOS_GPa": 100.0},
+            "equilibrium": {"relax_converged": True, "residual_stress_GPa": [0.0, 0.0, 0.0]},
+            "eos": {"B_EOS_GPa": 100.0, "fit_rms_meV_per_atom": 0.1},
+            "elastic": {"B_Voigt_GPa": 100.0, "mechanically_stable": True, "converged": True},
+            "phonons": {"min_mesh_THz": 0.0, "dynamically_stable": True, "linearity_max_dTHz": 0.0},
+            "qha": {"points": [{"T_K": 300, "alpha_L_1e-6_per_K": 5.0}]},
         }
     return {"crystals": crystals}
 
@@ -56,8 +68,8 @@ def _ext(ok=True):
 
 
 def _checks(physics, ext_ok=True):
-    checks = gate.evaluate_physics(physics, THRESHOLDS)
-    for el in THRESHOLDS["elements"]:
+    checks = gate.from_verdict(_qualify()(physics, PHYS, None, ELEMENTS))
+    for el in ELEMENTS:
         checks += gate.evaluate_extensivity(_ext(ext_ok), THRESHOLDS, el)
     return checks
 
@@ -74,39 +86,18 @@ def test_bulk_modulus_off_by_factor_fails():
 
 def test_imaginary_phonons_fail():
     p = _good_physics()
-    p["crystals"]["W"]["phonons"]["min_mesh_THz"] = -2.0
-    assert "phonons: no imaginary modes [W]" in gate.decide(_checks(p))["failed"]
+    p["crystals"]["W"]["phonons"]["dynamically_stable"] = False
+    assert "dynamically_stable [W]" in gate.decide(_checks(p))["failed"]
 
 
-def test_missing_reference_or_element_is_a_failure():
+def test_missing_element_is_a_failure():
     p = _good_physics()
-    del p["crystals"]["Ta"]["vs_reference"]["C44_GPa"]
-    del p["crystals"]["Mo"]
-    failed = gate.decide(_checks(p))["failed"]
-    assert "C44_GPa [Ta]" in failed
-    assert "crystal evaluated [Mo]" in failed
+    del p["crystals"]["Ta"]
+    assert "present [Ta]" in gate.decide(_checks(p))["failed"]
 
 
 def test_not_extensive_fails():
     assert not gate.decide(_checks(_good_physics(), ext_ok=False))["passed"]
-
-
-def test_informational_cr_elastic_does_not_decide():
-    p = _good_physics()
-    p["crystals"]["Cr"]["vs_reference"]["C11_GPa"]["rel_err"] = 0.9
-    p["crystals"]["Cr"]["vs_reference"]["B_EOS_GPa"]["rel_err"] = 0.9
-    v = gate.decide(_checks(p))
-    assert v["passed"]
-    p["crystals"]["Cr"]["vs_reference"]["a_A"]["rel_err"] = (
-        0.5  # the lattice constant still decides
-    )
-    assert not gate.decide(_checks(p))["passed"]
-
-
-def test_stress_energy_inconsistency_fails():
-    p = _good_physics()
-    p["crystals"]["V"]["elastic"]["B_Voigt_GPa"] = 60.0
-    assert "B(stress) vs B(E(V)) [V]" in gate.decide(_checks(p))["failed"]
 
 
 def test_record_is_tied_to_the_model(tmp_path):
@@ -139,13 +130,6 @@ def test_unpinnable_model_is_refused(tmp_path):
         gate.model_hash(FakeCfg([]))
     with pytest.raises(gate.GateError, match="missing"):
         gate.model_hash(FakeCfg([tmp_path / "nope"]))
-
-
-def test_threshold_properties_exist_in_the_reference():
-    for el, props in THRESHOLDS["elements"].items():
-        for p in props:
-            assert p in REF[el], (el, p)
-            assert p in THRESHOLDS["relative_error"]
 
 
 def test_committee_flags_disagreement_only():

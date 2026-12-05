@@ -1,4 +1,4 @@
-"""Qualification gate for an MLIP: pass/fail on a, B, Cij, phonons, extensivity and held-out errors.
+"""Qualification gate for an MLIP: physics verdict, extensivity, held-out errors, model hash.
 
     # after mlip_physics_eval.py --reference benchmarks/refractory_physics/pbe.yaml (all six
     # elements) and hydragnn_extensivity_gate.py (one report per element, with --test-split):
@@ -16,6 +16,7 @@ status: 0 passed, 1 failed (or record missing, failed, or made for another model
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -25,12 +26,22 @@ import yaml
 from matsim_agents.backends.mlip import gate
 from matsim_agents.backends.mlip.config import load_mlip_config
 
+PHYSICS_THRESHOLDS = Path(__file__).resolve().parents[2] / "benchmarks/refractory_physics/gate.yaml"
 DEFAULT_THRESHOLDS = (
     Path(__file__).resolve().parents[2]
     / "benchmarks"
     / "refractory_physics"
     / "gate_thresholds.yaml"
 )
+
+
+def _load_physics_gate():
+    spec = importlib.util.spec_from_file_location(
+        "mlip_qualification_gate", Path(__file__).with_name("mlip_qualification_gate.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _run(args) -> int:
@@ -41,7 +52,11 @@ def _run(args) -> int:
     except (ValueError, gate.GateError) as exc:
         print(f"FAIL: model cannot be pinned: {exc}", file=sys.stderr)
         return 1
-    checks = gate.evaluate_physics(json.loads(args.physics.read_text()), thresholds)
+    qual = _load_physics_gate()
+    phys_thr = yaml.safe_load(args.physics_thresholds.read_text())
+    verdict = qual.qualify(json.loads(args.physics.read_text()), phys_thr, None, args.element)
+    checks = gate.from_verdict(verdict)
+    thresholds = {**thresholds, "physics": phys_thr}
     sources = {"physics": str(args.physics)}
     for spec in args.extensivity:
         path, _, element = spec.rpartition(":")
@@ -50,7 +65,7 @@ def _run(args) -> int:
             return 2
         checks += gate.evaluate_extensivity(json.loads(Path(path).read_text()), thresholds, element)
         sources[f"extensivity:{element}"] = path
-    missing = [el for el in thresholds["elements"] if f"extensivity:{el}" not in sources]
+    missing = [el for el in verdict["crystals"] if f"extensivity:{el}" not in sources]
     for el in missing:
         checks.append(gate.Check("extensivity report supplied", el, None, "present", False))
     record = gate.build_record(checks, identity, thresholds, sources)
@@ -85,6 +100,8 @@ def main(argv=None) -> int:
     r.add_argument("--physics", required=True, type=Path)
     r.add_argument("--extensivity", nargs="+", default=[], metavar="FILE:ELEMENT")
     r.add_argument("--thresholds", type=Path, default=DEFAULT_THRESHOLDS)
+    r.add_argument("--physics-thresholds", type=Path, default=PHYSICS_THRESHOLDS)
+    r.add_argument("--element", action="append", default=None, help="required crystal")
     r.add_argument("--out", required=True, type=Path)
     v = sub.add_parser("verify")
     v.add_argument("--mlip-config", required=True, type=Path)

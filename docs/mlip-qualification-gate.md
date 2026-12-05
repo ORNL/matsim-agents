@@ -5,16 +5,14 @@ real HydraGNN checkpoint or with QE; every threshold below is a proposed default
 
 ## Gate (required before any MLIP stage)
 
-`scripts/diagnostics/mlip_qualify.py run` reads the reports of `mlip_physics_eval.py`
-(`--reference benchmarks/refractory_physics/pbe.yaml`, all six elements) and
-`hydragnn_extensivity_gate.py` (one per element, with `--test-split`) and checks, against
-`benchmarks/refractory_physics/gate_thresholds.yaml`: lattice constant, `B`, `C_ij`, absence of
-imaginary phonons, agreement of `B` from stress and from `E(V)`, extensivity and the held-out
-energy and force errors. A missing reference, element or report is a failure. The record
-(`qualification.json`) lists every check and the SHA-256 of the model files plus identifier;
-`mlip_qualify.py verify` (or `gate.verify_record`) exits 1 unless the record passed for exactly
-that model. A model whose checkpoint is chosen at load time cannot be recorded.
-Cr `B` and `C_ij` are informational: `pbe.yaml` has antiferromagnetic references.
+The physics limits against PBE (a, B, Cij, phonons, QHA alpha, stress/energy consistency, Cr
+handling) are those of `mlip_qualification_gate.py` and `benchmarks/refractory_physics/gate.yaml`.
+`scripts/diagnostics/mlip_qualify.py run` applies that gate, adds per-element extensivity and
+held-out energy/force errors (`gate_thresholds.yaml`, `hydragnn_extensivity_gate.py
+--test-split`), and writes a record (`qualification.json`) holding every check and the SHA-256 of
+the model files plus identifier. `mlip_qualify.py verify` (or `gate.verify_record`) exits 1 unless
+the record passed for exactly that model; a missing reference, element or report is a failure. A
+model whose checkpoint is chosen at load time cannot be recorded.
 
 ## DFT validation sets (not training data)
 
