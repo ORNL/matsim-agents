@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 from ase.io import write as ase_write
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -55,7 +56,16 @@ class CatalogConfig(BaseModel):
 
 
 def load_catalog_config(path: str | Path) -> CatalogConfig:
-    return CatalogConfig.model_validate(load_yaml_mapping(path))
+    """Read the config; ``${VAR}`` in ``relax.mlip`` is expanded, its paths follow the file."""
+    from matsim_agents.backends.mlip.config import expand_mlip_block
+
+    path = Path(path).expanduser().resolve()
+    data = load_yaml_mapping(path)
+    vars_block = data.pop("vars", None)
+    relax = data.get("relax")
+    if isinstance(relax, dict) and isinstance(relax.get("mlip"), dict):
+        relax["mlip"] = expand_mlip_block(relax["mlip"], path, vars_block)
+    return CatalogConfig.model_validate(data)
 
 
 def plan_catalog(config: CatalogConfig) -> dict[str, Any]:
@@ -101,6 +111,9 @@ def generate_catalog(config: CatalogConfig, out_dir: str | Path) -> Path:
     build = build_catalog(config.catalog)
     (out / "structures").mkdir(parents=True, exist_ok=True)
     parent = build.parent.copy()
+    # Catalog structures carry parent-index atom_ids; the parent must too, so it can serve as
+    # a prepared endpoint (for example the final state of a Frenkel recombination).
+    parent.set_array("atom_id", np.arange(len(parent), dtype=np.int64))
     ase_write(out / "parent.extxyz", parent, format="extxyz")
     for atoms, entry in build.entries:
         ase_write(out / "structures" / f"{entry.entry_id}.extxyz", atoms, format="extxyz")
@@ -203,7 +216,7 @@ def relax_catalog(config: CatalogConfig, out_dir: str | Path, *, calculators: An
 
     if config.relax is None:
         raise ValueError("the config has no relax block")
-    out = Path(out_dir)
+    out = Path(out_dir).resolve()  # the backend returns absolute output paths
     manifest = read_manifest(out)
     spec = config.relax
     cache = calculators if calculators is not None else CalculatorCache()

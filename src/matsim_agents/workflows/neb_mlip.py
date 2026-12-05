@@ -137,11 +137,30 @@ class NebMlipConfig(_Model):
 
 
 def load_neb_mlip_config(path: str | Path) -> NebMlipConfig:
-    path = Path(path)
-    config = NebMlipConfig.model_validate(load_yaml_mapping(path))
+    """Read the config; ``${VAR}`` in ``mlip`` is expanded and relative paths follow the file."""
+    from matsim_agents.backends.mlip.config import expand_mlip_block
+
+    path = Path(path).expanduser().resolve()
+    data = load_yaml_mapping(path)
+    vars_block = data.pop("vars", None)
+    if isinstance(data.get("mlip"), dict):
+        data["mlip"] = expand_mlip_block(data["mlip"], path, vars_block)
+    config = NebMlipConfig.model_validate(data)
+    base = path.parent
     if config.catalog is not None and not config.catalog.is_absolute():
-        config = config.model_copy(update={"catalog": (path.parent / config.catalog).resolve()})
-    return config
+        config = config.model_copy(update={"catalog": (base / config.catalog).resolve()})
+    transitions = []
+    for spec in config.transitions:
+        if spec.structures is not None:
+            s = spec.structures
+            ends = {
+                name: ref.model_copy(update={"path": (base / ref.path).resolve()})
+                for name, ref in (("initial", s.initial), ("final", s.final))
+                if ref.path is not None and not ref.path.is_absolute()
+            }
+            spec = spec.model_copy(update={"structures": s.model_copy(update=ends)})
+        transitions.append(spec)
+    return config.model_copy(update={"transitions": tuple(transitions)})
 
 
 # ------------------------------------------------------------------ resolution #
@@ -154,6 +173,9 @@ _DEFAULT_HOP_MECHANISM = {
     "gas_vacancy_complex": "he_vacancy_hop",
     "vacancy": "vacancy_hop",
 }
+# Families whose default applies only to a non-host mover; a host atom hopping into the
+# vacancy is an ordinary vacancy hop.
+_HOST_MOVER_MECHANISM = {"solute_vacancy": "vacancy_hop"}
 
 
 @dataclass
@@ -170,6 +192,12 @@ class _Catalog:
 
     def atoms(self, entry: dict[str, Any]) -> Atoms:
         return ase_read(self.root / entry["path"])
+
+    @property
+    def host(self) -> str:
+        """The majority species of the parent."""
+        symbols = self.parent.get_chemical_symbols()
+        return max(sorted(set(symbols)), key=symbols.count)
 
 
 def _open_catalog(config: NebMlipConfig) -> _Catalog | None:
@@ -257,9 +285,20 @@ def _expand(
     hop = spec.hop or spec.hops
     entry = cat.entry(hop.entry)
     atoms = cat.atoms(entry)
-    kind = spec.mechanism or _DEFAULT_HOP_MECHANISM.get(entry["family"])
-    if kind is None:
-        raise ValueError(f"family {entry['family']!r} has no default hop mechanism; name one")
+    family = entry["family"]
+    if spec.mechanism is None and family not in _DEFAULT_HOP_MECHANISM:
+        raise ValueError(f"family {family!r} has no default hop mechanism; name one")
+    symbols = dict(
+        zip(atoms.get_array("atom_id").tolist(), atoms.get_chemical_symbols(), strict=True)
+    )
+
+    def kind_for(mover: int) -> str:
+        if spec.mechanism is not None:
+            return spec.mechanism
+        if family in _HOST_MOVER_MECHANISM and symbols.get(mover) == cat.host:
+            return _HOST_MOVER_MECHANISM[family]
+        return _DEFAULT_HOP_MECHANISM[family]
+
     nn = float(np.sort(cat.parent.get_all_distances(mic=True)[0])[1])
     if spec.hop is not None:
         pair = generate_hop_into_vacancy(
@@ -267,7 +306,7 @@ def _expand(
             cat.parent,
             mover_atom_id=spec.hop.mover_atom_id,
             into_site=spec.hop.into_site,
-            kind=kind,
+            kind=kind_for(spec.hop.mover_atom_id),
             parent_id=parent_id,
             defect_type=entry["neb_defect_type"],
             initial_state=entry["entry_id"],
@@ -289,7 +328,7 @@ def _expand(
                 cat.parent,
                 mover_atom_id=int(ids[k]),
                 into_site=site,
-                kind=kind,
+                kind=kind_for(int(ids[k])),
                 parent_id=parent_id,
                 defect_type=entry["neb_defect_type"],
                 initial_state=entry["entry_id"],
@@ -365,6 +404,9 @@ def run_neb_mlip(config: NebMlipConfig, out_dir: str | Path) -> Path:
     from matsim_agents.workflows.active_learning.neb_sampler import sample_neb_candidates
 
     out = Path(out_dir)
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        # build-network scans every record below the directory; stale ones would be used.
+        raise NebMlipError(f"output directory {out} is not empty; give a new one")
     pairs = build_transitions(config)
     model_id = _model_identifier(config.mlip)
     calculator = make_mlip_calculator(config.mlip)

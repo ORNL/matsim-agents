@@ -205,6 +205,17 @@ def _resume_single_head_model(model, state_dict, newhead, *, ft_repo, freeze_mod
     return model
 
 
+def _split_training_only(graphs, supplement_graphs, val_fraction, seed):
+    """Random hold-out over the subset graphs; ``supplement_graphs`` join the train split only.
+
+    Splitting after appending supplements would let ``supplement_repeat`` copies of one
+    structure land in both splits and contaminate the validation loss that selects the best
+    checkpoint.
+    """
+    train_graphs, val_graphs = _split(graphs, val_fraction, seed)
+    return list(train_graphs) + list(supplement_graphs), val_graphs
+
+
 def _frame_conditioning(frames, charge: float, spin: float, *, per_frame: bool):
     """The one ``(charge, spin)`` the frames were labelled with.
 
@@ -746,6 +757,9 @@ def finetune_hydragnn_newhead(
     )
     charge, spin = conditioning
     supplement_record = None
+    # Kept apart from ``frames``: supplement frames (and their repeats) are training-only and
+    # never enter the random validation hold-out.
+    extra_frames = []
     if supplement_datasets:
         if energy_labels != "pretraining" or supplement_offsets is None:
             raise ValueError("supplement datasets need pretraining labels and an offsets record")
@@ -763,7 +777,6 @@ def finetune_hydragnn_newhead(
             conditioning,
             repeat=supplement_repeat,
         )
-        frames = list(frames) + extra_frames
         supplement_record = {
             "datasets": [
                 {"path": str(Path(p).resolve()), "sha256": sha256_file(p)}
@@ -900,17 +913,30 @@ def finetune_hydragnn_newhead(
     magnetic = magnetic_features is not None
     if magnetic:
         check_training_moments(
-            [*frames, *(validation_frames or [])], magnetic_features, magnetic_induced_tolerance
+            [*frames, *extra_frames, *(validation_frames or [])],
+            magnetic_features,
+            magnetic_induced_tolerance,
         )
     graphs = [
         _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
         for a in frames
     ]
     graphs = [g for g in graphs if g is not None]
-    if len(graphs) < 2:
-        raise ValueError(f"Only {len(graphs)} usable frames (need >=2 with energy+forces).")
+    supplement_graphs = [
+        g
+        for g in (
+            _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
+            for a in extra_frames
+        )
+        if g is not None
+    ]
+    if len(graphs) + len(supplement_graphs) < 2:
+        raise ValueError(
+            f"Only {len(graphs) + len(supplement_graphs)} usable frames "
+            "(need >=2 with energy+forces)."
+        )
     if validation_frames is not None:
-        train_graphs = graphs
+        train_graphs = graphs + supplement_graphs
         val_graphs = [
             g
             for g in (
@@ -920,7 +946,9 @@ def finetune_hydragnn_newhead(
             if g is not None
         ]
     else:
-        train_graphs, val_graphs = _split(graphs, val_fraction, seed)
+        train_graphs, val_graphs = _split_training_only(
+            graphs, supplement_graphs, val_fraction, seed
+        )
     log.info("Graphs: %d train / %d val", len(train_graphs), len(val_graphs))
 
     # Force/energy normalisation scales (train split only); 1.0 disables it.

@@ -148,3 +148,96 @@ def test_cli_dry_run(catalog, tmp_path):
     result = CliRunner().invoke(app, ["neb", "mlip", str(path)])
     assert result.exit_code == 0, result.output
     assert "dry" in result.output.lower()
+
+
+def test_solute_vacancy_hops_type_each_mover(tmp_path):
+    """The solute exchanges with the vacancy; a host atom moving in is a plain vacancy hop."""
+    spec = CatalogSpec(
+        host="Cu", lattice_parameter_A=2.9, supercell=3, solutes=["Ni"], solute_vacancy={}
+    )
+    generate_catalog(CatalogConfig(catalog=spec), tmp_path)
+    entry = next(
+        e for e in json.loads((tmp_path / "manifest.json").read_text())["entries"]
+        if e["family"] == "solute_vacancy"
+    )  # fmt: skip
+    pairs = build_transitions(
+        _config(tmp_path, [{"label": "sv", "hops": {"entry": entry["label"], "max_hops": 20}}])
+    )
+    kinds = {}
+    for _, pair in pairs:
+        (mover,) = pair.transition.mechanism.moving_atom_ids
+        index = list(pair.initial.get_array("atom_id")).index(mover)
+        kinds.setdefault(pair.initial.get_chemical_symbols()[index], set()).add(
+            pair.transition.mechanism.kind
+        )
+    assert kinds == {"Ni": {"solute_vacancy_exchange"}, "Cu": {"vacancy_hop"}}
+
+
+def test_run_refuses_a_non_empty_output_directory(catalog, tmp_path, monkeypatch):
+    stand_in_mlip(monkeypatch)
+    out = tmp_path / "out"
+    (out / "old").mkdir(parents=True)
+    (out / "old" / neb_mlip.RECORD_NAME).write_text("{}")
+    cfg = _config(catalog, [{"label": "v", "hops": {"entry": "V1", "max_hops": 1}}])
+    with pytest.raises(NebMlipError, match="not empty"):
+        run_neb_mlip(cfg, out)
+
+
+def test_loader_expands_mlip_and_resolves_paths_against_the_file(catalog, tmp_path, monkeypatch):
+    from matsim_agents.workflows.neb_mlip import load_neb_mlip_config
+
+    monkeypatch.setenv("NEB_TEST_LOGDIR", str(tmp_path / "weights"))
+    monkeypatch.chdir(tmp_path)
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir()
+    write(config_dir / "a.extxyz", read(catalog / "parent.extxyz"))
+    path = config_dir / "neb.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "mlip": {
+                    "backend": "hydragnn",
+                    "logdir": "${NEB_TEST_LOGDIR}",
+                    "hydragnn_root": "${ROOT_DIR}",
+                    "inference_head": "OMat24",
+                },
+                "vars": {"ROOT_DIR": "src-tree"},
+                "catalog": str(catalog),
+                "transitions": [
+                    {
+                        "label": "s",
+                        "mechanism": "vacancy_hop",
+                        "structures": {"initial": {"path": "a.extxyz"}, "final": {"entry": "V1"}},
+                    }
+                ],
+            }
+        )
+    )
+    cfg = load_neb_mlip_config(path)
+    assert cfg.mlip["logdir"] == str(tmp_path / "weights")
+    assert cfg.mlip["hydragnn_root"] == str(config_dir / "src-tree")
+    assert cfg.transitions[0].structures.initial.path == config_dir / "a.extxyz"
+
+
+def test_parent_is_a_prepared_frenkel_recombination_endpoint(tmp_path):
+    spec = CatalogSpec(host="Cu", lattice_parameter_A=2.9, supercell=3, vi_pairs={})
+    generate_catalog(CatalogConfig(catalog=spec), tmp_path)
+    entry = next(
+        e for e in json.loads((tmp_path / "manifest.json").read_text())["entries"]
+        if e["family"] == "vi_pair"
+    )  # fmt: skip
+    cfg = _config(
+        tmp_path,
+        [
+            {
+                "label": "rec",
+                "mechanism": "frenkel_recombination",
+                "structures": {
+                    "initial": {"entry": entry["label"]},
+                    "final": {"path": str(tmp_path / "parent.extxyz"), "state": "pristine"},
+                },
+            }
+        ],
+    )
+    ((_, pair),) = build_transitions(cfg)
+    assert pair.transition.final.defect_config_id == "pristine"

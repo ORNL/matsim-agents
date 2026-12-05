@@ -9,7 +9,12 @@ from collections import Counter
 from dataclasses import dataclass
 
 from matsim_agents.science.kinetics.contracts import DefectState, TransitionEvent
-from matsim_agents.science.kinetics.graph import TransitionNetwork, state_id, transition_id
+from matsim_agents.science.kinetics.graph import (
+    NetworkError,
+    TransitionNetwork,
+    state_id,
+    transition_id,
+)
 from matsim_agents.science.neb.contracts import NebEndpoint, NebTransition
 
 
@@ -101,7 +106,12 @@ def state_from_endpoint(endpoint: NebEndpoint, *, absorbing_kind: str | None = N
 
 
 def _event(
-    transition: NebTransition, source: DefectState, target: DefectState, *, reverse: bool
+    transition: NebTransition,
+    source: DefectState,
+    target: DefectState,
+    *,
+    reverse: bool,
+    extra: dict[str, str] | None = None,
 ) -> TransitionEvent:
     kind = transition.mechanism.kind
     atoms = tuple(transition.mechanism.moving_atom_ids)
@@ -115,25 +125,60 @@ def _event(
             "neb_transition_id": transition.transition_id,
             "direction": "reverse" if reverse else "forward",
             **{str(k): str(v) for k, v in transition.mechanism.parameters.items()},
+            **(extra or {}),
         },
     )
 
 
+def _structure(state: DefectState) -> dict:
+    data = state.model_dump(exclude={"provenance", "atom_ids"})
+    data["atom_ids"] = None if state.atom_ids is None else sorted(state.atom_ids)
+    return data
+
+
+def _canonical(network: TransitionNetwork, state: DefectState) -> DefectState:
+    """The stored state of the same identity, after checking it is structurally the same."""
+    known = next((s for s in network.states if s.state_id == state.state_id), None)
+    if known is None:
+        return state
+    if _structure(known) != _structure(state):
+        raise NetworkError(
+            f"state {state.state_id!r} already exists with a different structure "
+            "(atoms, species, defect type or absorbing kind)"
+        )
+    return known
+
+
 def add_candidate_transition(
-    network: TransitionNetwork, transition: NebTransition, *, add_reverse: bool = True
+    network: TransitionNetwork,
+    transition: NebTransition,
+    *,
+    add_reverse: bool = True,
+    reuse_states: bool = False,
 ) -> tuple[TransitionEvent, ...]:
     """Add the endpoint states and a candidate event (plus its reverse where physical).
 
     The registered mechanism decides reversibility and the absorbing kind of the target.
+    With ``reuse_states`` an endpoint whose state already exists joins that canonical state
+    when the two agree in everything but provenance (independently relaxed geometries of
+    the same configuration); the record's own endpoint fingerprints go into the event
+    provenance instead. A structural disagreement is still rejected.
     """
     mechanism = get_mechanism(transition.mechanism.kind)
     source = state_from_endpoint(transition.initial)
     target = state_from_endpoint(transition.final, absorbing_kind=mechanism.absorbing_kind)
+    extra: dict[str, str] | None = None
+    if reuse_states:
+        source, target = _canonical(network, source), _canonical(network, target)
+        extra = {
+            "initial_geometry_fingerprint": transition.initial.geometry_fingerprint,
+            "final_geometry_fingerprint": transition.final.geometry_fingerprint,
+        }
     network.add_state(source)
     network.add_state(target)
-    events = [_event(transition, source, target, reverse=False)]
+    events = [_event(transition, source, target, reverse=False, extra=extra)]
     if add_reverse and mechanism.reversible:
-        events.append(_event(transition, target, source, reverse=True))
+        events.append(_event(transition, target, source, reverse=True, extra=extra))
     for event in events:
         network.add_transition(event)
     return tuple(events)

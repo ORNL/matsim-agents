@@ -6,6 +6,7 @@ is still missing for kinetics: barrier evidence, attempt frequencies, reachabili
 
 from __future__ import annotations
 
+import math
 from collections import deque
 
 from pydantic import BaseModel, ConfigDict
@@ -36,8 +37,17 @@ class NetworkReport(BaseModel):
     issues: tuple[str, ...]
 
 
-def validate_network(network: TransitionNetwork, initial_state_id: str) -> NetworkReport:
-    """Summarise evidence coverage and reachability from ``initial_state_id``."""
+def validate_network(
+    network: TransitionNetwork,
+    initial_state_id: str,
+    *,
+    fallback_attempt_frequency_hz: float | None = None,
+) -> NetworkReport:
+    """Summarise evidence coverage and reachability from ``initial_state_id``.
+
+    ``fallback_attempt_frequency_hz`` (exploratory KMC only) stands in for missing attempt
+    frequencies in ``ready_for_exploratory_kmc``; the missing ones are still listed.
+    """
     network.state(initial_state_id)
     events = network.events
     states = network.states
@@ -74,7 +84,13 @@ def validate_network(network: TransitionNetwork, initial_state_id: str) -> Netwo
     reachable_events = [e for e in events if e.source_id in seen]
     reach_qualified = all(e.qualification == "qualified" for e in reachable_events)
     reach_barriers = all(e.barrier_eV is not None for e in reachable_events)
-    reach_freq = all(e.attempt_frequency_hz is not None for e in reachable_events)
+    # Only a usable fallback (positive and finite, as the rate expression requires) counts.
+    fallback_ok = (
+        fallback_attempt_frequency_hz is not None
+        and math.isfinite(fallback_attempt_frequency_hz)
+        and fallback_attempt_frequency_hz > 0
+    )
+    reach_freq = fallback_ok or all(e.attempt_frequency_hz is not None for e in reachable_events)
     runnable = bool(reachable_events)
 
     issues: list[str] = []

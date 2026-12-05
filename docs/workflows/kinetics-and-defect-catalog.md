@@ -59,14 +59,18 @@ max_steps, relax_endpoints, ...}`, `transitions[]`. Each transition has a `label
 `hop{entry,mover_atom_id,into_site}`, `hops{entry,max_hops}` (all first-neighbour hops into
 vacant sites) or `dumbbell{entry,atom_ids,new_axis,centre_shift}`. Endpoints are relaxed, then a
 climbing-image NEB runs; one failure is recorded and the others continue. Output:
-`DIR/<label>/neb-mlip-record.json` and `DIR/summary.json`. States are identified by declared
-labels (`defect_config_id`), so relaxed hops chain into one network.
+`DIR/<label>/neb-mlip-record.json` and `DIR/summary.json`; `DIR` must be new or empty. `${VAR}`
+in `mlip` is expanded (environment, then `vars:`) and relative paths resolve against the config
+file. Without a `mechanism`, a solute-vacancy hop is `solute_vacancy_exchange` for the solute and
+`vacancy_hop` for a host atom. States are identified by declared labels (`defect_config_id`), so
+relaxed hops chain into one network.
 
 ## 3. `kinetics build-network CONFIG.yaml --out network.json`
 
 Config: `network_id`, `records` (files or directories), `attempt_frequency_hz`,
-`prefactor_note`, and optionally `vibrations` / `vibrations_file`. Uses `add_candidate_transition` and `attach_neb_result`; skipped records are
-reported. `kinetics validate NETWORK --initial-state X` reports evidence coverage and reachability.
+`prefactor_note`, and optionally `vibrations` / `vibrations_file`. Uses `add_candidate_transition` and `attach_neb_result`; a skipped record
+adds nothing and is reported. Records that share a state keep the first one's geometry; each
+event records its own endpoint fingerprints. `kinetics validate NETWORK --initial-state X` reports evidence coverage and reachability.
 
 Prefactors. By default an event carries the fixed `attempt_frequency_hz` (an assumption). If
 `vibrations` (inline) or `vibrations_file` (YAML/JSON list, or mapping with `transitions`) gives,
@@ -84,7 +88,8 @@ anharmonicity; the barrier is still an MLIP NEB value and the result stays explo
 ## 4. `kinetics kmc CONFIG.yaml --out DIR`
 
 Config: `network`, `initial_state` (a catalog `entry_id`), `temperatures_K`, `n_trajectories`, `seeds`, `horizon_s`,
-`max_events`, `require` (`exploratory` default). `require: qualified` is refused unless the network
+`max_events`, `require` (`exploratory` default), `fallback_attempt_frequency_hz` (exploratory
+only; stands in for missing attempt frequencies). `require: qualified` is refused unless the network
 validation reports qualified evidence. Output: `ensemble-T<T>-seed<s>.json` per run and
 `summary.json` with first-passage rates and an Arrhenius fit (a fit of first-passage rate, not a
 single barrier). Censored runs bias first-passage statistics and are flagged.

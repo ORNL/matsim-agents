@@ -155,7 +155,12 @@ def _freqs_thz(ph, kpts_scaled):
 
 
 def _mp_mesh(n: int):
-    g = (np.arange(n) + 0.5) / n - 0.5  # Gamma-free, centred
+    # Shifted by half a step and wrapped into [-0.5, 0.5): Gamma-free for odd and even n
+    # ((k + 1/2) / n is never an integer), so no acoustic zero mode reaches the QHA.
+    if n < 1:
+        raise ValueError(f"mesh size must be >= 1; got {n}")
+    g = (np.arange(n) + 0.5) / n
+    g -= np.round(g)
     return np.array([[x, y, z] for x in g for y in g for z in g])
 
 
