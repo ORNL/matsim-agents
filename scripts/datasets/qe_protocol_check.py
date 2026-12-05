@@ -1,4 +1,4 @@
-"""Two cheap QE checks that fix the one DFT protocol used for every label.
+"""Three cheap QE checks that fix the one DFT protocol used for every label.
 
 1. Cutoff: stress and C_ij of a 2-atom cell at two cutoff pairs (80/960 Ry of the near-equilibrium
    labels vs 100/1200 Ry of the engine campaign).
@@ -17,6 +17,14 @@
     qe_protocol_check.py magnetism-run --element Cr --qe-config qe.yaml \
         --workdir DIR/mag [--gpu ...]
     qe_protocol_check.py magnetism-report --workdir DIR/mag --out DIR/mag.json
+
+3. Magnetism of one alloy frame: the same frame non-magnetic, with parallel and with alternating
+   starting moments on one element (default Cr). One state per call, so the states can run on
+   separate GPUs at once:
+
+    qe_protocol_check.py alloy-magnetism-run --structures S.extxyz --frame-id ID --state fm \
+        --qe-config qe.yaml --workdir DIR/alloy-mag [--gpu ...]
+    qe_protocol_check.py alloy-magnetism-report --workdir DIR/alloy-mag --out DIR/alloy-mag.json
 
 Both reports apply the stated tolerances and exit 1 when exceeded; the tolerances are arguments.
 """
@@ -249,6 +257,105 @@ def magnetism_report(args) -> int:
     return 0 if rep["verdict"] == "NM_ACCEPTABLE" else 1
 
 
+ALLOY_MAG_STATES = ("nm", "fm", "alt")
+
+
+def alloy_magnetic_config(atoms, frame_id, state, element, magnitude):
+    """``fm``: parallel moments on every ``element`` atom; ``alt``: signs alternating in atom order.
+
+    Other species start at zero. ``nm`` returns None (spin-unpolarized, as the labels).
+    """
+    from matsim_agents.science.magnetism.generators import custom_collinear
+
+    if state == "nm":
+        return None
+    ids = [int(i) for i in atoms.arrays["atom_id"]]
+    sel = [i for i, s in zip(ids, atoms.get_chemical_symbols(), strict=True) if s == element]
+    if not sel:
+        raise SystemExit(f"{frame_id} has no {element}")
+    if state == "alt" and len(sel) < 2:
+        raise SystemExit(f"{frame_id}: alternating moments need two {element} atoms")
+    sign = {i: (1 if state == "fm" or k % 2 == 0 else -1) for k, i in enumerate(sel)}
+    moments = {i: magnitude * sign.get(i, 0) for i in ids}
+    cfg = custom_collinear(atoms, f"{frame_id}-{state}", moments, config_id=f"{frame_id}-{state}")
+    return cfg.model_copy(update={"qe_starting_magnetization": cfg.initial_moments_muB})
+
+
+def alloy_magnetism_run(args) -> int:
+    from ase.io import read
+
+    from matsim_agents.backends.dft.base import DFTJobSpec
+    from matsim_agents.backends.dft.config import QEBackendConfig
+    from matsim_agents.backends.dft.qe import QEBackend
+    from matsim_agents.core.yamlio import load_yaml_mapping
+
+    frames = [f for f in read(args.structures, index=":", format="extxyz")
+              if f.info.get("frame_id") == args.frame_id]  # fmt: skip
+    if len(frames) != 1:
+        raise SystemExit(f"{args.frame_id}: found {len(frames)} frames")
+    atoms = frames[0]
+    atoms.new_array("atom_id", np.arange(len(atoms)))
+    cfg = QEBackendConfig(**load_yaml_mapping(args.qe_config))
+    cfg = cfg.model_copy(update={"kpts": nq._frame_kpts(atoms)})
+    wd = Path(args.workdir) / args.state
+    done = wd / "result.json"
+    if done.exists() and json.loads(done.read_text()).get("converged"):
+        return 0
+    mag = alloy_magnetic_config(atoms, args.frame_id, args.state, args.element,
+                                args.starting_magnetization)  # fmt: skip
+    res = QEBackend(cfg).run_one(
+        DFTJobSpec(
+            job_id=f"{args.frame_id}-{args.state}",
+            atoms=atoms.copy(),
+            work_dir=str(wd),
+            launch=nq._launch(0, args),
+            magnetic_config=mag,
+        )
+    )
+    rec = {
+        "frame_id": args.frame_id,
+        "state": args.state,
+        "element": args.element,
+        "converged": bool(res.converged),
+        "energy_eV": res.energy_eV,
+        "natoms": len(atoms),
+        "formula": atoms.get_chemical_formula(),
+        "notes": res.notes,
+    }
+    wd.mkdir(parents=True, exist_ok=True)
+    done.write_text(json.dumps(rec) + "\n")
+    print(f"[alloy-magnetism] {args.state} converged={res.converged} E={res.energy_eV}", flush=True)
+    return 0 if res.converged else 1
+
+
+def alloy_magnetism_summary(records: list[dict], tol_meV: float) -> dict:
+    """Lowest spin-polarized state minus non-magnetic, per atom of the whole cell."""
+    e = {r["state"]: r["energy_eV"] / r["natoms"] for r in records
+         if r.get("converged") and r.get("energy_eV") is not None}  # fmt: skip
+    rows = {s: 1e3 * (e[s] - e["nm"]) for s in ("fm", "alt") if s in e and "nm" in e}
+    if "nm" not in e or not rows:
+        return {"dE_meV_per_atom": rows, "verdict": "INCOMPLETE",
+                "reason": "need nm and at least one converged spin-polarized state"}  # fmt: skip
+    gain = min(rows.values())
+    return {
+        "frame_id": records[0].get("frame_id"),
+        "formula": records[0].get("formula"),
+        "dE_meV_per_atom": rows,
+        "minimum_dE_meV_per_atom": gain,
+        "tolerance_meV_per_atom": tol_meV,
+        "verdict": "MAGNETISM_MATTERS" if gain < -tol_meV else "NM_ACCEPTABLE",
+        "note": "energy per atom of the whole cell; negative: spin-polarized is lower",
+    }
+
+
+def alloy_magnetism_report(args) -> int:
+    recs = [json.loads(p.read_text()) for p in sorted(Path(args.workdir).glob("*/result.json"))]
+    rep = alloy_magnetism_summary(recs, args.tol_meV)
+    Path(args.out).write_text(json.dumps(rep, indent=1) + "\n")
+    print(json.dumps(rep, indent=1))
+    return 0 if rep["verdict"] == "NM_ACCEPTABLE" else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -290,8 +397,34 @@ def main(argv=None) -> int:
         help="AFM gain (meV/atom) above which NM labels are not acceptable",
     )
     m.add_argument("--out", required=True)
+    ar = sub.add_parser("alloy-magnetism-run")
+    ar.add_argument("--structures", required=True)
+    ar.add_argument("--frame-id", required=True)
+    ar.add_argument("--state", choices=ALLOY_MAG_STATES, required=True)
+    ar.add_argument("--element", default="Cr")
+    ar.add_argument("--starting-magnetization", type=float, default=0.1,
+                    help="QE starting_magnetization of the element (valence fraction)")  # fmt: skip
+    ar.add_argument("--qe-config", required=True)
+    ar.add_argument("--workdir", required=True)
+    ar.add_argument("--ranks", type=int, default=16)
+    ar.add_argument("--threads", type=int, default=1)
+    ar.add_argument("--gpu", action="store_true")
+    ar.add_argument("--gpus-per-slot", type=int, default=1)
+    ar.add_argument("--device-offset", type=int, default=0)
+    ar.add_argument("--node-devices", type=int, default=8)
+    am = sub.add_parser("alloy-magnetism-report")
+    am.add_argument("--workdir", required=True)
+    am.add_argument(
+        "--tol-meV",
+        type=float,
+        default=1.0,
+        help="gain (meV/atom of the cell) above which NM labels are not acceptable",
+    )
+    am.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     return {
+        "alloy-magnetism-run": alloy_magnetism_run,
+        "alloy-magnetism-report": alloy_magnetism_report,
         "cutoff-build": cutoff_build,
         "cutoff-compare": cutoff_compare,
         "magnetism-run": magnetism_run,

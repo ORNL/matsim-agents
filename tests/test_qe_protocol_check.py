@@ -139,3 +139,51 @@ def test_afm_configuration_writes_qe_starting_magnetization():
     cfg = pc.afm_config(atoms, "Cr", a, 0.1)
     types = build_magnetic_types(atoms, cfg, {"Cr": "Cr.upf"})
     assert sorted(round(float(t.starting_magnetization), 3) for t in types.types) == [-0.1, 0.1]
+
+
+def _alloy_cell():
+    from ase.build import bulk
+
+    atoms = bulk("W", "bcc", a=3.16, cubic=True).repeat((3, 3, 3))
+    atoms.symbols[[0, 7, 20]] = "Cr"
+    atoms.symbols[[3]] = "V"
+    atoms.new_array("atom_id", np.arange(len(atoms)))
+    return atoms
+
+
+def test_alloy_magnetic_configs_put_moments_on_the_element_only():
+    from matsim_agents.backends.dft.qe_magnetic import build_magnetic_types
+
+    atoms = _alloy_cell()
+    assert pc.alloy_magnetic_config(atoms, "f", "nm", "Cr", 0.1) is None
+    pp = {"W": "W.upf", "Cr": "Cr.upf", "V": "V.upf"}
+    for state, signs in (("fm", [1, 1, 1]), ("alt", [1, -1, 1])):
+        cfg = pc.alloy_magnetic_config(atoms, "f", state, "Cr", 0.1)
+        m = np.asarray(cfg.initial_moments_muB)
+        cr = np.array(atoms.get_chemical_symbols()) == "Cr"
+        assert np.allclose(m[cr], 0.1 * np.array(signs))
+        assert np.all(m[~cr] == 0)
+        types = build_magnetic_types(atoms, cfg, pp)
+        got = sorted(round(float(t.starting_magnetization), 3) for t in types.types)
+        assert min(got) == (-0.1 if state == "alt" else 0.0) and max(got) == 0.1
+
+
+def test_alloy_magnetic_config_refuses_a_frame_without_the_element():
+    atoms = _alloy_cell()
+    with pytest.raises(SystemExit):
+        pc.alloy_magnetic_config(atoms, "f", "fm", "Fe", 0.1)
+
+
+def test_alloy_magnetism_summary():
+    def rec(state, e, ok=True):
+        return {"frame_id": "f", "formula": "x", "state": state, "converged": ok,
+                "energy_eV": 54 * e, "natoms": 54}  # fmt: skip
+
+    rep = pc.alloy_magnetism_summary([rec("nm", -10.0), rec("fm", -10.0005),
+                                      rec("alt", -10.002)], 1.0)  # fmt: skip
+    assert rep["verdict"] == "MAGNETISM_MATTERS"
+    assert rep["minimum_dE_meV_per_atom"] == pytest.approx(-2.0)
+    rep = pc.alloy_magnetism_summary([rec("nm", -10.0), rec("fm", -10.0002)], 1.0)
+    assert rep["verdict"] == "NM_ACCEPTABLE"
+    rep = pc.alloy_magnetism_summary([rec("nm", -10.0), rec("fm", -11.0, ok=False)], 1.0)
+    assert rep["verdict"] == "INCOMPLETE"  # an unconverged state is never used
