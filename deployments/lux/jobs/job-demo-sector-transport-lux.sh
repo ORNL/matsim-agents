@@ -2,10 +2,10 @@
 #SBATCH -J demo-sector-mc
 #SBATCH -o %x-%A_%a.out
 #SBATCH -e %x-%A_%a.err
-#SBATCH -t 04:00:00
+#SBATCH -t 01:00:00
 #SBATCH -N 1
 #SBATCH -n 1
-#SBATCH -c 4
+#SBATCH --gpus=1   # Lux only schedules GPU slices; custom -c is refused (OpenMC runs on the CPU)
 #SBATCH -p batch
 #SBATCH --array=1-32
 # =============================================================================
