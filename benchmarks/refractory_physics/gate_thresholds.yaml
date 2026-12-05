@@ -1,0 +1,6 @@
+# Held-out limits of the model record (src/matsim_agents/backends/mlip/gate.py). The physics
+# limits against PBE (a, B, Cij, phonons, QHA, Cr handling) live in gate.yaml and are applied by
+# scripts/diagnostics/mlip_qualification_gate.py. PROPOSED defaults; review before trusting a pass.
+held_out:                   # OMat24 test split, after the mean energy shift
+  energy_mae_eV_per_atom: 0.03
+  force_mae_eV_per_A: 0.10
