@@ -244,6 +244,28 @@ def test_driver_reuses_a_finished_relaxation_with_the_same_input(tmp_path, monke
     assert len(runs) == 3  # changed input: rerun
 
 
+def test_driver_starts_in_an_existing_workdir_but_not_over_a_neb_stage(tmp_path, monkeypatch):
+    driver = _driver()
+    work = tmp_path / "w"
+    (work / "unit-vc-relax").mkdir(parents=True)  # a relaxation from an earlier job
+    argv = ["--workdir", str(work), "--pseudo-dir", ".", "--pseudo-file", "W.upf",
+            "--pw-bin", "pw.x", "--neb-bin", "neb.x", "--pw-launcher", "x",
+            "--neb-launcher", "x", "--element", "W", "--structure", "bcc"]  # fmt: skip
+
+    class Reached(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Reached
+
+    monkeypatch.setattr(driver, "_relax", stop)
+    with pytest.raises(Reached):  # past the work-dir check, into the first relaxation
+        driver.main(argv)
+    (work / "neb").mkdir()
+    with pytest.raises(SystemExit, match="--resume"):
+        driver.main(argv)
+
+
 @pytest.mark.parametrize("site", ["lux", "frontier"])
 def test_neb_job_gives_pw_relaxations_and_neb_k_point_pools(site):
     root = Path(__file__).resolve().parents[1] / "deployments" / site

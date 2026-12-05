@@ -214,7 +214,11 @@ def main(argv: list[str] | None = None) -> int:
     work = args.workdir
     if args.resume:
         return _resume(args)
-    work.mkdir(parents=True, exist_ok=False)
+    if (work / "neb").exists():
+        raise SystemExit(f"{work / 'neb'} exists: continue it with --resume")
+    # An existing work dir is fine: _relax reuses a relaxation whose pw.in is unchanged and whose
+    # pw.out finished converged, and reruns any other.
+    work.mkdir(parents=True, exist_ok=True)
     element = args.element
     pseudos = {element: args.pseudo_file}
     common = dict(

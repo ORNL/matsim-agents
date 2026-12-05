@@ -289,7 +289,7 @@ and none uses DFT+U.
 | smearing | Marzari–Vanderbilt, 0.01 Ry (0.136 eV) | Methfessel–Paxton, 0.1 eV (Byggmästar 2021, 2025; Zhao 2020; Zhang 2025); others not stated | the same width; MV cold smearing avoids MP's negative occupations |
 | k-points, production | 3×3×3 on the 1024-atom cells, ≈0.08 Å⁻¹ (2π included) | ≤0.15 Å⁻¹ (Byggmästar); 3³ on 128 atoms ≈0.17 Å⁻¹ (Zhao, Zhang 2026); 2³ on 128 atoms ≈0.25 Å⁻¹ (Zhang 2025) | denser than all of them |
 | k-points, 54-atom labels | 3×3×3 (≈0.22 Å⁻¹), plus a dense-mesh correction from reference unit cells at 18³ | as above | the raw mesh lies within the published range but is coarser than Byggmästar's 0.15 Å⁻¹. Byggmästar is the closest precedent, because it also produced MLIP reference data. The energy and stress correction described above brings the pure-element frames to the converged mesh; for the alloy it is an approximation (see below) |
-| spin | non-polarized | non-polarized (Byggmästar 2025, Zhao 2020, Zhang 2025); not stated elsewhere. Byggmästar 2025 found magnetic CrV only 10 meV/atom below non-magnetic; in Zhao 2020 the moment vanished in a spin-polarized test of VTaCrW | supported by the literature; checked directly for these cells by the Cr test (job 461651, pending) |
+| spin | non-polarized | non-polarized (Byggmästar 2025, Zhao 2020, Zhang 2025); not stated elsewhere. Byggmästar 2025 found magnetic CrV only 10 meV/atom below non-magnetic; in Zhao 2020 the moment vanished in a spin-polarized test of VTaCrW | supported by the literature for the dilute alloy. Not for pure Cr: the Cr test (job 461651) puts AFM bcc Cr 9.5 meV/atom below non-magnetic at a = 2.846 Å, above the 5 meV/atom tolerance (see open point 2) |
 | supercells | 54 atoms (labels); 1024 atoms (production) | 128-atom SQS/random cells (Zhao, Zhang 2025, Zhang 2026); 80–160 (Roy); 251 for interstitials (Byggmästar 2021) | 54 atoms is enough for training labels. Defect energies from the 54-atom gas and vacancy frames are not converged formation energies; the 1024-atom cells are used for those |
 | composition | W–Ta–Cr–V–Hf–Mo | W–Ta–Cr–V–Hf (El Atwani 2023) | Cr follows El Atwani 2023. A project email names Ti instead of Cr; this is not settled |
 
@@ -298,8 +298,27 @@ and none uses DFT+U.
 1. **Alloy k-point correction.** It assumes the mixture's k-point error is the
    composition-weighted error of the pure elements. A single 54-atom alloy cell at 4³ against
    3³-plus-correction would test this. The settings themselves would not change.
-2. **Magnetism of the Cr-containing cells.** Supported by the published tests above; job 461651
-   checks it for these cells.
+2. **Magnetism.** Job 461651 (`runs/validation-qe/cr-mag.json`; 2-atom bcc Cr, same QE
+   protocol, non-magnetic against antiferromagnetic):
+
+   | a (Å) | E_AFM − E_NM (meV/atom) |
+   |---|---|
+   | 2.732 | +0.1 |
+   | 2.789 | AFM SCF not converged |
+   | 2.846 | −9.5 |
+   | 2.903 | −33.6 |
+   | 2.960 | −74.0 |
+
+   At the scanned point nearest the non-magnetic minimum (2.846 Å), AFM is 9.5 meV/atom lower,
+   so the check reports `AFM_MATTERS` (tolerance 5 meV/atom) and exits 1; that exit is why Slurm
+   shows the job as FAILED. The gap grows with volume, so non-magnetic labels for pure Cr miss the
+   ground state and give it a lattice constant that is too small. This is a statement about pure
+   Cr. In the campaign cells Cr is 3 of 54 sites (5.6 %), and the published alloy tests (Byggmästar
+   2025, Zhao 2020) found moments that are small or vanish. Even if every Cr kept the pure-Cr
+   gain, the error would average about 0.5 meV/atom over the cell. It has not been measured in
+   an alloy cell: one spin-polarized 54-site alloy frame against its non-magnetic label would
+   settle it. Pure-Cr frames (validation W–Cr and Cr references) should be read with this
+   offset in mind.
 3. **Cutoff and k-mesh numbers.** Most of the studies report their cutoff and k-mesh as values,
    not as convergence tests. The comparison above therefore rests on our measured convergence
    (meV/atom and GPa), not on matching their raw values.
