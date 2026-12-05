@@ -153,12 +153,19 @@ def _mag_cells(element, a0):
         yield a, atoms
 
 
+def afm_config(atoms, element, a, polarization):
+    """Two-sublattice AFM with an explicit QE starting polarization (+/- per sublattice)."""
+    from matsim_agents.science.magnetism.generators import bcc_afm
+
+    afm = bcc_afm(atoms, f"{element}-a{a:.4f}", a, {element: polarization})
+    return afm.model_copy(update={"qe_starting_magnetization": afm.initial_moments_muB})
+
+
 def magnetism_run(args) -> int:
     from matsim_agents.backends.dft.base import DFTJobSpec
     from matsim_agents.backends.dft.config import QEBackendConfig
     from matsim_agents.backends.dft.qe import QEBackend
     from matsim_agents.core.yamlio import load_yaml_mapping
-    from matsim_agents.science.magnetism.generators import bcc_afm
 
     cfg = QEBackendConfig(**load_yaml_mapping(args.qe_config))
     work = Path(args.workdir)
@@ -170,7 +177,7 @@ def magnetism_run(args) -> int:
             if done.exists() and json.loads(done.read_text()).get("converged"):
                 continue
             mag = (
-                bcc_afm(atoms, f"{args.element}-a{a:.4f}", a, {args.element: args.moment})
+                afm_config(atoms, args.element, a, args.starting_magnetization)
                 if state == "afm"
                 else None
             )
@@ -259,7 +266,12 @@ def main(argv=None) -> int:
     r = sub.add_parser("magnetism-run")
     r.add_argument("--element", default="Cr")
     r.add_argument("--a", type=float, default=2.846, help="NM lattice constant to scan around")
-    r.add_argument("--moment", type=float, default=1.0, help="initial |moment| muB")
+    r.add_argument(
+        "--starting-magnetization",
+        type=float,
+        default=0.1,
+        help="QE starting_magnetization per sublattice (valence fraction; sign alternates)",
+    )
     r.add_argument("--qe-config", required=True)
     r.add_argument("--workdir", required=True)
     r.add_argument("--kspacing", type=float, default=0.11)

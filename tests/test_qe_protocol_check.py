@@ -130,3 +130,12 @@ def test_afm_configuration_builds():
     (a, atoms), *_ = list(pc._mag_cells("Cr", 2.846))
     cfg = bcc_afm(atoms, "t", a, {"Cr": 1.0})
     assert sorted(cfg.initial_moments_muB) == [-1.0, 1.0]
+
+
+def test_afm_configuration_writes_qe_starting_magnetization():
+    from matsim_agents.backends.dft.qe_magnetic import build_magnetic_types
+
+    (a, atoms), *_ = list(pc._mag_cells("Cr", 2.846))
+    cfg = pc.afm_config(atoms, "Cr", a, 0.1)
+    types = build_magnetic_types(atoms, cfg, {"Cr": "Cr.upf"})
+    assert sorted(round(float(t.starting_magnetization), 3) for t in types.types) == [-0.1, 0.1]
