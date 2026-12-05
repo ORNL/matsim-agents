@@ -269,3 +269,37 @@ before `pytest`. Without it, the venv's `adios2` wheel fails to import (`GLIBCXX
 found in the system libstdc++), and `test_hydragnn_node_sum_head.py` and
 `test_gpu_qualification.py` report 6 failures and 6 errors. With the module loaded they pass, and
 the rest of the suite passes either way (5577 passed, 21 skipped).
+
+## DFT settings against published studies (2026-12-04)
+
+The QE settings are fixed choices (above). This section compares them with the settings of 13
+published DFT studies of refractory multi-principal-element alloys and of H, He, Re and Os in
+W, WMoTaNbV and pure tungsten. The table of those studies was compiled by the project team and
+is not reproduced here. The figures below come from rows 1–7 (the concentrated refractory alloys):
+Byggmästar et al. 2021 and 2025, El Atwani et al. 2023, Zhao 2020, Roy et al. 2022,
+Zhang et al. 2026 (preprint) and Zhang et al. 2025. All 13 use VASP with PBE (PW91 in one),
+and none uses DFT+U.
+
+| setting | this work | published range | assessment |
+|---|---|---|---|
+| functional | PBE | PBE in 12 of 13, PW91 in 1 | same as the field |
+| Hubbard U | none | none in any of the 13 | same |
+| semicore | pslibrary spn (spnl for V): s and p semicore in valence | `_pv`/`_sv` (Byggmästar 2021, 2025); p semicore left out (El Atwani 2023); not stated elsewhere | at the conservative end, the same level as the most explicit studies |
+| plane-wave cutoff | 100 Ry wavefunction (≈1360 eV) / 1200 Ry density | 230–520 eV (VASP) | the numbers are not comparable across codes and PAW sets. The relevant benchmark is pslibrary's suggested cutoffs for these elements (about 40–60 Ry), which 100 Ry is well above. Stress (Pulay stress) converges more slowly with cutoff than energy does, and stress is a training target here. Measured: 80/960 Ry is 3.5 meV/atom and 0.10 GPa away from 100/1200 for 54-site W |
+| smearing | Marzari–Vanderbilt, 0.01 Ry (0.136 eV) | Methfessel–Paxton, 0.1 eV (Byggmästar 2021, 2025; Zhao 2020; Zhang 2025); others not stated | the same width; MV cold smearing avoids MP's negative occupations |
+| k-points, production | 3×3×3 on the 1024-atom cells, ≈0.08 Å⁻¹ (2π included) | ≤0.15 Å⁻¹ (Byggmästar); 3³ on 128 atoms ≈0.17 Å⁻¹ (Zhao, Zhang 2026); 2³ on 128 atoms ≈0.25 Å⁻¹ (Zhang 2025) | denser than all of them |
+| k-points, 54-atom labels | 3×3×3 (≈0.22 Å⁻¹), plus a dense-mesh correction from reference unit cells at 18³ | as above | the raw mesh lies within the published range but is coarser than Byggmästar's 0.15 Å⁻¹. Byggmästar is the closest precedent, because it also produced MLIP reference data. The energy and stress correction described above brings the pure-element frames to the converged mesh; for the alloy it is an approximation (see below) |
+| spin | non-polarized | non-polarized (Byggmästar 2025, Zhao 2020, Zhang 2025); not stated elsewhere. Byggmästar 2025 found magnetic CrV only 10 meV/atom below non-magnetic; in Zhao 2020 the moment vanished in a spin-polarized test of VTaCrW | supported by the literature; checked directly for these cells by the Cr test (job 461651, pending) |
+| supercells | 54 atoms (labels); 1024 atoms (production) | 128-atom SQS/random cells (Zhao, Zhang 2025, Zhang 2026); 80–160 (Roy); 251 for interstitials (Byggmästar 2021) | 54 atoms is enough for training labels. Defect energies from the 54-atom gas and vacancy frames are not converged formation energies; the 1024-atom cells are used for those |
+| composition | W–Ta–Cr–V–Hf–Mo | W–Ta–Cr–V–Hf (El Atwani 2023) | Cr follows El Atwani 2023. A project email names Ti instead of Cr; this is not settled |
+
+**Open points.**
+
+1. **Alloy k-point correction.** It assumes the mixture's k-point error is the
+   composition-weighted error of the pure elements. A single 54-atom alloy cell at 4³ against
+   3³-plus-correction would test this. The settings themselves would not change.
+2. **Magnetism of the Cr-containing cells.** Supported by the published tests above; job 461651
+   checks it for these cells.
+3. **Cutoff and k-mesh numbers.** Most of the studies report their cutoff and k-mesh as values,
+   not as convergence tests. The comparison above therefore rests on our measured convergence
+   (meV/atom and GPa), not on matching their raw values.
