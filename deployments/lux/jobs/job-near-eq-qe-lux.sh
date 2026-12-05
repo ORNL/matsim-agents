@@ -19,6 +19,7 @@
 # Environment: PSEUDO_DIR (required), ECUTWFC_RY=80 ECUTRHO_RY=960 DEGAUSS_RY=0.01,
 # CONV_THR_RY=1e-9, CPU_SLOTS=8 CPU_RANKS=12 CPU_MAX_ATOMS=16, GPU_SLOTS=8 GPU_THREADS=4,
 # GPUS_PER_FRAME=1 (one rank and one k-point pool per GPU), POOLS=both|cpu|gpu,
+# KPTS ("3 3 3": k-mesh for the GPU frames instead of the one in structures.extxyz),
 # LIMIT (frames per element and pool, for a smoke test).
 # =============================================================================
 set -euo pipefail
@@ -35,6 +36,7 @@ CPU_SLOTS="${CPU_SLOTS:-8}"; CPU_RANKS="${CPU_RANKS:-12}"; CPU_MAX_ATOMS="${CPU_
 GPU_THREADS="${GPU_THREADS:-4}"; GPUS_PER_FRAME="${GPUS_PER_FRAME:-1}"
 GPU_SLOTS="${GPU_SLOTS:-$(( 8 / GPUS_PER_FRAME ))}"; POOLS="${POOLS:-both}"
 LIMIT_ARGS=(); [[ -n "${LIMIT:-}" ]] && LIMIT_ARGS=(--limit "${LIMIT}")
+KPTS_ARGS=(); [[ -n "${KPTS:-}" ]] && read -r -a KPTS_ARGS <<< "--kpts ${KPTS}"
 
 qe_config() {  # <pw_bin> <wrapper> <out>
   cat > "$3" <<EOF
@@ -85,7 +87,7 @@ if [[ "${POOLS}" != cpu ]]; then
       --structures "${DATA_ROOT}/${el}/structures.extxyz" \
       --qe-config "${DATA_ROOT}/qe-gpu.yaml" --workdir "${DATA_ROOT}/${el}/runs" \
       --min-atoms $(( CPU_MAX_ATOMS + 1 )) --slots "${GPU_SLOTS}" --ranks "${GPUS_PER_FRAME}" \
-      --gpus-per-slot "${GPUS_PER_FRAME}" --threads "${GPU_THREADS}" --gpu "${LIMIT_ARGS[@]}" || rc=1
+      --gpus-per-slot "${GPUS_PER_FRAME}" --threads "${GPU_THREADS}" --gpu "${KPTS_ARGS[@]}" "${LIMIT_ARGS[@]}" || rc=1
   done
 fi
 if [[ -n "${cpu_pid}" ]]; then wait "${cpu_pid}" || rc=1; fi
