@@ -158,3 +158,70 @@ def test_uncovered_yield_is_an_error_by_default():
     out = build_sources(_spectrum(), tables, _config(on_uncovered="exclude"))
     # Ta recoils (2e-10 of the 1.2e-9 yield-lookup rate) have no yield bin and are excluded
     assert out["defect_sources"]["vacancies"]["excluded_rate_fraction"] == pytest.approx(1 / 6)
+
+
+def test_rate_basis_is_checked_without_tables():
+    bad = _spectrum().model_copy(update={"rate_basis": "unspecified"})
+    with pytest.raises(BuildSourcesError, match="rate_basis"):
+        build_sources(bad, [], _config(defect_sources={}))
+
+
+def test_no_tables_means_no_yield_entries_required():
+    out = build_sources(_spectrum(), [], _config(defect_sources={}))
+    assert out["host_composition_drift_per_target_atom_per_s"] == {"Ta": 2e-10}
+
+
+def test_mixed_kinds_split_only_the_daughter_part():
+    spec = _spectrum()
+    extra = _entry("H", "transmutation_daughter", 1e-10, parent="W")
+    spec = spec.model_copy(update={"spectra": (*spec.spectra, extra)})
+    sub = _spec(ClusterState(n_vacancies=1, n_helium=0, n_hydrogen=1, environment="bulk"))
+    cfg = _config(
+        species_substitutional_sources={"H": sub},
+        substitutional_fraction={"Nb": 0.0, "H": 0.5},
+    )
+    out = build_sources(spec, _tables(), cfg)
+    rates = sorted(t["rate_per_s"] for t in out["source_terms"] if t["basis"].startswith("H "))
+    # light ion (3e-10) all interstitial + daughter 1e-10 split 0.5/0.5, times 100 atoms
+    assert rates == pytest.approx(sorted([(3e-10 + 0.5e-10) * 100, 0.5e-10 * 100]))
+
+
+def test_depletion_overlap_is_refused():
+    from matsim_agents.workflows.radiation.build_sources import DepletionInput, DepletionProduct
+
+    nb = ClusterState(
+        n_vacancies=0, n_helium=0, n_hydrogen=0, environment="bulk", solutes={"Nb": 1}
+    )
+    dep = DepletionInput(
+        provenance="d",
+        products=(
+            DepletionProduct(solute="Nb", rate_per_target_atom_per_s=1e-10, target=_spec(nb)),
+        ),
+    )
+    with pytest.raises(BuildSourcesError, match="keep one source"):
+        build_sources(_spectrum(), _tables(), _config(), dep)
+
+
+def test_one_cell_size_only():
+    cfg = _config(
+        species_interstitial_sources={
+            "H": _spec(
+                ClusterState(n_vacancies=0, n_helium=0, n_hydrogen=1, environment="bulk"), 50.0
+            ),
+            "Nb": _spec(
+                ClusterState(
+                    n_vacancies=0, n_helium=0, n_hydrogen=0, environment="bulk", solutes={"Nb": 1}
+                )
+            ),
+        }
+    )
+    with pytest.raises(BuildSourcesError, match="n_target_atoms"):
+        build_sources(_spectrum(), _tables(), cfg)
+    assert build_sources(_spectrum(), _tables(), _config())["n_target_atoms"] == 100.0
+
+
+def test_stray_substitutional_fraction_is_rejected():
+    with pytest.raises(BuildSourcesError, match="not non-host daughters"):
+        build_sources(
+            _spectrum(), _tables(), _config(substitutional_fraction={"Nb": 0.0, "Zz": 0.5})
+        )

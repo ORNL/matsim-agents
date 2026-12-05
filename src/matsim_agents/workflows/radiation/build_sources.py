@@ -41,6 +41,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.science.defects.ensemble import EnsembleEstimate
 from matsim_agents.science.defects.source_terms import (
@@ -49,7 +50,7 @@ from matsim_agents.science.defects.source_terms import (
     cluster_source_term,
     pka_weighted_source,
 )
-from matsim_agents.science.irradiation.contracts import PKASpectrum
+from matsim_agents.science.irradiation.contracts import RATE_BASIS_PER_ATOM_PER_S, PKASpectrum
 from matsim_agents.science.kinetics.cluster_dynamics import SourceTerm
 from matsim_agents.workflows.radiation.source_terms import ClusterSourceSpec
 
@@ -133,6 +134,11 @@ def build_sources(
     config: SourceBuildConfig,
     depletion: DepletionInput | None = None,
 ) -> dict[str, Any]:
+    if spectrum.rate_basis != RATE_BASIS_PER_ATOM_PER_S:
+        raise BuildSourcesError(
+            f"spectrum rate_basis is {spectrum.rate_basis!r}; source terms need "
+            f"{RATE_BASIS_PER_ATOM_PER_S!r}"
+        )
     host = set(spectrum.scenario.composition)
     for s in spectrum.spectra:
         if s.product_kind is None:
@@ -141,17 +147,45 @@ def build_sources(
                 "reaction-labelled spectrum (select_products), not the global blocks"
             )
     host_drift: dict[str, float] = {}
-    species: dict[str, float] = {}
+    light_ions: dict[str, float] = {}
+    daughters: dict[str, float] = {}
     for s in spectrum.spectra:
         element = s.species.element
         if s.product_kind == "transmutation_daughter" and element in host:
             host_drift[element] = host_drift.get(element, 0.0) + s.total_rate
-        elif s.product_kind in ("emitted_light_ion", "transmutation_daughter"):
-            species[element] = species.get(element, 0.0) + s.total_rate
+        elif s.product_kind == "emitted_light_ion":
+            light_ions[element] = light_ions.get(element, 0.0) + s.total_rate
+        elif s.product_kind == "transmutation_daughter":
+            daughters[element] = daughters.get(element, 0.0) + s.total_rate
     if host_drift and config.host_daughters == "error":
         raise BuildSourcesError(
             f"host-element transmutation daughters {sorted(host_drift)} are present; set "
             "host_daughters='report_composition_drift' to report them as composition drift"
+        )
+    stray = set(config.substitutional_fraction) - set(daughters)
+    if stray:
+        raise BuildSourcesError(
+            "substitutional_fraction names elements that are not non-host daughters: "
+            f"{sorted(stray)}"
+        )
+    if depletion is not None:
+        overlap = {p.solute for p in depletion.products} & (set(daughters) | set(light_ions))
+        if overlap:
+            raise BuildSourcesError(
+                f"{sorted(overlap)} appear both as PKA daughters/ions and in the depletion input; "
+                "keep one source"
+            )
+    mappings = [
+        *config.defect_sources.values(),
+        *config.species_interstitial_sources.values(),
+        *config.species_substitutional_sources.values(),
+    ]
+    if depletion is not None:
+        mappings += [p.target for p in depletion.products]
+    cell_sizes = {m.n_target_atoms for m in mappings}
+    if len(cell_sizes) > 1:
+        raise BuildSourcesError(
+            f"all mappings must share one n_target_atoms; found {sorted(cell_sizes)}"
         )
 
     def is_yield_entry(s) -> bool:
@@ -159,7 +193,7 @@ def build_sources(
             s.product_kind == "transmutation_daughter" and s.species.element in host
         )
 
-    yield_spectrum = _subset(spectrum, is_yield_entry)
+    yield_spectrum = _subset(spectrum, is_yield_entry) if tables else None
     terms: list[SourceTerm] = []
     defects: dict[str, Any] = {}
     for table in tables:
@@ -188,35 +222,39 @@ def build_sources(
             "not_propagated": list(src.not_propagated),
         }
 
-    for element, rate in sorted(species.items()):
-        light = any(
-            s.product_kind == "emitted_light_ion" and s.species.element == element
-            for s in spectrum.spectra
-        )
-        frac = 0.0 if light else config.substitutional_fraction.get(element)
+    merged: dict[tuple[str, str], float] = {}
+    for element, rate in sorted(light_ions.items()):
+        merged[(element, "interstitial")] = rate
+    for element, rate in sorted(daughters.items()):
+        frac = config.substitutional_fraction.get(element)
         if frac is None:
             raise BuildSourcesError(f"no substitutional_fraction for daughter {element}")
-        for kind, share, mappings in (
-            ("interstitial", 1.0 - frac, config.species_interstitial_sources),
-            ("substitutional", frac, config.species_substitutional_sources),
-        ):
-            if share == 0.0:
-                continue
-            m = mappings.get(element)
-            if m is None:
-                raise BuildSourcesError(f"no species_{kind}_sources mapping for {element}")
-            terms.append(
-                SourceTerm(
-                    state_key=m.state.key,
-                    rate_per_s=rate * share * m.n_target_atoms,
-                    reservoir=m.reservoir,
-                    basis=(
-                        f"{element} {kind}: {rate * share:.6g} atoms per target atom per s "
-                        f"x {m.n_target_atoms:g} target atoms (one atom per event; "
-                        f"{spectrum.provenance.source})"
-                    ),
-                )
+        key = (element, "interstitial")
+        merged[key] = merged.get(key, 0.0) + rate * (1.0 - frac)
+        merged[(element, "substitutional")] = rate * frac
+    for (element, kind), rate in sorted(merged.items()):
+        if rate == 0.0:
+            continue
+        table_map = (
+            config.species_interstitial_sources
+            if kind == "interstitial"
+            else config.species_substitutional_sources
+        )
+        m = table_map.get(element)
+        if m is None:
+            raise BuildSourcesError(f"no species_{kind}_sources mapping for {element}")
+        terms.append(
+            SourceTerm(
+                state_key=m.state.key,
+                rate_per_s=rate * m.n_target_atoms,
+                reservoir=m.reservoir,
+                basis=(
+                    f"{element} {kind}: {rate:.6g} atoms per target atom per s "
+                    f"x {m.n_target_atoms:g} target atoms (one atom per event; "
+                    f"{spectrum.provenance.source})"
+                ),
             )
+        )
 
     if depletion is not None:
         for p in depletion.products:
@@ -238,7 +276,11 @@ def build_sources(
         "source_terms": [t.model_dump() for t in terms],
         "host_composition_drift_per_target_atom_per_s": host_drift,
         "defect_sources": defects,
-        "species_rates_per_target_atom_per_s": species,
+        "species_rates_per_target_atom_per_s": {
+            **light_ions,
+            **{k: daughters[k] + light_ions.get(k, 0.0) for k in daughters},
+        },
+        "n_target_atoms": next(iter(cell_sizes)) if cell_sizes else None,
         "not_counted": "recoil damage of non-host daughters and emitted light ions",
         "spectrum_identity": spectrum.scenario.neutron_spectrum_identity,
     }
@@ -263,5 +305,5 @@ def run_build_sources(
         if p
     }
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    atomic_write_text(out, json.dumps(result, indent=2, sort_keys=True) + "\n")
     return out
