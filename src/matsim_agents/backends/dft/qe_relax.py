@@ -36,12 +36,14 @@ from typing import Any
 import numpy as np
 from ase import units
 
+from matsim_agents.backends.dft import qe_checkpoint
 from matsim_agents.backends.dft.process import (
     child_environment,
     launcher_from_environment,
     run_launcher,
 )
 from matsim_agents.backends.dft.pseudo_validation import require_valid_pseudopotentials
+from matsim_agents.backends.dft.qe_checkpoint import QECheckpointConfig
 
 # --------------------------------------------------------------------------- #
 # Element-aware defaults                                                      #
@@ -622,6 +624,8 @@ class PWResult:
     job_done: bool
     wall_time_sec: float | None
     return_code: int
+    # Set when the run was a checkpoint segment: "stopped" (resumable), "done" or "failed".
+    checkpoint_status: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -638,6 +642,7 @@ class PWResult:
             "job_done": self.job_done,
             "wall_time_sec": self.wall_time_sec,
             "return_code": self.return_code,
+            "checkpoint_status": self.checkpoint_status,
         }
 
 
@@ -772,8 +777,14 @@ def run_pw(
     stdout_name: str = "pw.out",
     timeout_sec: int | None = None,
     env: Mapping[str, str] | None = None,
+    checkpoint: QECheckpointConfig | None = None,
 ) -> PWResult:
     """Run ``pw.x`` via the user-provided launcher and parse the output.
+
+    With an enabled ``checkpoint`` the run is one segment of a resumable calculation (see
+    :mod:`matsim_agents.backends.dft.qe_checkpoint`): ``input_path`` must be the freshly written
+    input, a stopped segment returns ``converged=False`` with ``checkpoint_status='stopped'``,
+    and calling again with the same input continues it.
 
     ``launcher_cmd`` may be a list (e.g. ``["bash", "run-pw-gpu-frontier.sh"]``)
     or a single string treated as one argv element. The QE input file path is
@@ -800,6 +811,13 @@ def run_pw(
         else:
             argv += [input_path]
 
+    plan = None
+    if checkpoint is not None and checkpoint.enabled:
+        # Raises CheckpointError for a changed input or exhausted segments.
+        plan = qe_checkpoint.prepare(
+            work_dir, input_path, checkpoint, timeout_sec, stdout_name=stdout_name
+        )
+
     t0 = time.time()
     with open(stdout_path, "w") as out:
         rc = run_launcher(
@@ -810,6 +828,11 @@ def run_pw(
     result = parse_pw_stdout(stdout_path, return_code=rc)
     if result.wall_time_sec is None:
         result.wall_time_sec = elapsed
+    if plan is not None:
+        status = qe_checkpoint.finish(plan, rc, job_done=result.job_done)
+        result.checkpoint_status = status
+        if status != "done":
+            result.converged = False
     return result
 
 
