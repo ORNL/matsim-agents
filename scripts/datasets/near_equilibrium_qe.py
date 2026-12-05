@@ -561,6 +561,9 @@ def collect(args) -> int:
             results["magmoms"] = np.zeros(len(a))
         a.calc = SinglePointCalculator(a, **results)
         a.info["dft_backend"] = "qe"
+        # The settings fingerprint becomes the dataset's DFT method signature
+        # (scripts/datasets/finetune_training_set.py).
+        a.info["qe_settings_sha256"] = rec["qe_settings_sha256"]
         out.append(a)
     if len(settings) > 1:
         error = {"error": "results use different QE settings", "settings": sorted(settings)}
