@@ -145,6 +145,15 @@ to `neb prepare --magnetic-selection CAMPAIGN_DIR/magnetic_selection.json
 the NEB config's DFT+U settings must match the campaign settings. This handoff does not qualify
 the endpoints or the calculation.
 
+The handoff carries one state, the lowest-energy defect state. To compare barriers across
+magnetic states, prepare one path per state with `neb prepare --magnetic-state
+nonmagnetic|ferromagnetic|antiferromagnetic`, giving a separate `--out` for each. The NEB config then needs a
+`magnetism: {elements: {Cr: {moment_muB: 1.0, qe_starting_magnetization: 0.1}}}` block, the
+same survey the campaign uses. The parent gets its NM, FM or two-sublattice AFM starting state,
+which is carried to the vacancy-hop endpoints by `atom_id`; DFT decides the final moments. AFM
+is refused when the surveyed atoms occupy only one sublattice of the parent; NM and FM are still
+available for that cell. `--magnetic-state` and `--magnetic-selection` are mutually exclusive.
+
 For interstitial and recombination paths, build a
 `matsim_agents.science.neb.endpoints.MigrationPair` in Python from the relaxed structures with
 their endpoint provenance and call `matsim_agents.workflows.neb.workflow.run_neb_workflow`.
