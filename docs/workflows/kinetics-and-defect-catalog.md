@@ -131,3 +131,24 @@ is `examples/kinetics_defects/cluster_dynamics_mean_field.yaml`.
 
 Magnetic state of W/Fe alloys, DFT qualification, harmonic-TST prefactors (a user-supplied
 attempt frequency is recorded as an assumption) and the cluster-dynamics driver.
+
+## Building cluster source terms from a PKA spectrum (`kinetics build-sources`)
+
+`matsim-agents kinetics build-sources SPECTRUM --yields Y.json --config C.json --out OUT.json [--depletion D.json]`
+is a files-in/files-out wrapper over `pka_weighted_source` and `cluster_source_term`. It adds no physics and no
+default for a scientific choice. `SPECTRUM` must be the reaction-labelled `PKASpectrum` (every entry has a
+`product_kind`; the global SPECTRA-PKA blocks are refused).
+
+- Displacement entries and transmutation daughters of host elements are counted as recoils of their element
+  through the yield lookup (`on_uncovered`: `error`, `exclude`, `hold_nearest`).
+- Host-element daughters are also reported as `host_composition_drift_per_target_atom_per_s`; they never become a
+  `SourceTerm`. `host_daughters` must be set: `error` stops, `report_composition_drift` reports.
+- Emitted light ions and non-host daughters need explicit `species_interstitial_sources` /
+  `species_substitutional_sources` mappings (`ClusterSourceSpec`) and, for daughters, a `substitutional_fraction`.
+  Their own recoil damage is not counted.
+- `--depletion` adds solute production that is not a PKA recoil (for example Re and Os from (n,gamma) on W plus
+  decay), as per-target-atom rates with provenance.
+- The yield file holds `tables`, each with `defect_class`, `material`, `temperature_K`, `cascade_provenance` and `bins`
+  (`element`, `low_mev`, `high_mev`, `estimate` = the full `EnsembleEstimate` fields).
+
+The output is exploratory and not validated.

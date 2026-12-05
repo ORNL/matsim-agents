@@ -1,0 +1,267 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
+"""Files-in/files-out source builder: PKA spectrum and cascade yields to cluster SourceTerms.
+
+A thin wrapper over ``pka_weighted_source`` and the species/solute mappings of the radiation
+workflow. It adds no physics and no defaults for scientific choices.
+
+Routing of the entries of a labelled ``PKASpectrum`` (``product_kind``):
+
+* displacement, and transmutation daughters of HOST elements: counted as recoils of their
+  element through the yield lookup (``on_uncovered`` decides what a missing bin does);
+* transmutation daughters of HOST elements are also reported as ``host_composition_drift``
+  (atoms per target atom per s, per element). That changes composition, not the defect
+  inventory, so it never becomes a ``SourceTerm``. ``host_daughters`` must be set explicitly:
+  ``error`` stops, ``report_composition_drift`` reports it;
+* emitted light ions and transmutation daughters of NON-host elements: one atom per event,
+  mapped to cluster states through explicit ``ClusterSourceSpec`` records (a missing mapping
+  is an error). Daughters are split between interstitial and substitutional sites by an
+  explicit per-element ``substitutional_fraction``; light ions are interstitial. Their own
+  recoil damage is not counted and the rate is reported.
+
+Solute production that is not a PKA recoil (for example Re and Os from (n,gamma) on W plus
+decay) is an optional second input from a depletion run.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from matsim_agents.core.hashing import sha256_file
+from matsim_agents.science.defects.ensemble import EnsembleEstimate
+from matsim_agents.science.defects.source_terms import (
+    YieldBin,
+    YieldTable,
+    cluster_source_term,
+    pka_weighted_source,
+)
+from matsim_agents.science.irradiation.contracts import PKASpectrum
+from matsim_agents.science.kinetics.cluster_dynamics import SourceTerm
+from matsim_agents.workflows.radiation.source_terms import ClusterSourceSpec
+
+
+class BuildSourcesError(ValueError):
+    pass
+
+
+class SourceBuildConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    on_uncovered: Literal["error", "exclude", "hold_nearest"]
+    host_daughters: Literal["error", "report_composition_drift"]
+    spectrum_relative_sigma: float = Field(ge=0, allow_inf_nan=False)
+    defect_sources: dict[str, ClusterSourceSpec] = Field(default_factory=dict)
+    species_interstitial_sources: dict[str, ClusterSourceSpec] = Field(default_factory=dict)
+    species_substitutional_sources: dict[str, ClusterSourceSpec] = Field(default_factory=dict)
+    substitutional_fraction: dict[str, float] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _fractions(self) -> SourceBuildConfig:
+        for element, f in self.substitutional_fraction.items():
+            if not (0.0 <= f <= 1.0) or not math.isfinite(f):
+                raise ValueError(f"substitutional_fraction[{element}] must be in [0, 1]")
+        return self
+
+
+class DepletionProduct(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    solute: str = Field(min_length=1)
+    rate_per_target_atom_per_s: float = Field(ge=0, allow_inf_nan=False)
+    target: ClusterSourceSpec
+
+
+class DepletionInput(BaseModel):
+    """Solute production from a depletion run: per target atom per second, with provenance."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provenance: str = Field(min_length=1)
+    products: tuple[DepletionProduct, ...]
+
+
+def load_yield_tables(path: Path) -> list[YieldTable]:
+    doc = json.loads(path.read_text())
+    tables = []
+    for t in doc["tables"]:
+        bins = tuple(
+            YieldBin(
+                element=b["element"],
+                low_mev=b["low_mev"],
+                high_mev=b["high_mev"],
+                estimate=EnsembleEstimate(**b["estimate"]),
+                spectrum_index=b.get("spectrum_index"),
+            )
+            for b in t["bins"]
+        )
+        tables.append(
+            YieldTable(
+                defect_class=t["defect_class"],
+                bins=bins,
+                material=t["material"],
+                temperature_K=t["temperature_K"],
+                cascade_provenance=t["cascade_provenance"],
+            )
+        )
+    return tables
+
+
+def _subset(spectrum: PKASpectrum, keep) -> PKASpectrum:
+    spectra = tuple(s for s in spectrum.spectra if keep(s))
+    if not spectra:
+        raise BuildSourcesError("no spectrum entries left for the yield lookup")
+    return spectrum.model_copy(update={"spectra": spectra})
+
+
+def build_sources(
+    spectrum: PKASpectrum,
+    tables: list[YieldTable],
+    config: SourceBuildConfig,
+    depletion: DepletionInput | None = None,
+) -> dict[str, Any]:
+    host = set(spectrum.scenario.composition)
+    for s in spectrum.spectra:
+        if s.product_kind is None:
+            raise BuildSourcesError(
+                "the spectrum has unlabelled entries (no product_kind); use the "
+                "reaction-labelled spectrum (select_products), not the global blocks"
+            )
+    host_drift: dict[str, float] = {}
+    species: dict[str, float] = {}
+    for s in spectrum.spectra:
+        element = s.species.element
+        if s.product_kind == "transmutation_daughter" and element in host:
+            host_drift[element] = host_drift.get(element, 0.0) + s.total_rate
+        elif s.product_kind in ("emitted_light_ion", "transmutation_daughter"):
+            species[element] = species.get(element, 0.0) + s.total_rate
+    if host_drift and config.host_daughters == "error":
+        raise BuildSourcesError(
+            f"host-element transmutation daughters {sorted(host_drift)} are present; set "
+            "host_daughters='report_composition_drift' to report them as composition drift"
+        )
+
+    def is_yield_entry(s) -> bool:
+        return s.product_kind == "displacement" or (
+            s.product_kind == "transmutation_daughter" and s.species.element in host
+        )
+
+    yield_spectrum = _subset(spectrum, is_yield_entry)
+    terms: list[SourceTerm] = []
+    defects: dict[str, Any] = {}
+    for table in tables:
+        mapping = config.defect_sources.get(table.defect_class)
+        if mapping is None:
+            raise BuildSourcesError(f"no defect_sources mapping for {table.defect_class!r}")
+        src = pka_weighted_source(
+            yield_spectrum,
+            table,
+            on_uncovered=config.on_uncovered,
+            spectrum_relative_sigma=config.spectrum_relative_sigma,
+        )
+        terms.append(
+            cluster_source_term(
+                src,
+                state_key=mapping.state.key,
+                n_target_atoms=mapping.n_target_atoms,
+                reservoir=mapping.reservoir,
+            )
+        )
+        defects[table.defect_class] = {
+            "rate_per_target_atom_per_s": src.rate_per_target_atom_per_s,
+            "standard_error": src.standard_error,
+            "excluded_rate_fraction": src.excluded_rate_fraction,
+            "extrapolated_rate_fraction": src.extrapolated_rate_fraction,
+            "not_propagated": list(src.not_propagated),
+        }
+
+    for element, rate in sorted(species.items()):
+        light = any(
+            s.product_kind == "emitted_light_ion" and s.species.element == element
+            for s in spectrum.spectra
+        )
+        frac = 0.0 if light else config.substitutional_fraction.get(element)
+        if frac is None:
+            raise BuildSourcesError(f"no substitutional_fraction for daughter {element}")
+        for kind, share, mappings in (
+            ("interstitial", 1.0 - frac, config.species_interstitial_sources),
+            ("substitutional", frac, config.species_substitutional_sources),
+        ):
+            if share == 0.0:
+                continue
+            m = mappings.get(element)
+            if m is None:
+                raise BuildSourcesError(f"no species_{kind}_sources mapping for {element}")
+            terms.append(
+                SourceTerm(
+                    state_key=m.state.key,
+                    rate_per_s=rate * share * m.n_target_atoms,
+                    reservoir=m.reservoir,
+                    basis=(
+                        f"{element} {kind}: {rate * share:.6g} atoms per target atom per s "
+                        f"x {m.n_target_atoms:g} target atoms (one atom per event; "
+                        f"{spectrum.provenance.source})"
+                    ),
+                )
+            )
+
+    if depletion is not None:
+        for p in depletion.products:
+            terms.append(
+                SourceTerm(
+                    state_key=p.target.state.key,
+                    rate_per_s=p.rate_per_target_atom_per_s * p.target.n_target_atoms,
+                    reservoir=p.target.reservoir,
+                    basis=(
+                        f"{p.solute} from depletion: {p.rate_per_target_atom_per_s:.6g} per "
+                        f"target atom per s x {p.target.n_target_atoms:g} target atoms; "
+                        f"{depletion.provenance}"
+                    ),
+                )
+            )
+
+    return {
+        "status": "exploratory, not validated",
+        "source_terms": [t.model_dump() for t in terms],
+        "host_composition_drift_per_target_atom_per_s": host_drift,
+        "defect_sources": defects,
+        "species_rates_per_target_atom_per_s": species,
+        "not_counted": "recoil damage of non-host daughters and emitted light ions",
+        "spectrum_identity": spectrum.scenario.neutron_spectrum_identity,
+    }
+
+
+def run_build_sources(
+    spectrum_file: Path,
+    yields_file: Path,
+    config_file: Path,
+    out: Path,
+    depletion_file: Path | None = None,
+) -> Path:
+    spectrum = PKASpectrum.model_validate_json(spectrum_file.read_text())
+    config = SourceBuildConfig.model_validate_json(config_file.read_text())
+    depletion = (
+        DepletionInput.model_validate_json(depletion_file.read_text()) if depletion_file else None
+    )
+    result = build_sources(spectrum, load_yield_tables(yields_file), config, depletion)
+    result["inputs_sha256"] = {
+        p.name: sha256_file(p)
+        for p in (spectrum_file, yields_file, config_file, depletion_file)
+        if p
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    return out
