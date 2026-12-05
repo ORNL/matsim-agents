@@ -249,3 +249,21 @@ def test_relax_targets_cover_the_15_equiatomic_binaries():
         "r0-bin-W27Mo27-sqs01-eq-nm",
         "r0-bin-W27Mo27-sqs01-eq-fm",
     ]
+
+
+def test_smoke_frames_label_and_collect(tmp_path, fake_qe):
+    from ase.io import read
+
+    assert r0.smoke(argparse.Namespace(out=str(tmp_path / "smoke"))) == 0
+    structures = tmp_path / "smoke" / "structures.extxyz"
+    frames = read(structures, index=":")
+    assert all({"frame_id", "family", "mag"} <= set(f.info) for f in frames)
+    small = tmp_path / "small.extxyz"
+    from ase.io import write
+
+    write(small, frames[:3], format="extxyz")
+    assert nq.label(_args(tmp_path, small)) == 0
+    out = tmp_path / "labelled.extxyz"
+    argv = ["collect", "--structures", str(small), "--workdir", str(tmp_path / "runs")]
+    assert nq.main([*argv, "--out", str(out)]) == 0
+    assert len(read(out, index=":")) == 3

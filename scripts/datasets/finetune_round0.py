@@ -878,7 +878,9 @@ def smoke(args) -> int:
         a = A_BCC[el]
         atoms = bulk(el, "bcc", a=a, cubic=True)
         start = start_moments(atoms, a, mag)
-        atoms.info.update({"frame_id": f"smoke-{el}2-bcc-eq-{mag}", "mag": mag, "kpts": "4 4 4"})
+        atoms.info.update(
+            {"frame_id": f"smoke-{el}2-bcc-eq-{mag}", "family": "el", "mag": mag, "kpts": "4 4 4"}
+        )
         atoms.set_array("atom_id", np.arange(len(atoms), dtype=np.int64))
         if np.any(start != 0):
             atoms.set_array(nq.START_MAG_ARRAY, start)
