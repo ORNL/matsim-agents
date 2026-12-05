@@ -1,0 +1,33 @@
+# Cluster expansion of bcc Fe-Cr. Exploratory: nothing here is qualified or validated.
+#
+#   matsim-agents alloy-ce run fecr_bcc.yaml --out runs/ce --dry-run   # plan + cost, no GPU
+#   matsim-agents alloy-ce run fecr_bcc.yaml --out runs/ce             # needs energies
+#
+# Reference energies come from either training.mlip (static energies of the planned
+# structures; needs the calculator, typically a GPU) or training.energies_file (a JSON list
+# of total energies in the order of runs/ce/plan.json, e.g. from a separate MLIP job).
+species: [Fe, Cr]
+fractions: [0.9, 0.1]
+lattice:
+  lattice_parameter_A: 2.87
+  repeats: 4              # 128 sites; shells up to 4 need repeats >= 4
+cluster_space:
+  pair_shells: 3
+  triplet_shells: 2       # 0 disables triplets
+  quadruplet_shells: 0    # 0 disables quadruplets
+training:
+  n_structures: 150       # should exceed ~2x the parameter count reported by --dry-run
+  composition_spread: 0.05
+  seed: 0
+  # energies_file: energies.json
+  # mlip: {backend: mace, model: small}   # see the MLIP configuration docs
+fit:
+  method: ridge           # or lasso (sparse ECIs)
+  n_folds: 5
+  max_cv_rmse_meV_atom: 5.0
+monte_carlo:
+  settings:
+    temperatures_K: [2000, 1200, 800, 500]
+    equilibration_sweeps: 100
+    production_sweeps: 200
+    seed: 0
