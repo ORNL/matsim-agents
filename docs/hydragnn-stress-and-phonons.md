@@ -177,6 +177,13 @@ small OMat24 anchor frames. On Lux, the job `deployments/lux/jobs/job-near-eq-qe
 labels frames of up to 16 atoms on CPU cores and the supercells on GPUs, one GPU per frame.
 Running one frame across two GPUs hung, so it is not used.
 
+**QE settings (fixed 2026-12-04).** The labels use PAW pslibrary 1.0.0, 100/1200 Ry, mv
+smearing 0.01 Ry and conv_thr 1e-9 Ry. These are the job's defaults. On Frontier,
+54-site W at 80/960 Ry was 3.5 meV/atom and 0.10 GPa away from 100/1200
+(`point_defects_followup_cutoff`). The W and Ta labels made at 80/960 were therefore
+replaced; the 100/1200 labels go to `runs/near-eq-qe-100`. The cutoff and smearing are
+fixed choices; they were not chosen from a convergence scan. The 54-atom supercells use a 3×3×3 k-mesh.
+
 **Cost.** One 54-atom W supercell on one MI355X at a 3³ mesh (14 k-points) takes 1 h 40 min:
 SCF 3410 s, forces 533 s, stress 1994 s. At 4³ one SCF iteration takes about 350 s, and
 27 iterations are needed: the SCF alone is about 2.8 times as expensive. The default spacing (0.11/Å)
