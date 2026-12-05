@@ -134,3 +134,54 @@ force and stress labels:
 
 This data is then mixed with the OMat24 subset, and the model is fine-tuned with
 `--stress-weight`.
+
+## Near-equilibrium QE dataset: cost and k-points (2026-12-04)
+
+`scripts/datasets/near_equilibrium_qe.py` builds, labels and collects this dataset. Each
+element has EOS frames, elastic strains, rattled 3×3×3 supercells (54 atoms for bcc) and
+small OMat24 anchor frames. On Lux, the job `deployments/lux/jobs/job-near-eq-qe-lux.sh`
+labels frames of up to 16 atoms on CPU cores and the supercells on GPUs, one GPU per frame.
+Running one frame across two GPUs hung, so it is not used.
+
+**Cost.** One 54-atom W supercell on one MI355X at a 3³ mesh (14 k-points) takes 1 h 40 min:
+SCF 3410 s, forces 533 s, stress 1994 s. At 4³ one SCF iteration takes about 350 s, and
+27 iterations are needed: the SCF alone is about 2.8 times as expensive. The default spacing (0.11/Å)
+would give 6³.
+
+**k-point error.** A supercell of n cells at mesh m samples the Brillouin zone like the unit
+cell at n·m. Measured for W at −1% strain (2-atom cell, QE CPU, ecutwfc 80 Ry):
+
+| mesh | E (eV/atom) | σ_h (GPa) |
+|---|---|---|
+| 9³ | −10343.86168 | −8.30 |
+| 12³ | −10343.87722 | −7.94 |
+| 18³ | −10343.87575 | −7.83 |
+| 24³ | −10343.87621 | −7.88 |
+
+E(9³) − E(12³) = 15.5 meV/atom, against 14.9 meV/atom for the 54-atom supercell between 3³
+and 4³. So the unit cell reproduces the supercell's k-point error, and 18³ is converged to
+about 0.5 meV/atom and 0.05 GPa. The 3³ error is too large to leave in, because the EOS and
+elastic frames are labelled at 18³.
+
+**Correction.** `build --rattle-kspacing 0.22` labels the supercells at 3³ and appends a pair
+of reference unit cells per rattle strain: one at the folded coarse mesh (9³) and one at the
+`--kspacing` mesh (18³). They come after all other frames, so the existing frame ids and
+fingerprints stay the same. `collect` adds `N·(e_dense − e_coarse)` (per-atom energies of
+the pair) and `σ_dense − σ_coarse` to each rattled frame, and records the shift in
+`kpoint_correction_eV` and `kpoint_correction_stress_eV_per_A3`. It leaves the reference
+cells out of the output, and holds back a rattled frame whose references are not labelled
+yet. Forces are not corrected. For W the shifts (dense − coarse) are:
+
+| rattle strain | ΔE (meV/atom) | Δσ_xx / Δσ_yy / Δσ_zz (GPa) |
+|---|---|---|
+| linear −1% | −14.07 | 0.47 / 0.47 / 0.47 |
+| linear 0 | −12.91 | 0.31 / 0.31 / 0.31 |
+| linear +1% | −12.06 | 0.25 / 0.25 / 0.25 |
+| sheared 1 | −12.98 | 0.86 / 0.33 / −0.12 |
+| sheared 2 | −12.60 | 0.61 / 0.38 / −0.06 |
+| sheared 3 | −12.97 | 0.48 / 0.30 / 0.22 |
+
+The shift varies by 2 meV/atom and up to 0.6 GPa across strains, so a constant energy offset
+would not remove it. The 12 reference cells per element take a few minutes on one CPU node.
+
+An 18³ EOS of the 2-atom cell gives σ_h = 0 at a0 ≈ 3.177 Å (PBE reference 3.184 Å).
