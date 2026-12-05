@@ -407,6 +407,99 @@ energies equal to within 0.5 µeV. This is likely the 4×4×4 mesh of the 2-atom
 pilot's Cr54 FM and AFM frames, whose k-spacing equals 12×12×12 on Cr₂, decide whether the
 magnetic states survive at the round's settings.
 
+#### Round-0 k-point and cutoff checks (in progress, 2026-12-05)
+
+The checks use the round-0 settings and code (d993d883, worktree `matsim-agents-checks`). The
+scripts are in `scripts/datasets/round0_checks/`. Run directory:
+`runs/hydragnn-finetune-WTaCrVHfMo-k444/checks/`. The comparison is written by
+`compare_checks.py <checks dir>` to `checks/compare.json`. The numbers below were read from that
+file and from the `pw.out` files while 462921 and 462924 were still running. Every value marked
+pending has not been measured yet.
+
+**Pseudopotentials.** On Lux, all ten UPF files in `pslibrary-1.0.0-pbe-paw` match
+`SHA256SUMS`. The suggested minimum cutoffs in the UPF headers are the following (Ry):
+
+| | W | Ta | Cr | V | Hf | Mo | Re | Os | H | He |
+|---|---|---|---|---|---|---|---|---|---|---|
+| wfc | 50 | 43 | 48 | 48 | 46 | 49 | 51 | 54 | 46 | 46 |
+| rho | 475 | 264 | 457 | 645 | 264 | 306 | 274 | 268 | 221 | 203 |
+
+100/1200 Ry clears all of them. In a cutoff scan, 60 Ry at density ratio 8 or 10 (480 or
+600 Ry) and 80 Ry at ratio 8 (640 Ry) are below the V density minimum. Those points must not be
+run.
+
+**Cutoff, 140/1680 against 100/1200 Ry.** Two-atom element cells at 12×12×12, which is the
+sampling of a 54-site cell at 4×4×4.
+
+| Element | E(140) − E(100), meV/atom | max \|Δσ\|, GPa |
+|---|---|---|
+| W | −1.06 | 0.005 |
+| Ta | −2.87 | 0.007 |
+| Hf (hcp) | −3.36 | 0.026 |
+| Mo | −4.23 | 0.178 |
+| V | −4.82 | 0.166 |
+| Cr (AFM, ±0.904 µB at both cutoffs) | −5.40 | 0.117 |
+
+- The spread of the element offsets is 4.34 meV/atom. A shift common to all frames cancels in
+  labels computed at one cutoff; the spread does not. It enters mixing and formation energies,
+  scaled by the composition.
+- What actually reaches a formation-energy label (alloy offset minus the composition-weighted
+  element offsets) is pending: it needs the W27Mo27 and six-element SQS frames at 140/1680.
+- Forces are zero by symmetry in these cells, so the force effect of the cutoff is also pending
+  on the two alloy frames.
+- Against the directive's proposed tolerances (1 meV/atom and 0.1 GPa against a denser
+  reference; not yet approved): energy passes only for W, and stress fails for Mo, V and Cr.
+- **User, 2026-12-05: "we cannot compromise the accuracy".** The tolerances are not relaxed to fit
+  100/1200. If the alloy frames confirm the element result, the label cutoff is raised.
+- 140/1680 has only been compared with 100/1200. Whether 140/1680 itself meets the tolerances is
+  not known: that needs a denser reference (for example 180/2160) on the same cells. The
+  replacement cutoff is chosen from that scan, not assumed.
+
+**k-points, 4×4×4 and 6×6×6 against 8×8×8 (54 sites).**
+- Converged so far:
+  - W27Mo27 NM at 8×8×8 (35 SCF iterations);
+  - the six-element SQS NM at 8×8×8 (92);
+  - Cr54 rattled AFM at 4×4×4 (150) and 6×6×6 (118).
+- Still running: Cr54 at 8×8×8, the reference for both Cr frames, and the SQS at 4×4×4 and
+  6×6×6.
+- The 6×6×6 W27Mo27 point is job 462540.
+- The force and stress differences against the 5 meV/Å rule are pending. Round 0 stays on hold
+  until they are in.
+
+**SCF behaviour seen in the checks.**
+- The Cr54 AFM frames need 118–150 SCF iterations at `mixing_beta` 0.3. 150 is close to the
+  200-step limit. The accuracy plateaus near 1e-3 Ry for several tens of iterations before
+  falling.
+- The moments hold at about 0.88 µB per Cr with near-zero net moment.
+- Cr54 at 8×8×8 takes about 140 s per iteration on 8 GPUs.
+
+**Job history.**
+- The 100/1200 element job 462923 hit its 1 h limit. QE stopped at `max_seconds` with `JOB DONE`
+  and a restart file. Cr₂ AFM had reached 1.7e-2 Ry after 7 iterations and V₂ 7e-7 Ry after 14.
+- The continuation 462998 resumed both with `restart_mode='restart'` and converged them, V₂ in
+  544 s and Cr₂ in 687 s.
+- In the first job, Cr₂ took about 300 s per iteration. After the restart it took about 30 s.
+  The cause was not investigated.
+- Lesson: one GPU per 2-atom cell at 12×12×12 needs more than 1 h. A failure caused by the time
+  limit is not an SCF failure.
+
+**Settings that differ from the 2026-12-05 DFT implementation directive.**
+- The directive gives provisional values of `conv_thr` 1e-7, `mixing_beta` 0.1 and
+  `electron_maxstep` 150.
+- The dataset uses 1e-9, 0.3 and 200 (section 2).
+- The checks deliberately keep the dataset values, so that they test the labels actually
+  produced. Reconciling the two sets is open.
+
+**Cell size and composition.**
+- `science.structures.composition.apportion_composition` is on branch
+  `alloy-composition-apportionment`, ee3d83dc.
+- With it, the campaign target (W 62.5, Ta 12.5, Cr 6.25, V 9.375, Hf 3.125, Mo 6.25 at.%) is
+  exact only on multiples of 32 sites.
+- A 54-site cell gets W34 Ta7 Cr3 V5 Hf2 Mo3, which is off by up to 0.69 at.%. So a 54-vs-128
+  comparison at the target mixes a composition change into the size effect.
+- The round-0 frames are binaries and equiatomic cells, not the target. This matters for round
+  2-A and for any 54-vs-128 test.
+
 **Fine-tune 1.** HydraGNN with magnetic inputs, trained on formation-energy labels. Before it may
 drive round 1 it must pass the entry check:
 - lattice constants within 1 %;
@@ -512,7 +605,7 @@ added to the documentation as the justification.
 |---|---|---|
 | PBE, no Hubbard U | Agent (campaign QE settings, 2026-12-04) | Literature: all 13 studies use PBE without U for these metals, so the labels stay comparable with published W–Ta–Cr–V–Hf–Mo data |
 | PAW pslibrary 1.0.0 with semicore (`spn`, V `spnl`) | Agent (campaign QE settings) | Semicore states matter under compression and for the early 5d metals. Literature: Byggmästar 2021/2025 use `_pv`/`_sv` sets and El Atwani 2023 leaves the p semicore out, so this choice is at the conservative end |
-| ecutwfc / ecutrho 100 / 1200 Ry | **User**, 2026-12-05 02:42 ("we should use 100/1200 Ry") | 100 Ry clears every pslibrary suggested cutoff of the element set (largest: wfc 53.8 Ry for Os, rho 645 Ry for V; `docs/quantum-espresso-frontier.md`). Stress converges more slowly with cutoff than energy, and stress is a target. Measured: 80/960 Ry differs from 100/1200 Ry by 3.5 meV/atom and 0.10 GPa on 54-site W |
+| ecutwfc / ecutrho 100 / 1200 Ry | **User**, 2026-12-05 02:42 ("we should use 100/1200 Ry") | 100 Ry clears every pslibrary suggested cutoff of the element set (largest: wfc 53.8 Ry for Os, rho 645 Ry for V; `docs/quantum-espresso-frontier.md`). Stress converges more slowly with cutoff than energy, and stress is a target. Measured: 80/960 Ry differs from 100/1200 Ry by 3.5 meV/atom and 0.10 GPa on 54-site W. Against 140/1680 (2-atom cells, 2026-12-05): −1.1 to −5.4 meV/atom per element (spread 4.3), stress up to 0.18 GPa (Mo, V, Cr), section 5 *Round-0 k-point and cutoff checks*. The UPF headers on Lux give 54 Ry (Os) and 645 Ry (V) |
 | Marzari–Vanderbilt smearing, 0.01 Ry | Agent (campaign QE settings) | Cold smearing keeps the energy close to the zero-smearing value and avoids the negative occupations of Methfessel–Paxton. Literature: 0.01 Ry (0.136 eV) is about the width of the published Methfessel–Paxton 0.1 eV. Not scanned |
 | conv_thr 1e-9 Ry, mixing_beta 0.3, electron_maxstep 200 | Agent | A tight SCF so that forces and stress are converged labels. A low mixing is used for spin-polarized transition-metal cells. Not scanned, and no failure rate was recorded at other values |
 | Settings fixed, not chosen from a convergence scan | Agent | Only spot checks were run: the cutoff check above and the k-mesh check below. One fixed set keeps every frame comparable |
@@ -636,3 +729,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | Moment policy for HydraGNN MD (section 5): directions imposed (NM/FM/AFM below T_N, disordered local moments re-drawn above it, plus NM), sizes from the moment-size head. Re-draw interval and alloy switch temperature open |
 | 2026-12-05 | After the W-ALLOY-LUX report: round-0 jobs held; k-point check (4/6/8 on W27Mo27, a six-element SQS, Cr54 AFM; jobs 462921–462922) and cutoff check (140/1680 against 100/1200; 462923–462925) submitted from worktree `matsim-agents-checks` (d993d883); scripts in `scripts/datasets/round0_checks/`. Round 0 to be resubmitted with 16 OpenMP threads per frame after the k-point result |
 | 2026-12-05 | Moment sizes: option (a), a HydraGNN head predicting them from the local environment, as in Lupo Pasini et al., *Mach. Learn.: Sci. Technol.* 3, 025007 (2022) (user's decision). Implemented as `--magnetic-moment-head` (job variant magnetic = 2); not yet trained on Lux |
+| 2026-12-05 | Cutoff check, element cells done (462923 timed out, continued by 462998): 140/1680 − 100/1200 = −1.1 to −5.4 meV/atom, spread 4.3 meV/atom, stress up to 0.18 GPa. Alloy frames and the k-point result pending. User: "we cannot compromise the accuracy", so tolerances are not relaxed; if confirmed, the cutoff is raised, to a value chosen from a scan against a denser reference |
