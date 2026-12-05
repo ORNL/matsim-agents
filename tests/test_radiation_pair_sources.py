@@ -36,7 +36,11 @@ from matsim_agents.science.irradiation.contracts import (
     SpeciesSpectrum,
 )
 from matsim_agents.science.irradiation.pka_sampling import sample_pka_events
-from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
+from matsim_agents.science.kinetics.cluster_dynamics import (
+    BimolecularReaction,
+    ClusterState,
+    Mobility,
+)
 from matsim_agents.workflows import runner
 from matsim_agents.workflows.active_learning import loop
 from matsim_agents.workflows.radiation import cascade_study, neb_execution
@@ -340,6 +344,49 @@ def test_species_sources_feed_kinetics_without_counting_gas_as_host(
     assert result["final_populations"][host.key] == 0
     assert result["final_populations"][he.key] == pytest.approx(40)
     assert result["final_populations"][cr_s.key] == pytest.approx(60)
+    assert result["model"] == "linear" and "model_form" not in result
+    he_cr = ClusterState(
+        n_vacancies=0, n_helium=1, n_hydrogen=0, solutes=(("Cr", 1),), environment="bulk"
+    )
+    pair = BimolecularReaction(
+        mechanism="cluster_association",
+        reactant_keys=(he.key, cr_s.key),
+        product_key=he_cr.key,
+        evidence_ref="synthetic",
+        qualification="synthetic",
+        capture_radius_m=3e-10,
+    )
+    he_mobility = Mobility(
+        state_key=he.key,
+        evidence_ref="synthetic",
+        qualification="synthetic",
+        diffusivity_m2_s=1e-9,
+        table_temperature_K=300,
+    )
+    coupled_inputs = {
+        **kinetics.model_dump(),
+        "states": [s.model_dump() for s in (host, he, cr_i, cr_s, he_cr)],
+        "mobilities": [he_mobility.model_dump()],
+        "bimolecular_reactions": [pair.model_dump()],
+    }
+    with pytest.raises(ValueError, match="atomic_volume_m3"):
+        ClusterKineticsSpec.model_validate(coupled_inputs)
+    coupled = ClusterKineticsSpec.model_validate(
+        {**coupled_inputs, "atomic_volume_m3": 1.6e-29, "atomic_volume_ref": "synthetic"}
+    )
+    mean_field = run_cluster_kinetics(
+        coupled, spec, source, temperature_K=300, neb_root=None, neb_report=None
+    )
+    final = mean_field["final_populations"]
+    assert mean_field["model"] == "mean_field"
+    assert mean_field["volume_m3"] == pytest.approx(1.6e-29 * 10)
+    assert final[he_cr.key] == pytest.approx(40, rel=1e-3)
+    assert final[cr_s.key] == pytest.approx(20, rel=1e-3)
+    assert final[he.key] + final[he_cr.key] == pytest.approx(40, rel=1e-9)
+    form = mean_field["model_form"]
+    assert form["linear_final_populations"][he.key] == pytest.approx(40)
+    assert form["relative_deviation_of_linear"][he_cr.key] == pytest.approx(1.0)
+    assert form["max_relative_deviation_of_linear"] > 1.0
     with pytest.raises(ValueError, match="every configured species"):
         validate_source_mappings(kinetics.model_copy(update={"species_source_classes": ()}), spec)
     incomplete = spec.model_copy(update={"species_substitutional_sources": {}})

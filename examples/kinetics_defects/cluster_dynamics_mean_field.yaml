@@ -1,0 +1,49 @@
+# Mean-field (bimolecular) cluster dynamics with model-form and missing-channel checks.
+# Validate: matsim-agents kinetics cluster-dynamics cluster_dynamics_mean_field.yaml --validate
+# Solve:    matsim-agents kinetics cluster-dynamics cluster_dynamics_mean_field.yaml --out cd_mf
+# Every number below is ILLUSTRATIVE and SYNTHETIC: replace each with evidence (NEB migration
+# barriers and prefactors, capture radii with a reference) before drawing any conclusion.
+temperature_K: 700
+volume_m3: 1.0e-21          # volume holding the cluster counts below
+states:
+  v:    {n_vacancies: 1, n_helium: 0, n_hydrogen: 0, environment: bulk}
+  i:    {n_vacancies: 0, n_helium: 0, n_hydrogen: 0, n_interstitials: 1, environment: bulk}
+  he:   {n_vacancies: 0, n_helium: 1, n_hydrogen: 0, environment: interstitial}
+  vhe:  {n_vacancies: 1, n_helium: 1, n_hydrogen: 0, environment: bulk}
+mobilities:
+  - {state: i, evidence_ref: illustrative-synthetic, qualification: synthetic,
+     migration_barrier_eV: 0.05, prefactor_m2_s: 1.0e-7}
+  - {state: he, evidence_ref: illustrative-synthetic, qualification: synthetic,
+     migration_barrier_eV: 0.06, prefactor_m2_s: 1.0e-7}
+  - {state: v, evidence_ref: illustrative-synthetic, qualification: synthetic,
+     migration_barrier_eV: 1.7, prefactor_m2_s: 1.0e-6}
+bimolecular_reactions:
+  - {mechanism: frenkel_recombination, reactants: [v, i], product: null,
+     evidence_ref: illustrative-synthetic, qualification: synthetic, capture_radius_m: 6.0e-10}
+  - {mechanism: cluster_association, reactants: [v, he], product: vhe,
+     evidence_ref: illustrative-synthetic, qualification: synthetic, capture_radius_m: 4.0e-10}
+reactions:
+  - {mechanism: helium_detrapping, source: vhe, target: v, evidence_ref: illustrative-synthetic,
+     qualification: synthetic, barrier_eV: 4.0, attempt_frequency_hz: 1.0e13,
+     open_terms: [{species: He, delta: -1, reservoir: interstitial_he, basis: illustrative}]}
+sources:
+  - {state: v, rate_per_s: 1.0, reservoir: cascades, basis: illustrative}
+  - {state: i, rate_per_s: 1.0, reservoir: cascades, basis: illustrative}
+  - {state: he, rate_per_s: 0.01, reservoir: n_alpha, basis: illustrative}
+sinks:
+  - {state: i, rate_per_s: 1.0e3, sink: dislocations, basis: illustrative}
+  - {state: v, rate_per_s: 1.0e-3, sink: dislocations, basis: illustrative}
+initial_populations: {v: 0.0}
+times_s: [1.0, 100.0, 1.0e4]
+uncertainty: {observable_state: vhe, barrier_sigma_eV: 0.05, attempt_frequency_log10_sigma: 0.3,
+              temperature_sigma_K: 10, capture_radius_log10_sigma: 0.1, n_samples: 50,
+              time_s: 1.0e4}
+model_form: {observable_state: vhe, time_s: 1.0e4}
+channel_sensitivity:
+  observable_state: vhe
+  time_s: 1.0e4
+  candidate_states:
+    v2: {n_vacancies: 2, n_helium: 0, n_hydrogen: 0, environment: bulk}
+  candidate_bimolecular:
+    - {mechanism: cluster_association, reactants: [v, v], product: v2,
+       evidence_ref: illustrative-synthetic, qualification: synthetic, capture_radius_m: 6.0e-10}

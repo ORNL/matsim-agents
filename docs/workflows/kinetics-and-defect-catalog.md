@@ -106,6 +106,27 @@ builds and checks the network (inventory conservation, mechanisms, rate basis) a
 report without solving. Otherwise `DIR/cluster-dynamics.json` is written, labelled exploratory.
 No rates, barriers or prefactors are defaulted; future-work features are rejected.
 
+Mean-field (bimolecular) coupling is opt-in. Give `volume_m3` (the volume holding the cluster
+counts), per-state `mobilities` (a table `diffusivity_m2_s` with its `table_temperature_K`, or
+a `migration_barrier_eV` with an explicit `prefactor_m2_s`) and `bimolecular_reactions`
+(`reactants: [a, b]`, `product` or `null`, and either a `capture_radius_m` for the
+diffusion-limited coefficient `k = 4 pi r (D_a + D_b)` or a tabulated
+`rate_coefficient_m3_s`). Rates are `k N_a N_b / V` (`k N_a^2 / 2V` for `a == b`); the system
+is integrated with BDF and an exact Jacobian. Capture radii, diffusivities and prefactors have
+no defaults; a diffusion-limited reaction whose reactants have no mobility is an error, and
+`steady_state` is refused once bimolecular reactions are present (several steady states can
+exist). Two optional diagnostics:
+
+* `model_form: {observable_state, time_s, rel_tol}` solves with and without the bimolecular
+  terms and reports `linear_adequate` or `bimolecular_coupling_matters` for that observable.
+* `channel_sensitivity: {observable_state, time_s, candidate_states, candidate_reactions,
+  candidate_bimolecular}` removes each configured reaction and sink in turn, adds each
+  user-proposed candidate channel, and ranks the change of the observable.
+
+The `uncertainty` block can also sample `attempt_frequency_log10_sigma`, `temperature_sigma_K`
+and `capture_radius_log10_sigma`, and lists what remains unpropagated. A worked synthetic example
+is `examples/kinetics_defects/cluster_dynamics_mean_field.yaml`.
+
 ## Not covered
 
 Magnetic state of W/Fe alloys, DFT qualification, harmonic-TST prefactors (a user-supplied

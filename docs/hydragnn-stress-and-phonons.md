@@ -291,7 +291,7 @@ and none uses DFT+U.
 | k-points, 54-atom labels | 3×3×3 (≈0.22 Å⁻¹), plus a dense-mesh correction from reference unit cells at 18³ | as above | the raw mesh lies within the published range but is coarser than Byggmästar's 0.15 Å⁻¹. Byggmästar is the closest precedent, because it also produced MLIP reference data. The energy and stress correction described above brings the pure-element frames to the converged mesh; for the alloy it is an approximation (see below) |
 | spin | non-polarized | non-polarized (Byggmästar 2025, Zhao 2020, Zhang 2025); not stated elsewhere. Byggmästar 2025 found magnetic CrV only 10 meV/atom below non-magnetic; in Zhao 2020 the moment vanished in a spin-polarized test of VTaCrW | supported by the literature for the dilute alloy. Not for pure Cr: the Cr test (job 461651) puts AFM bcc Cr 9.5 meV/atom below non-magnetic at a = 2.846 Å, above the 5 meV/atom tolerance (see open point 2) |
 | supercells | 54 atoms (labels); 1024 atoms (production) | 128-atom SQS/random cells (Zhao, Zhang 2025, Zhang 2026); 80–160 (Roy); 251 for interstitials (Byggmästar 2021) | 54 atoms is enough for training labels. Defect energies from the 54-atom gas and vacancy frames are not converged formation energies; the 1024-atom cells are used for those |
-| composition | W–Ta–Cr–V–Hf–Mo | W–Ta–Cr–V–Hf (El Atwani 2023) | Cr follows El Atwani 2023. A project email names Ti instead of Cr; this is not settled |
+| composition | W–Ta–Cr–V–Hf–Mo | W–Ta–Cr–V–Hf (El Atwani 2023) | Cr follows El Atwani 2023. Confirmed by the user on 2026-12-05: Cr, not Ti (a project email naming Ti was a typo). Cr is why NM, FM and AFM starting states are computed |
 
 **Open points.**
 

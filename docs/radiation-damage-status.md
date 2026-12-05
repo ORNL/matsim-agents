@@ -179,7 +179,7 @@ atoms cannot be separated by element. Ambiguous assignments, unmapped species, c
 interstitials, and combination with geometric pair sources are refused. The raw interstitial
 observable remains total; the mapped host-interstitial source excludes separately counted
 species. Substitutional states do not track the displaced host inventory. These geometric
-assignments and linear kinetics are unqualified; omitted spectrum rates make species kinetics
+assignments and the kinetics (linear or mean-field) are unqualified; omitted spectrum rates make species kinetics
 partial, and isotope identity and source covariance are not represented.
 
 An optional `cascade_sources.pair_source` classifies multiple Wigner-Seitz pairs per cascade.
@@ -295,8 +295,9 @@ still need assessment. No physically qualified barrier or defect yield is establ
 
 ### Exploratory cluster kinetics
 
-Optional `cluster_kinetics` runs the existing fixed-temperature, linear cluster master
-equation using explicitly mapped `cascade_sources.cluster_sources`. For example, with a
+Optional `cluster_kinetics` runs the fixed-temperature cluster master equation using
+explicitly mapped `cascade_sources.cluster_sources`. It is linear unless
+`bimolecular_reactions` are configured (see below). For example, with a
 vacancy source already configured for the `bulk` unit-vacancy state:
 
 ```yaml
@@ -373,10 +374,24 @@ its scenario partial and is reported explicitly.
 
 Separate vacancy and interstitial sources alone do not create a pair population. The geometric
 classification and transfer of a representative barrier to every pair in its class are explicit
-modelling assumptions, not proof of physical correlation or equivalence. The solver is linear:
-it does not model concentration-dependent vacancy-interstitial association or propagate
-cascade-source uncertainty. Results remain `exploratory_unqualified`, including when the solver
-reports `complete`.
+modelling assumptions, not proof of physical correlation or equivalence. Without
+`bimolecular_reactions` the solver is linear and does not model concentration-dependent
+association. Cascade-source uncertainty is not propagated in either case. Results remain
+`exploratory_unqualified`, including when the solver reports `complete`.
+
+Mean-field association between evolving populations (for example free vacancy-interstitial
+recombination or He trapping at solutes) is enabled with `bimolecular_reactions`, per-state
+`mobilities` and an `atomic_volume_m3` with its `atomic_volume_ref`; the volume holding the
+counts is `atomic_volume_m3` times the source target-atom count. Each reaction needs its own
+capture radius or tabulated coefficient and evidence reference; nothing is defaulted, and a
+reaction may not join states of different magnetic scenarios. When these are present the
+result also carries `model_form`: the linear solution, the relative deviation of each linear
+final population from the mean-field one and whether the linear model populates states the
+mean-field model leaves empty. Mean-field rates assume well-mixed, uncorrelated populations:
+in-cascade correlated recombination, spatial gradients and surfaces are not described, and that
+model-form error is itself not quantified. Channels nobody proposed are not discovered; the
+standalone `kinetics cluster-dynamics` `channel_sensitivity` block only ranks removal of the
+configured channels and addition of user-proposed candidates.
 
 ## Qualification levels
 
@@ -398,7 +413,7 @@ reports `complete`.
 | 4 | Species, spin and MLIP capability gate | `discovery/species_support.py` | `IMPLEMENTED_TESTED` | Re/Os/H/He are `MLIP_UNSUPPORTED` or undeclared. |
 | 5 | Binding and insertion energy contracts | `discovery/gas_energetics.py` | `IMPLEMENTED_TESTED` | No energies computed. |
 | 6 | Mechanism registry and NEB preparation | `kinetics/gas_mechanisms.py` | `IMPLEMENTED_TESTED` | No barriers computed. |
-| 7 | Cluster-dynamics bridge | `kinetics/cluster_dynamics.py` | `IMPLEMENTED_TESTED` | Bubble physics rejected as future work; bubble kinetics `NOT_ESTABLISHED`. |
+| 7 | Cluster-dynamics bridge | `kinetics/cluster_dynamics.py`, `kinetics/mean_field.py` | `IMPLEMENTED_TESTED` | Linear master equation plus opt-in mean-field bimolecular rates (Smoluchowski `4 pi r (D_a + D_b)` or tabulated, BDF), a linear vs mean-field model-form comparison, a remove/add channel sensitivity and Monte Carlo over barriers, attempt frequency, temperature, diffusivity and capture radius. Tested on synthetic networks (closed-form hetero- and self-association, low-dose agreement with linear) only; no qualified mobility or capture radius is supplied. Bubble pressure, morphology and bursting rejected as future work; bubble kinetics `NOT_ESTABLISHED`. |
 | 8 | Transfer-driven gas acquisition | `campaign/gas_transfer.py` | `IMPLEMENTED_TESTED` | Not shown to beat random selection on any real data. |
 | 9 | 1,024-site QE campaign | `campaign/gas_qe_campaign.py` | `IMPLEMENTED_TESTED` | Re/Os/H/He PSlibrary 1.0.0 PAW files are now in the Frontier cache, checksummed, with headers inspected (see `SOURCE.txt` there). The campaign cutoffs (100/1200 Ry, from the 54-site convergence scans) clear the PSlibrary recommended maxima (wfc 53.8 Ry for Os, rho 645 Ry for V), enforced by `backends/dft/pseudo_validation.py`, but are provisional and not shown converged. The convergence workflow (`workflows/numerical_convergence.py`, Frontier config `examples/qe_convergence/frontier_point_defects.yaml`) produced the scans recorded in `examples/fusion_bcc_1024/dft-parameterization.md`; all 7 protocols in `deployments/common/qe-protocols.yaml` remain `unqualified`. No QE run with them yet. Own dispatch, not `slurm_jobs`. |
 | 10 | External SPECTRA-PKA adapter | `integrations/external/spectra_pka/` | `EXTERNAL_SMOKE_RUN` | Built on Frontier; PKA data archive (`pkas.zip`) cached, extracted per campaign. One real run (W-182, upstream PWR test spectrum) gave `STRUCTURALLY_VALID`, after the `columns=` line and parser layout were fixed. Not validated against a reference. |
