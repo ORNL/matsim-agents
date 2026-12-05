@@ -54,6 +54,7 @@ ELASTIC_AMPS = (-0.01, -0.005, 0.005, 0.01)
 ELASTIC_VOLUME_STRAINS = (-0.02 / 3, 0.02 / 3)  # linear strains giving about -2%/+2% volume
 RATTLE_VOLUME_STRAINS = (-0.01, 0.0, 0.01)
 RATTLE_SIGMAS = (0.02, 0.05, 0.10)
+KREF_FAMILY = "kref"  # unit cells for the k-point correction of the rattled supercells
 
 
 def _strained(atoms, eps):
@@ -135,16 +136,19 @@ def build(args) -> list:
                     )
                 )
     sc = cell0.repeat(tuple(args.supercell))
+    rattles = []  # (frame, strain of cell0) for the k-point references
     for vs in RATTLE_VOLUME_STRAINS:
         for sigma in RATTLE_SIGMAS:
             a = _strained(sc, vs * np.eye(3))
             a.positions += rng.normal(scale=sigma, size=a.positions.shape)
             frames.append(_tag(a, "rattle", linear_strain=vs, sigma=sigma, cell_strain=0.0))
+            rattles.append((a, vs * np.eye(3)))
     for _ in range(args.n_sheared_rattles):
         e = rng.normal(scale=0.005, size=(3, 3))
         a = _strained(sc, 0.5 * (e + e.T))
         a.positions += rng.normal(scale=0.05, size=a.positions.shape)
         frames.append(_tag(a, "rattle", linear_strain=0.0, sigma=0.05, cell_strain=0.005))
+        rattles.append((a, 0.5 * (e + e.T)))
     if args.anchors:
         frames += _anchor_frames(args.anchors, args.element, args.n_anchors, rng)
     # One mesh per family of strained cells (from the unstrained cell), so the k-mesh does
@@ -159,11 +163,49 @@ def build(args) -> list:
             f.info["kpts"] = " ".join(map(str, kmesh(cell0, args.kspacing)))
         else:
             f.info["kpts"] = " ".join(map(str, kmesh(f, args.kspacing)))
+    if args.rattle_kspacing:
+        # Appended last, so the ids (and fingerprints) of the other frames do not change.
+        frames += _kpoint_references(cell0, rattles, args, start=len(frames))
     for i, f in enumerate(frames):
-        f.info["frame_id"] = f"{args.element}-{f.info['family']}-{i:03d}"
+        f.info.setdefault("frame_id", f"{args.element}-{f.info['family']}-{i:03d}")
         f.info["element"] = args.element
         f.pbc = True
     return frames
+
+
+def _kpoint_references(cell0, rattles, args, start):
+    """Unit cells that carry the rattled supercells' energy and stress to the dense mesh.
+
+    A supercell of ``n`` cells at the mesh ``m`` samples the Brillouin zone like the unit cell
+    at ``n * m``, so for small displacements its k-point error is that of the strained unit
+    cell: ``collect`` adds ``N * (e_dense - e_coarse)`` (per-atom energies of the two reference
+    cells) to the energy and ``s_dense - s_coarse`` to the stress. Forces are left as they are.
+    """
+    coarse = tuple(
+        m * n
+        for m, n in zip(
+            kmesh(cell0.repeat(tuple(args.supercell)), args.rattle_kspacing),
+            args.supercell,
+            strict=True,
+        )
+    )
+    dense = kmesh(cell0, args.kspacing)
+    if coarse == dense:
+        return []
+    refs, by_strain = [], {}
+    for frame, eps in rattles:
+        key = tuple(np.round(eps, 12).ravel())
+        if key not in by_strain:
+            pair = []
+            for role, mesh in (("coarse", coarse), ("dense", dense)):
+                ref = _tag(_strained(cell0, eps), KREF_FAMILY, kref_role=role)
+                ref.info["kpts"] = " ".join(map(str, mesh))
+                ref.info["frame_id"] = f"{args.element}-{KREF_FAMILY}-{start + len(refs):03d}"
+                refs.append(ref)
+                pair.append(ref.info["frame_id"])
+            by_strain[key] = pair
+        frame.info["kref_coarse"], frame.info["kref_dense"] = by_strain[key]
+    return refs
 
 
 def kmesh(atoms, spacing):
@@ -347,12 +389,18 @@ def label(args) -> int:
     return 1 if failed else 0
 
 
+def _voigt(stress):
+    stress = np.asarray(stress, dtype=float)
+    return np.array([stress[i, j] for i, j in VOIGT]) if stress.shape == (3, 3) else stress
+
+
 def collect(args) -> int:
     from ase.calculators.singlepoint import SinglePointCalculator
     from ase.io import read, write
 
     frames = read(args.structures, index=":", format="extxyz")
     out, missing, failed, stale, settings = [], [], [], [], set()
+    records = {}
     for f in frames:
         fid = f.info["frame_id"]
         path = Path(args.workdir) / fid / "result.json"
@@ -374,15 +422,27 @@ def collect(args) -> int:
             stale.append(fid)
             continue
         settings.add(settings_sha)
+        records[fid] = rec
+    for f in frames:
+        fid = f.info["frame_id"]
+        if fid not in records or f.info["family"] == KREF_FAMILY:
+            continue  # the references serve the correction only: the coarse one is unconverged
+        rec = records[fid]
+        energy, stress = rec["energy_eV"], _voigt(rec["stress_eV_per_A3"])
         a = f.copy()
-        stress = np.asarray(rec["stress_eV_per_A3"], dtype=float)
-        if stress.shape == (3, 3):
-            stress = np.array([stress[i, j] for i, j in VOIGT])
+        if "kref_coarse" in f.info:
+            pair = [records.get(f.info[k]) for k in ("kref_coarse", "kref_dense")]
+            if None in pair:
+                failed.append(fid)  # cannot be put on the dense mesh yet
+                continue
+            (c, nc), (d, nd) = [(r, len(r["forces_eV_per_A"])) for r in pair]
+            de = len(f) * (d["energy_eV"] / nd - c["energy_eV"] / nc)
+            ds = _voigt(d["stress_eV_per_A3"]) - _voigt(c["stress_eV_per_A3"])
+            energy, stress = energy + de, stress + ds
+            a.info["kpoint_correction_eV"] = float(de)
+            a.info["kpoint_correction_stress_eV_per_A3"] = " ".join(f"{x:.10g}" for x in ds)
         a.calc = SinglePointCalculator(
-            a,
-            energy=rec["energy_eV"],
-            forces=np.asarray(rec["forces_eV_per_A"]),
-            stress=stress,
+            a, energy=energy, forces=np.asarray(rec["forces_eV_per_A"]), stress=stress
         )
         a.info["dft_backend"] = "qe"
         out.append(a)

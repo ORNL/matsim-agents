@@ -142,6 +142,8 @@ def test_rattle_kspacing_changes_only_the_rattled_supercells(tmp_path):
 
     default = read(_build(tmp_path), index=":")
     coarse = read(_build(tmp_path, extra=("--rattle-kspacing", "0.3")), index=":")
+    # The k-point reference cells come last (see the next test); the frames before are unchanged.
+    coarse = coarse[: len(default)]
     assert [f.info["frame_id"] for f in default] == [f.info["frame_id"] for f in coarse]
     for d, c in zip(default, coarse, strict=True):
         assert np.array_equal(d.positions, c.positions)
@@ -152,6 +154,58 @@ def test_rattle_kspacing_changes_only_the_rattled_supercells(tmp_path):
             assert nq.structure_fingerprint(d) != nq.structure_fingerprint(c)
         else:
             assert nq.structure_fingerprint(d) == nq.structure_fingerprint(c)
+
+
+def test_rattle_kspacing_appends_kpoint_references_after_the_other_frames(tmp_path):
+    from ase.io import read
+
+    default = read(_build(tmp_path), index=":")
+    coarse = read(_build(tmp_path, extra=("--rattle-kspacing", "0.3")), index=":")
+    refs = coarse[len(default) :]
+    assert refs and all(f.info["family"] == nq.KREF_FAMILY for f in refs)
+    # One coarse/dense pair per distinct rattle strain: 3 volume strains + 1 sheared cell.
+    assert len(refs) == 2 * (len(nq.RATTLE_VOLUME_STRAINS) + 1)
+    by_id = {f.info["frame_id"]: f for f in refs}
+    for r in (f for f in coarse if f.info["family"] == "rattle"):
+        c, d = by_id[r.info["kref_coarse"]], by_id[r.info["kref_dense"]]
+        assert list(nq._frame_kpts(c)) == [8, 8, 8]  # 4x4x4 on the 2x2x2 supercell
+        assert list(nq._frame_kpts(d)) == list(nq._frame_kpts(default[0]))
+        assert len(c) == len(d) == 2  # the conventional bcc cell
+        # The reference is the strained unit cell of the rattled supercell.
+        assert np.allclose(c.cell.array * 2, r.cell.array)
+    # Without a coarser rattle mesh there is nothing to correct.
+    assert all(f.info["family"] != nq.KREF_FAMILY for f in default)
+
+
+def test_collect_puts_rattled_frames_on_the_dense_mesh(tmp_path, capsys):
+    from ase.io import read
+
+    path = _build(tmp_path, extra=("--rattle-kspacing", "0.3"))
+    frames = read(path, index=":")
+    work = tmp_path / "runs"
+    for f in frames:
+        _write_result(work, f, "q")
+    rattle = next(f for f in frames if f.info["family"] == "rattle")
+    for role, e, s in (("kref_coarse", -10.0, 0.0), ("kref_dense", -10.2, 0.01)):
+        p = work / rattle.info[role] / "result.json"
+        rec = json.loads(p.read_text())
+        rec["energy_eV"], rec["stress_eV_per_A3"] = e, [s] * 3 + [0.0] * 3
+        p.write_text(json.dumps(rec))
+    out = tmp_path / "labelled.extxyz"
+    args = ["collect", "--structures", str(path), "--workdir", str(work), "--out", str(out)]
+    assert nq.main(args) == 0
+    got = {f.info["frame_id"]: f for f in read(out, index=":")}
+    assert all(f.info["family"] != nq.KREF_FAMILY for f in got.values())
+    a = got[rattle.info["frame_id"]]
+    de = len(rattle) * (-10.2 - -10.0) / 2  # per-atom difference of the 2-atom reference cells
+    assert a.get_potential_energy() == pytest.approx(-10.0 + de)
+    assert a.get_stress()[:3] == pytest.approx([0.01] * 3)
+    assert a.info["kpoint_correction_eV"] == pytest.approx(de)
+    # A rattle frame whose references are not labelled yet is held back.
+    (work / rattle.info["kref_dense"] / "result.json").unlink()
+    capsys.readouterr()
+    assert nq.main(args) == 1
+    assert rattle.info["frame_id"] in json.loads(capsys.readouterr().out)["failed"]
 
 
 def test_structure_fingerprint_changes_with_the_lattice_constant(tmp_path):
