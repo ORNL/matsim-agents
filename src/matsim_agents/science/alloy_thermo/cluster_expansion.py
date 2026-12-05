@@ -239,7 +239,9 @@ class ClusterLattice:
         """Order each cluster's sites so its leg-label tuple is lexicographically minimal."""
         k = clusters.shape[1]
         if k < 3 or not len(clusters):
-            keys = [(int(self.leg[a, b]),) for a, b in clusters] if k == 2 else [()] * len(clusters)
+            keys: list[tuple[int, ...]] = []
+            for c in clusters:
+                keys.append((int(self.leg[c[0], c[1]]),) if k == 2 else ())
             return clusters, keys
         pairs = list(itertools.combinations(range(k), 2))
         perms = list(itertools.permutations(range(k)))
