@@ -260,3 +260,12 @@ once at the end. Not treated: magnetism (all cells run spin-unpolarized, an appr
 the Cr-containing cells), relaxed defect geometries (all single points), and validation of the
 gas energetics (solution, binding and migration energies against DFT), which comes after the
 retrain.
+
+Submitted on Lux as jobs 461626–461631 (`SHARD=0/6` … `5/6`) from a separate worktree at
+72b7311b, data root `runs/alloy-gas-labels`.
+
+Running the unit tests on Lux: load `gcc/14.4.0` (with the module line used by the job scripts)
+before `pytest`. Without it, the venv's `adios2` wheel fails to import (`GLIBCXX_3.4.32` not
+found in the system libstdc++), and `test_hydragnn_node_sum_head.py` and
+`test_gpu_qualification.py` report 6 failures and 6 errors. With the module loaded they pass, and
+the rest of the suite passes either way (5577 passed, 21 skipped).
