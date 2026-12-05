@@ -182,7 +182,7 @@ smearing 0.01 Ry and conv_thr 1e-9 Ry. These are the job's defaults. On Frontier
 54-site W at 80/960 Ry was 3.5 meV/atom and 0.10 GPa away from 100/1200
 (`point_defects_followup_cutoff`). The W and Ta labels made at 80/960 were therefore
 replaced; the 100/1200 labels go to `runs/near-eq-qe-100`. The cutoff and smearing are
-fixed choices; they were not chosen from a convergence scan. The 54-atom supercells use a 3×3×3 k-mesh.
+fixed choices; they were not chosen from a convergence scan. The fixed 3×3×3 k-mesh is for the 1,024-atom production cells (`examples/fusion_bcc_1024`). Label and validation cells use a k-spacing: 0.22/Å for the 54-atom frames, which also gives 3×3×3, and denser meshes for the small cells.
 
 **Cost.** One 54-atom W supercell on one MI355X at a 3³ mesh (14 k-points) takes 1 h 40 min:
 SCF 3410 s, forces 533 s, stress 1994 s. At 4³ one SCF iteration takes about 350 s, and

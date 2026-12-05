@@ -56,6 +56,9 @@ qe:
   #     degauss 0.010 are provisional and NOT shown converged.
   #  3. Numerically qualified production values: none yet. Every protocol in
   #     deployments/common/qe-protocols.yaml is unqualified.
+  # Fixed by decision (2026-12-04): 100/1200 Ry, mv 0.010 Ry and 3x3x3 on the 1,024-atom cell are the
+  # campaign settings. They are not scanned further. The MLIP labels use the same cutoff and smearing
+  # (docs/hydragnn-stress-and-phonons.md).
   # The former 51/650 Ry sat below the Os wfc recommendation and is diagnostic-only; the former
   # 60/720 Ry, 2x2x2, degauss 0.02, conv_thr 1e-6 pre-dated the scans.
   ecutwfc_ry: 100.0
