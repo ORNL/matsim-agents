@@ -226,3 +226,37 @@ The shift varies by 2 meV/atom and up to 0.6 GPa across strains, so a constant e
 would not remove it. The 12 reference cells per element take a few minutes on one CPU node.
 
 An 18³ EOS of the 2-atom cell gives σ_h = 0 at a0 ≈ 3.177 Å (PBE reference 3.184 Å).
+
+## Campaign-material labels: alloy, Re/Os and H/He (2026-12-04)
+
+The near-equilibrium dataset above covers pure W and pure Ta only, and the validation sets add
+W–X pairs and small random cells. The campaign material is the six-element alloy
+(`examples/fusion_bcc_1024`) with Re/Os transmutation products and H/He gas. A model trained
+on W/Ta cannot be trusted there, so `scripts/datasets/alloy_gas_labels.py build` makes training
+frames for it. It writes the `near_equilibrium_qe.py` format, so the same `label` and `collect`
+stages and the same QE protocol (100/1200 Ry, mv 0.01 Ry) apply:
+
+| family | frames | content |
+|---|---|---|
+| `alloy` | 56 | 4 random 54-site orderings at the campaign composition (W34 Ta7 V5 Cr3 Mo3 Hf2) at the Vegard PBE constant 3.162 Å: EOS ±2 %, rattles at 3 volumes; the 6 Voigt strains ±1 % on one ordering |
+| `transmutation` | 20 | Re1, Re3, Os1, Os2, Re2Os1 on W sites of pure W and of one alloy ordering, unrattled and rattled |
+| `gas` | 46 | in pure W and in one alloy ordering: bulk; He and H tetrahedral and octahedral; V1, V1He1, V1He2, V1H1, V1H2, V1He1H1, 1NN V2He2; unrattled and rattled |
+| `gasref` | 4 | H2 at 0.70/0.75/0.80 Å and an isolated He atom in a 10 Å box, Gamma point |
+| `kref` | 214 | k-point reference unit cells, below |
+
+The 54-site cells use the fixed 3×3×3 mesh. They are put on the 18³ mesh of the pure-element
+labels as described above, with one change for mixed cells: each frame names one reference pair
+per metal element present, at the frame's own lattice constant and strain, and `kref_terms` weights each pair by
+that element's fraction among the metal atoms. `collect` then adds
+`N·Σ_X w_X (e_dense − e_coarse)_X` and the matching stress. For the alloy this is an
+approximation: the k-point error of the mixture is taken as the composition-weighted error of
+the pure elements in the same cell, and H/He atoms take the host's correction. It has not been
+checked against an alloy supercell at a denser mesh.
+
+The 122 supercell frames at about 1 h 40 min each on one GPU are about 200 GPU-hours. They are labelled
+on several nodes at once with `SHARD=i/n` (`job-near-eq-qe-lux.sh`; each job takes frames
+i, i+n, …), with `EXTRA_ELEMENTS="Re Os H He"` for the added pseudopotentials, and collected
+once at the end. Not treated: magnetism (all cells run spin-unpolarized, an approximation for
+the Cr-containing cells), relaxed defect geometries (all single points), and validation of the
+gas energetics (solution, binding and migration energies against DFT), which comes after the
+retrain.

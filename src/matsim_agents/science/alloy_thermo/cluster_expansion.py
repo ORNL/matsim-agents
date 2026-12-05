@@ -504,7 +504,7 @@ def fit_cluster_expansion(
     method: str = "ridge",
     alphas: Sequence[float] | None = None,
     n_folds: int = 5,
-    seed: int = 0,
+    seed: int,
 ) -> ClusterExpansionFit:
     """Regularised fit of total energies of occupations of ``lattice``'s supercell.
 

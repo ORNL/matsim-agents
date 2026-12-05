@@ -25,6 +25,7 @@ from ase import Atoms
 from ase.build import bulk
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
+from matsim_agents.core.site_moments import set_species_with_moments
 from matsim_agents.science.defects.bcc import (
     DUMBBELL_ORIENTATIONS,
     generate_bcc_interstitial,
@@ -314,8 +315,13 @@ def _edit(
 ) -> Atoms:
     """Substitute then remove parent sites; surviving atoms keep their parent ``atom_id``."""
     atoms = _with_ids(parent)
-    for site, symbol in (substitute or {}).items():
-        atoms.symbols[site] = symbol
+    if substitute:
+        # A parent with per-site initial_magmoms is refused: the substituted site would keep the
+        # host's moment (core.site_moments).
+        symbols = atoms.get_chemical_symbols()
+        for site, symbol in substitute.items():
+            symbols[site] = symbol
+        set_species_with_moments(atoms, symbols)
     for site in sorted(set(remove), reverse=True):
         del atoms[site]
     return atoms

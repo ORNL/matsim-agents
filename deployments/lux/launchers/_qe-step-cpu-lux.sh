@@ -33,7 +33,13 @@ if command -v module >/dev/null 2>&1 || [[ -f /sw/lux/init/profile ]]; then
   # shellcheck disable=SC1091
   command -v module >/dev/null 2>&1 || source /sw/lux/init/profile
   module reset >/dev/null 2>&1
-  module use "${REPO}/external/quantum-espresso/lux/modulefiles"
+  # The modulefiles sit next to the release the binary comes from
+  # (<qe>/lux/release/<build>/bin/pw.x -> <qe>/lux/modulefiles), so a git worktree without its
+  # own external/ still finds them. Fall back to <repo>/external for other layouts.
+  MODULE_DIR="$(cd "$(dirname "${PW_BIN}")/../../.." && pwd)/modulefiles"
+  [[ -d "${MODULE_DIR}" ]] || MODULE_DIR="${REPO}/external/quantum-espresso/lux/modulefiles"
+  [[ -d "${MODULE_DIR}" ]] || { echo "QE modulefiles not found next to ${PW_BIN}" >&2; exit 2; }
+  module use "${MODULE_DIR}"
   module load "${QE_CPU_MODULE:-quantum-espresso/develop_omp5-cpu}"
 fi
 export OMP_NUM_THREADS="${THREADS_PER_RANK}" OMP_PLACES=cores OMP_PROC_BIND=close

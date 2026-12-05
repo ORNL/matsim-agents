@@ -20,7 +20,10 @@
 # Environment: PSEUDO_DIR (required), ECUTWFC_RY=100 ECUTRHO_RY=1200 DEGAUSS_RY=0.01,
 # CONV_THR_RY=1e-9, CPU_SLOTS=8 CPU_RANKS=12 CPU_MAX_ATOMS=16, GPU_SLOTS=8 GPU_THREADS=4,
 # GPUS_PER_FRAME=1 (one rank and one k-point pool per GPU), POOLS=both|cpu|gpu,
-# LIMIT (frames per element and pool, for a smoke test).
+# LIMIT (frames per element and pool, for a smoke test), EXTRA_ELEMENTS (e.g. "Re Os H He":
+# pseudopotentials added to the six alloy elements; off by default, because every listed UPF
+# enters the settings fingerprint and would invalidate existing labels), SHARD (i/n: this job
+# labels frames i, i+n, ... of each pool, so n jobs can share one data root; collect is skipped).
 # =============================================================================
 set -euo pipefail
 [[ $# -ge 2 ]] || { echo "usage: $0 <data_root> <element>..." >&2; exit 2; }
@@ -36,6 +39,7 @@ CPU_SLOTS="${CPU_SLOTS:-8}"; CPU_RANKS="${CPU_RANKS:-12}"; CPU_MAX_ATOMS="${CPU_
 GPU_THREADS="${GPU_THREADS:-4}"; GPUS_PER_FRAME="${GPUS_PER_FRAME:-1}"
 GPU_SLOTS="${GPU_SLOTS:-$(( 8 / GPUS_PER_FRAME ))}"; POOLS="${POOLS:-both}"
 LIMIT_ARGS=(); [[ -n "${LIMIT:-}" ]] && LIMIT_ARGS=(--limit "${LIMIT}")
+[[ -n "${SHARD:-}" ]] && LIMIT_ARGS+=(--shard "${SHARD}")
 
 qe_config() {  # <pw_bin> <wrapper> <out>
   cat > "$3" <<EOF
@@ -45,6 +49,12 @@ pseudo_dir: ${PSEUDO_DIR}
 pseudopotentials:
 $(for el in W Ta Mo Cr Hf; do echo "  ${el}: ${el}.pbe-spn-kjpaw_psl.1.0.0.UPF"; done)
   V: V.pbe-spnl-kjpaw_psl.1.0.0.UPF
+$(for el in ${EXTRA_ELEMENTS:-}; do
+  case "${el}" in
+    H|He) echo "  ${el}: ${el}.pbe-kjpaw_psl.1.0.0.UPF" ;;
+    *) echo "  ${el}: ${el}.pbe-spn-kjpaw_psl.1.0.0.UPF" ;;
+  esac
+done)
 ecutwfc_ry: ${ECUTWFC_RY:-100.0}
 ecutrho_ry: ${ECUTRHO_RY:-1200.0}
 occupations: smearing
@@ -90,6 +100,7 @@ if [[ "${POOLS}" != cpu ]]; then
   done
 fi
 if [[ -n "${cpu_pid}" ]]; then wait "${cpu_pid}" || rc=1; fi
+[[ -n "${SHARD:-}" ]] && exit "${rc}"  # the other shards' frames are not done yet: collect once
 for el in "$@"; do
   "${PY}" "${SCRIPT}" collect --structures "${DATA_ROOT}/${el}/structures.extxyz" \
     --workdir "${DATA_ROOT}/${el}/runs" --out "${DATA_ROOT}/${el}/labelled.extxyz" || rc=1
