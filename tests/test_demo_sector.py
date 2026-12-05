@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import importlib.util
+import math
+from pathlib import Path
+
+import pytest
+
+NEUTRONICS = Path(__file__).resolve().parents[1] / "scripts" / "neutronics"
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, NEUTRONICS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+g = _load("demo_sector_geometry")
+merge_mod = _load("merge_spectra")
+
+
+def test_parameters_match_the_cited_values():
+    assert g.R0_M == 9.0 and g.ASPECT == 3.1 and g.N_TF_COILS == 16
+    assert pytest.approx(9.0 / 3.1) == g.A_M
+    assert pytest.approx(22.5) == g.SECTOR_DEG
+    # blanket total is the mean of the inboard 0.755 m and outboard 0.982 m of Federici 2019 Table 3
+    assert pytest.approx((0.755 + 0.982) / 2, abs=1e-3) == g.BLANKET_TOTAL_M
+
+
+def test_source_rate_is_2gw_of_dt():
+    assert pytest.approx(7.09e20, rel=1e-2) == g.SOURCE_RATE_TOTAL_PER_S
+    assert pytest.approx(g.SOURCE_RATE_TOTAL_PER_S / 16) == g.SOURCE_RATE_SECTOR_PER_S
+
+
+def test_plasma_boundary_extent():
+    pts = g.plasma_boundary()
+    rs = [r for r, _ in pts]
+    zs = [z for _, z in pts]
+    assert max(rs) == pytest.approx(g.R0_M + g.A_M, rel=1e-3)
+    assert max(zs) == pytest.approx(g.KAPPA * g.A_M, rel=1e-3)
+    assert min(rs) < g.R0_M - 0.9 * g.A_M and math.isclose(min(zs), -max(zs), rel_tol=1e-3)
+
+
+def _doc(seed, flux, std):
+    return {
+        "identity": "x",
+        "energy_boundaries": [1.0, 2.0, 3.0],
+        "flux": flux,
+        "provenance": {
+            "particles": 10,
+            "batches": 2,
+            "seed": seed,
+            "statepoint_sha256": f"h{seed}",
+            "flux_standard_deviation": std,
+        },
+    }
+
+
+def test_merge_averages_and_combines_errors():
+    m = merge_mod.merge([_doc(1, [2.0, 4.0], [0.3, 0.4]), _doc(2, [4.0, 8.0], [0.4, 0.3])])
+    assert m["flux"] == [3.0, 6.0]
+    assert m["provenance"]["flux_standard_deviation"][0] == pytest.approx(0.25)
+    assert m["provenance"]["particles_total"] == 40
+
+
+def test_merge_rejects_mismatched_histories():
+    bad = _doc(2, [1.0, 1.0], [0.1, 0.1])
+    bad["provenance"]["particles"] = 99
+    with pytest.raises(ValueError):
+        merge_mod.merge([_doc(1, [1.0, 1.0], [0.1, 0.1]), bad])

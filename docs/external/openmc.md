@@ -317,3 +317,5 @@ helium = to_transmutation_evidence(
   in the result. The Fe-55 hand check shares the runner's cross sections, so it tests
   bookkeeping, not the nuclear data. The hydrogen and helium appm from that run were not
   compared with any reference.
+
+For a transported D-T fusion first-wall spectrum (generic EU-DEMO-class sector, CAD + DAGMC), see [fusion-neutronics-model.md](fusion-neutronics-model.md).
