@@ -12,6 +12,10 @@
 #          OPENMC_HDF5_ROOT    HDF5 prefix (default: $HDF5_ROOT, else $HDF5_DIR)
 #          OPENMC_SKIP_DATA=1  do not download the 3.4 GB cross sections or the 27 MB chain
 #          OPENMC_SKIP_SMOKE=1 skip the Co-59 activation check
+#          OPENMC_USE_DAGMC=1  build with DAGMC (CAD geometry); OPENMC_DAGMC_ROOT must then be a
+#                      prefix with lib/cmake/dagmc, MOAB and Eigen (default: off, as validated)
+#          OPENMC_BUILD_DIR    CMake build directory (default: <OPENMC_DIR>/build)
+#          OPENMC_RECORD       build record (default: <OPENMC_DATA_DIR>/openmc-build-record.txt)
 #          OPENMC_RUNTIME_LIBS  extra LD_LIBRARY_PATH entries for the smoke test (on Frontier:
 #                      the HDF5 lib, GCC snos/lib64 and MPICH lib directories; see the docs)
 # Needs internet (clone, pip, data), so run it on a login node. No allocation is required.
@@ -68,11 +72,20 @@ python -m pip install --quiet numpy h5py scipy matplotlib pandas lxml uncertaint
     setuptools endf ipython
 python -m pip install --quiet --no-deps "${SRC}"
 
-# 3. C++ library (libopenmc.so), serial: no MPI, no OpenMP, no DAGMC or libMesh.
-BUILD="${SRC}/build"
+# 3. C++ library (libopenmc.so), serial: no MPI, no OpenMP, no libMesh; DAGMC only on request.
+BUILD="${OPENMC_BUILD_DIR:-${SRC}/build}"
+DAGMC_ARGS=()
+if [[ "${OPENMC_USE_DAGMC:-0}" == "1" ]]; then
+    [[ -d "${OPENMC_DAGMC_ROOT:-}/lib/cmake/dagmc" ]] || {
+        echo "OPENMC_USE_DAGMC=1 needs OPENMC_DAGMC_ROOT with lib/cmake/dagmc" >&2
+        exit 2
+    }
+    DAGMC_ARGS=(-DOPENMC_USE_DAGMC=on -DCMAKE_PREFIX_PATH="${OPENMC_DAGMC_ROOT}")
+fi
 cmake -S "${SRC}" -B "${BUILD}" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_COMPILER="${CXX_BIN}" -DCMAKE_C_COMPILER="${CC_BIN}" \
-    -U'HDF5_*' -DHDF5_ROOT="${HDF5}" -DOPENMC_USE_MPI=off -DOPENMC_USE_OPENMP=off
+    -U'HDF5_*' -DHDF5_ROOT="${HDF5}" -DOPENMC_USE_MPI=off -DOPENMC_USE_OPENMP=off \
+    "${DAGMC_ARGS[@]}"
 cmake --build "${BUILD}" --parallel "${OPENMC_JOBS:-8}"
 LIB="${BUILD}/lib/libopenmc.so"
 [[ -f "${LIB}" ]] || LIB="$(find "${BUILD}" -name 'libopenmc.so' | head -1)"
@@ -106,13 +119,14 @@ if [[ "${OPENMC_SKIP_DATA:-0}" != "1" ]]; then
 fi
 
 # 5. Record what was built; data hashes are local, the publisher gives none.
-RECORD="${DATA}/openmc-build-record.txt"
+RECORD="${OPENMC_RECORD:-${DATA}/openmc-build-record.txt}"
 {
     echo "openmc_tag=${TAG}"
     echo "openmc_commit=$(git -C "${SRC}" rev-parse HEAD)"
     echo "python=$(python --version 2>&1)"
     echo "cxx=$("${CXX_BIN}" --version | head -1)"
     echo "hdf5=${HDF5}"
+    echo "dagmc=$([[ "${OPENMC_USE_DAGMC:-0}" == "1" ]] && echo "${OPENMC_DAGMC_ROOT}" || echo off)"
     echo "libopenmc_sha256=$(sha256sum "${PKG}/lib/libopenmc.so" | cut -d' ' -f1)"
     [[ -f "${CHAIN}" ]] && echo "chain_sha256=$(sha256sum "${CHAIN}" | cut -d' ' -f1)"
     [[ -f "${XS_XML}" ]] && echo "cross_sections_xml_sha256=$(sha256sum "${XS_XML}" | cut -d' ' -f1)"
