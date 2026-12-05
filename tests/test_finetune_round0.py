@@ -267,3 +267,13 @@ def test_smoke_frames_label_and_collect(tmp_path, fake_qe):
     argv = ["collect", "--structures", str(small), "--workdir", str(tmp_path / "runs")]
     assert nq.main([*argv, "--out", str(out)]) == 0
     assert len(read(out, index=":")) == 3
+
+
+def test_moment_error_accepts_zero_nm_moments_and_needs_one_per_atom_otherwise():
+    assert r0.moment_error("nm", None, 2) is None
+    assert r0.moment_error("nm", [0.0, 0.0], 2) is None
+    assert "NM run" in r0.moment_error("nm", [0.1, 0.0], 2)
+    assert r0.moment_error("afm", [0.5, -0.5], 2) is None
+    assert r0.moment_error("afm", [0.0, -0.0], 2) is None
+    assert r0.moment_error("fm", None, 2)
+    assert r0.moment_error("fm", [0.5], 2)

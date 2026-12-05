@@ -897,6 +897,19 @@ def smoke(args) -> int:
     return 0
 
 
+def moment_error(mag: str, moments, n_atoms: int) -> str | None:
+    """Why a labelled frame's moments are unsound, or None. NM runs (nspin 1) report no moments
+    or zeros; spin-polarized runs report one moment per atom. A spin-polarized run may still
+    converge to zero moments: that is a physical result, not an infrastructure error."""
+    if mag == "nm":
+        if moments is not None and np.any(np.abs(np.asarray(moments, dtype=float)) > 0):
+            return f"NM run has moments {moments}"
+        return None
+    if moments is None or len(moments) != n_atoms:
+        return f"moments {moments}"
+    return None
+
+
 def smoke_check(args) -> int:
     """Stage 'first': small cells done with sound moments, big cell stopped with saved state.
     Stage 'resumed': the big cell's later segment restarted from the saved state."""
@@ -913,11 +926,9 @@ def smoke_check(args) -> int:
             if rec.get("magnetic_state") != mag:
                 errors.append(f"{fid}: magnetic_state {rec.get('magnetic_state')}")
             m = rec.get("magmoms_muB")
-            if mag == "nm":
-                if m is not None:
-                    errors.append(f"{fid}: NM run has moments {m}")
-            elif m is None or len(m) != 2:
-                errors.append(f"{fid}: moments {m}")
+            err = moment_error(mag, m, 2)
+            if err:
+                errors.append(f"{fid}: {err}")
             else:
                 print(f"[smoke] {fid}: moments {m}")
             pw_in = (runs / fid / "pw.in").read_text()
