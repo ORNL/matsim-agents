@@ -325,3 +325,63 @@ def test_auto_references_with_provenance_and_manual_override(tmp_path, monkeypat
             assert f is not None
         if "He" in e["composition"]:
             assert f is None
+
+
+def test_parent_has_atom_ids(tmp_path):
+    spec = dict(host="Cu", lattice_parameter_A=2.9, supercell=3)
+    generate_catalog(CatalogConfig(catalog=CatalogSpec(**spec)), tmp_path)
+    parent = read(tmp_path / "parent.extxyz")
+    assert parent.get_array("atom_id").tolist() == list(range(len(parent)))
+
+
+def test_loader_expands_the_relax_mlip_block(tmp_path, monkeypatch):
+    from matsim_agents.workflows.defect_catalog import load_catalog_config
+
+    monkeypatch.setenv("CATALOG_TEST_LOGDIR", str(tmp_path / "weights"))
+    path = tmp_path / "cat.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "catalog": {"host": "Cu", "lattice_parameter_A": 2.9, "supercell": 3},
+                "relax": {
+                    "mlip": {
+                        "backend": "hydragnn",
+                        "logdir": "${CATALOG_TEST_LOGDIR}",
+                        "hydragnn_root": "src-tree",
+                    }
+                },
+            }
+        )
+    )
+    mlip = load_catalog_config(path).relax.mlip
+    assert mlip["logdir"] == str(tmp_path / "weights")
+    assert mlip["hydragnn_root"] == str(tmp_path / "src-tree")
+
+
+def test_relax_catalog_with_a_relative_output_directory(tmp_path, monkeypatch):
+    """The backend reports absolute paths; a relative --out must still give relative ones."""
+    import os
+    from types import SimpleNamespace
+
+    import matsim_agents.backends.mlip.relaxation as relaxation
+    from matsim_agents.workflows import defect_catalog
+
+    def fake_relax(args, calculators=None):
+        target = os.path.join(os.path.abspath(args.output_dir), "relaxed.extxyz")
+        return SimpleNamespace(
+            final_energy_eV=-1.0,
+            final_max_force_eV_per_A=0.0,
+            converged=True,
+            optimized_structure_path=target,
+        )
+
+    monkeypatch.chdir(tmp_path)
+    spec = dict(host="Cu", lattice_parameter_A=2.9, supercell=3)
+    cfg = CatalogConfig(catalog=CatalogSpec(**spec), relax={"mlip": {"backend": "stand-in"}})
+    monkeypatch.setattr(relaxation, "relax_with_mlip", fake_relax)
+    monkeypatch.setattr(relaxation, "RelaxStructureInput", lambda **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(relaxation, "CalculatorCache", lambda: None)
+    monkeypatch.setattr(defect_catalog, "_model_identifier", lambda mlip: "stand-in")
+    generate_catalog(cfg, "catalog_out")
+    manifest = read_manifest(defect_catalog.relax_catalog(cfg, "catalog_out"))
+    assert all(r["relaxed_path"].startswith("relaxed/") for r in manifest["results"].values())

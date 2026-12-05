@@ -840,22 +840,32 @@ def resolve_mlip_block(container: dict[str, Any], base: Path) -> None:
         resolve_mlip_paths(container["mlip"], base)
 
 
+def expand_mlip_block(block: dict[str, Any], path: Path, vars_block: Any = None) -> dict[str, Any]:
+    """A raw ``mlip`` mapping from the YAML file ``path`` with ``${VAR}`` substituted.
+
+    Values come from the environment and the file's ``vars:`` mapping; the backend's
+    relative paths then resolve against the file's directory.
+    """
+    import yaml
+
+    from matsim_agents.execution.variables import expand_variables, variable_defaults
+
+    defaults = variable_defaults(vars_block, source=path)
+    block = yaml.safe_load(expand_variables(yaml.safe_dump(block), defaults, source=path))
+    return resolve_mlip_paths(block, path.parent)
+
+
 def load_mlip_config(path: str | Path) -> MLIPBackendConfig:
     """Read the ``mlip`` block of a YAML file.
 
     ``${VAR}`` references inside the block are substituted from the environment
     and the file's ``vars:`` mapping; relative paths resolve against the file.
     """
-    import yaml
-
     from matsim_agents.core.yamlio import load_yaml_mapping
-    from matsim_agents.execution.variables import expand_variables, variable_defaults
 
     path = Path(path).expanduser().resolve()
     data = load_yaml_mapping(path)
     block = data.get("mlip")
     if not isinstance(block, dict) or "backend" not in block:
         raise ValueError(f"{path}: mlip block must define backend: {' | '.join(MLIP_BACKENDS)}")
-    defaults = variable_defaults(data.get("vars"), source=path)
-    block = yaml.safe_load(expand_variables(yaml.safe_dump(block), defaults, source=path))
-    return parse_mlip_config(resolve_mlip_paths(block, path.parent))
+    return parse_mlip_config(expand_mlip_block(block, path, data.get("vars")))

@@ -6,6 +6,7 @@ is refused unless the network validation reports qualified evidence for every ev
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
@@ -197,12 +198,14 @@ def build_network(config: BuildConfig, out: str | Path) -> tuple[Path, dict[str,
     used = 0
     counts = {HARMONIC: 0, FIXED: 0, NONE_SOURCE: 0}
     for path, transition, result in loaded:
+        # Stage each record; a rejected one must leave no states or barrier-less events behind.
+        staged = copy.deepcopy(network)
         try:
             spec = vib.get(transition.transition_id)
             harmonic = harmonic_by_id.get(transition.transition_id, {})
-            add_candidate_transition(network, transition)
+            add_candidate_transition(staged, transition, reuse_states=True)
             events = attach_neb_result(
-                network,
+                staged,
                 transition,
                 result,
                 attempt_frequency_hz=config.attempt_frequency_hz,
@@ -210,6 +213,7 @@ def build_network(config: BuildConfig, out: str | Path) -> tuple[Path, dict[str,
                 artifacts={"record": str(path)},
                 attempt_frequencies_hz=harmonic,
             )
+            sources = []
             for event in events:
                 direction = event.provenance.get("direction", "forward")
                 if direction in harmonic:
@@ -223,16 +227,20 @@ def build_network(config: BuildConfig, out: str | Path) -> tuple[Path, dict[str,
                     source, note = FIXED, event.prefactor_note
                 else:
                     source, note = NONE_SOURCE, None
-                counts[source] += 1
+                sources.append(source)
                 prov = {**event.provenance, PREFACTOR_SOURCE_KEY: source}
                 if source == HARMONIC:
                     prov["vineyard_prefactor_hz"] = f"{event.attempt_frequency_hz:.6e}"
-                network.replace_transition(
+                staged.replace_transition(
                     event.model_copy(update={"provenance": prov, "prefactor_note": note})
                 )
-            used += 1
         except ValueError as exc:
             skipped.append({"record": str(path), "reason": str(exc)})
+            continue
+        network = staged
+        used += 1
+        for source in sources:
+            counts[source] += 1
     if used == 0:
         raise KineticsError(f"no record gave barrier evidence; skipped: {skipped}")
     target = write_network(network, out)
@@ -267,7 +275,9 @@ def _arrhenius(points: list[tuple[float, float]]) -> dict[str, float] | None:
 def run_kmc(config: KmcConfig, out_dir: str | Path) -> Path:
     network = read_network(config.network)
     initial = _resolve_initial(network, config.initial_state)
-    report = validate_network(network, initial)
+    # The fallback frequency is honoured by exploratory rates only; qualified stays strict.
+    fallback = config.fallback_attempt_frequency_hz if config.require == "exploratory" else None
+    report = validate_network(network, initial, fallback_attempt_frequency_hz=fallback)
     if config.require == "qualified" and not report.ready_for_qualified_kmc:
         raise KineticsError(
             "qualified KMC refused: the network lacks qualified evidence "

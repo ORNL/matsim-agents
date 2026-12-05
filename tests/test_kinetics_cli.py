@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
@@ -78,3 +79,76 @@ def test_build_validate_kmc(tmp_path, monkeypatch):
     kmc.write_text(kmc.read_text() + "require: qualified\n")
     r = runner.invoke(app, ["kinetics", "kmc", str(kmc), "--out", str(tmp_path / "q")])
     assert r.exit_code != 0 and "qualified" in r.output
+
+
+def _build(tmp_path, **extra):
+    from matsim_agents.workflows.kinetics_run import BuildConfig, build_network
+
+    cfg = BuildConfig.model_validate(
+        {"network_id": "t", "records": [str(tmp_path / "neb")]} | extra
+    )
+    path, info = build_network(cfg, tmp_path / "network.json")
+    return json.loads(path.read_text()), info
+
+
+def _record_files(tmp_path):
+    return sorted((tmp_path / "neb").glob("*/neb-mlip-record.json"))
+
+
+def test_shared_state_with_other_geometry_reuses_the_canonical_state(tmp_path, monkeypatch):
+    """Two hops from V1 whose relaxed V1 fingerprints differ still meet in one state."""
+    _records(tmp_path, monkeypatch)
+    first, second = _record_files(tmp_path)
+    data = json.loads(second.read_text())
+    data["transition"]["initial"]["geometry_fingerprint"] = "f" * 64
+    second.write_text(json.dumps(data))
+    network, info = _build(tmp_path, attempt_frequency_hz=1e13)
+    assert info["n_used"] == 2, info["skipped"]
+    start = data["transition"]["initial"]["defect_config_id"]
+    assert [s["config_id"] for s in network["states"]].count(start) == 1
+    fingerprints = {e["provenance"]["initial_geometry_fingerprint"] for e in network["events"]
+                    if e["provenance"]["direction"] == "forward"}  # fmt: skip
+    assert "f" * 64 in fingerprints and len(fingerprints) == 2
+
+
+def test_rejected_record_leaves_no_states_or_events(tmp_path, monkeypatch):
+    _records(tmp_path, monkeypatch)
+    first, second = _record_files(tmp_path)
+    data = json.loads(second.read_text())
+    data["result"]["method_id"] = "another-method"  # attach_neb_result rejects it
+    second.write_text(json.dumps(data))
+    network, info = _build(tmp_path, attempt_frequency_hz=1e13)
+    assert info["n_used"] == 1 and len(info["skipped"]) == 1
+    assert "method" in info["skipped"][0]["reason"]
+    assert len(network["states"]) == 2 and len(network["events"]) == 2
+    assert all(e["evidence"] is not None for e in network["events"])
+
+
+def test_fallback_attempt_frequency_allows_exploratory_kmc_only(tmp_path, monkeypatch):
+    from matsim_agents.workflows.kinetics_run import KineticsError, KmcConfig, run_kmc
+
+    _records(tmp_path, monkeypatch)
+    network, _ = _build(tmp_path)  # no attempt frequency stored
+    assert all(e["attempt_frequency_hz"] is None for e in network["events"])
+    start = json.loads(_record_files(tmp_path)[0].read_text())["transition"]["initial"]
+    base = {
+        "network": str(tmp_path / "network.json"),
+        "initial_state": start["defect_config_id"],
+        "temperatures_K": [800],
+        "n_trajectories": 2,
+        "max_events": 5,
+        "horizon_s": 1e-3,
+    }
+    with pytest.raises(KineticsError, match="not ready"):
+        run_kmc(KmcConfig.model_validate(base), tmp_path / "k0")
+    summary = run_kmc(
+        KmcConfig.model_validate(base | {"fallback_attempt_frequency_hz": 1e13}), tmp_path / "k1"
+    )
+    assert json.loads(summary.read_text())["status"] == "exploratory"
+    with pytest.raises(KineticsError, match="qualified"):
+        run_kmc(
+            KmcConfig.model_validate(
+                base | {"fallback_attempt_frequency_hz": 1e13, "require": "qualified"}
+            ),
+            tmp_path / "k2",
+        )
