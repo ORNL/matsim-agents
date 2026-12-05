@@ -26,8 +26,13 @@ Subcommands::
 
 ``label`` runs inside a Slurm allocation. Each slot is one ``pw.x`` step through the
 ``pw_wrapper`` of the QE config (``--gpu``: one GPU per slot). It is resumable: a frame
-whose ``result.json`` exists is skipped. ``build`` fixes the k-mesh of each frame from one
-k-spacing (one mesh per strained family).
+is skipped only when its ``result.json`` is converged, has energy, forces and stress, and
+records the fingerprints of the same structure (cell, positions, k-mesh) and the same QE
+physics settings (everything but the ``pw.x`` binary, wrapper and timeout, so the CPU and
+GPU builds share results). Any other result is recomputed. ``collect`` attaches a result
+only when its structure fingerprint matches and all results share one settings
+fingerprint, so a rebuild with another lattice constant or seed cannot reuse stale labels.
+``build`` fixes the k-mesh of each frame from one k-spacing (one mesh per strained family).
 """
 
 from __future__ import annotations
@@ -161,6 +166,63 @@ def kmesh(atoms, spacing):
     return tuple(max(1, math.ceil(b / spacing - 1e-9)) for b in recip)
 
 
+# QE settings that do not change the result: the binary (CPU or GPU build), its wrapper and
+# the timeout. ``kpts`` is per frame and part of the structure fingerprint instead.
+_NON_PHYSICS_QE_FIELDS = {"pw_bin", "pw_wrapper", "timeout_sec", "kpts"}
+
+
+def _frame_kpts(f) -> tuple[int, int, int]:
+    # extxyz reads "18 18 18" back as an int array; a hand-written file may keep a string.
+    raw = f.info["kpts"]
+    return tuple(int(x) for x in (raw.split() if isinstance(raw, str) else raw))
+
+
+def structure_fingerprint(f) -> str:
+    """SHA-256 of what a frame's QE result depends on besides the QE settings."""
+    from matsim_agents.core.hashing import sha256_json
+
+    return sha256_json(
+        {
+            "numbers": [int(z) for z in f.numbers],
+            "positions_A": np.round(f.positions, 6).tolist(),
+            "cell_A": np.round(f.cell.array, 6).tolist(),
+            "pbc": [bool(x) for x in f.pbc],
+            "kpts": list(_frame_kpts(f)),
+        }
+    )
+
+
+def qe_settings_fingerprint(cfg) -> str:
+    """SHA-256 of the QE physics settings (see ``_NON_PHYSICS_QE_FIELDS``)."""
+    from matsim_agents.core.hashing import sha256_json
+
+    return sha256_json(cfg.model_dump(mode="json", exclude=_NON_PHYSICS_QE_FIELDS))
+
+
+def _complete(rec) -> bool:
+    return bool(rec.get("converged")) and all(
+        rec.get(k) is not None for k in ("energy_eV", "forces_eV_per_A", "stress_eV_per_A3")
+    )
+
+
+def _read_result(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def reusable_result(path, structure_sha256: str, qe_settings_sha256: str) -> bool:
+    """True when ``path`` holds a complete result of this structure with these settings."""
+    rec = _read_result(path)
+    return (
+        rec is not None
+        and _complete(rec)
+        and rec.get("structure_sha256") == structure_sha256
+        and rec.get("qe_settings_sha256") == qe_settings_sha256
+    )
+
+
 def _launch(slot, args):
     from matsim_agents.execution.placement import ProcessLaunch
 
@@ -191,7 +253,14 @@ def label(args) -> int:
     frames = read(args.structures, index=":", format="extxyz")
     frames = [f for f in frames if args.min_atoms <= len(f) <= args.max_atoms]
     workdir = Path(args.workdir).resolve()
-    todo = [f for f in frames if not (workdir / f.info["frame_id"] / "result.json").exists()]
+    settings_sha = qe_settings_fingerprint(base_cfg)
+    todo = [
+        f
+        for f in frames
+        if not reusable_result(
+            workdir / f.info["frame_id"] / "result.json", structure_fingerprint(f), settings_sha
+        )
+    ]
     if args.limit is not None:
         todo = todo[: args.limit]
     print(f"[label] {len(frames)} frames in range, {len(todo)} to run, {args.slots} slots")
@@ -199,9 +268,7 @@ def label(args) -> int:
     def run(slot_frame):
         slot, f = slot_frame
         fid = f.info["frame_id"]
-        # extxyz reads "18 18 18" back as an int array; a hand-written file may keep a string.
-        raw = f.info["kpts"]
-        kpts = tuple(int(x) for x in (raw.split() if isinstance(raw, str) else raw))
+        kpts = _frame_kpts(f)
         cfg = base_cfg.model_copy(update={"kpts": kpts})
         wd = workdir / fid
         res = QEBackend(cfg).run_one(
@@ -209,6 +276,8 @@ def label(args) -> int:
         )
         rec = {
             "frame_id": fid,
+            "structure_sha256": structure_fingerprint(f),
+            "qe_settings_sha256": settings_sha,
             "converged": bool(res.converged),
             "return_code": res.return_code,
             "energy_eV": res.energy_eV,
@@ -242,17 +311,23 @@ def collect(args) -> int:
     from ase.io import read, write
 
     frames = read(args.structures, index=":", format="extxyz")
-    out, missing, failed = [], [], []
+    out, missing, failed, stale, settings = [], [], [], [], set()
     for f in frames:
         fid = f.info["frame_id"]
         path = Path(args.workdir) / fid / "result.json"
         if not path.exists():
             missing.append(fid)
             continue
-        rec = json.loads(path.read_text())
-        if not rec["converged"] or rec["stress_eV_per_A3"] is None:
+        rec = _read_result(path)
+        if rec is None or not _complete(rec):
             failed.append(fid)
             continue
+        # A result of another structure (rebuilt with another a, seed or k-spacing) or
+        # without fingerprints cannot be attached to this frame.
+        if rec.get("structure_sha256") != structure_fingerprint(f):
+            stale.append(fid)
+            continue
+        settings.add(rec.get("qe_settings_sha256"))
         a = f.copy()
         stress = np.asarray(rec["stress_eV_per_A3"], dtype=float)
         if stress.shape == (3, 3):
@@ -265,9 +340,17 @@ def collect(args) -> int:
         )
         a.info["dft_backend"] = "qe"
         out.append(a)
+    if len(settings) > 1:
+        error = {"error": "results use different QE settings", "settings": sorted(settings)}
+        print(json.dumps(error, indent=1))
+        return 1
     write(args.out, out, format="extxyz")
-    print(json.dumps({"written": len(out), "missing": missing, "failed": failed}, indent=1))
-    return 0 if not failed else 1
+    print(
+        json.dumps(
+            {"written": len(out), "missing": missing, "failed": failed, "stale": stale}, indent=1
+        )
+    )
+    return 0 if not (failed or stale) else 1
 
 
 def offsets(args) -> int:

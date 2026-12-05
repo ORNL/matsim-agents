@@ -88,3 +88,17 @@ def test_offsets_record_schema_is_checked(tmp_path):
     p.write_text('{"schema": "other"}')
     with pytest.raises(ValueError, match="not a"):
         load_offsets(p)
+
+
+def test_supplement_repeats_stay_out_of_the_random_validation_split():
+    pytest.importorskip("torch")
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import (
+        _split_training_only,
+    )
+
+    subset = [f"subset-{i}" for i in range(10)]
+    supplement = ["supp-0", "supp-0", "supp-1", "supp-1"]  # supplement_repeat=2
+    train, val = _split_training_only(subset, supplement, 0.2, seed=0)
+    assert val and all(g.startswith("subset-") for g in val)
+    assert sorted(train + val) == sorted(subset + supplement)
+    assert train[-len(supplement) :] == supplement

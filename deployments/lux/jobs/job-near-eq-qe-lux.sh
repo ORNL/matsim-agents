@@ -11,7 +11,8 @@
 # Label a near-equilibrium dataset (scripts/datasets/near_equilibrium_qe.py) with QE on one Lux
 # node. Small cells (<= CPU_MAX_ATOMS) run on the CPU build, CPU_SLOTS at a time with
 # CPU_RANKS ranks each. Larger cells run on the GPU build, one GPU per frame, at the same
-# time as the CPU frames. Resumable: frames with a result.json are skipped.
+# time as the CPU frames. Resumable: frames with a complete result.json of the same structure
+# and QE settings are skipped.
 #
 #   sbatch -A <account> deployments/lux/jobs/job-near-eq-qe-lux.sh <data_root> <element>...
 #
@@ -63,12 +64,15 @@ SCRIPT="${REPO}/scripts/datasets/near_equilibrium_qe.py"
 
 rc=0
 (
+  # Keep labelling the other elements after a failure, but report it to `wait` below.
+  cpu_rc=0
   for el in "$@"; do
     "${PY}" "${SCRIPT}" label --structures "${DATA_ROOT}/${el}/structures.extxyz" \
       --qe-config "${DATA_ROOT}/qe-cpu.yaml" --workdir "${DATA_ROOT}/${el}/runs" \
       --max-atoms "${CPU_MAX_ATOMS}" --slots "${CPU_SLOTS}" --ranks "${CPU_RANKS}" \
-      "${LIMIT_ARGS[@]}" || true
+      "${LIMIT_ARGS[@]}" || cpu_rc=1
   done
+  exit "${cpu_rc}"
 ) > "${DATA_ROOT}/label-cpu-${SLURM_JOB_ID:-local}.log" 2>&1 &
 cpu_pid=$!
 for el in "$@"; do

@@ -1,0 +1,249 @@
+"""Near-equilibrium QE labelling: resume and collect only reuse results of the same frame."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load(rel, name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+nq = _load("scripts/datasets/near_equilibrium_qe.py", "near_equilibrium_qe")
+
+
+def _build(tmp_path, a=3.18, seed=0):
+    out = tmp_path / f"build-{a}-{seed}"
+    assert (
+        nq.main(
+            [
+                "build",
+                "--element",
+                "W",
+                "--lattice",
+                "bcc",
+                "--a",
+                str(a),
+                "--seed",
+                str(seed),
+                "--supercell",
+                "2",
+                "2",
+                "2",
+                "--n-sheared-rattles",
+                "1",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    return out / "structures.extxyz"
+
+
+def _qe_yaml(tmp_path, name="qe.yaml", **over):
+    cfg = {
+        "pw_bin": "/x/pw.x",
+        "pw_wrapper": "/x/wrap.sh",
+        "pseudo_dir": "/x/pseudo",
+        "ecutwfc_ry": 80.0,
+        **over,
+    }
+    path = tmp_path / name
+    path.write_text("".join(f"{k}: {v}\n" for k, v in cfg.items()))
+    return path
+
+
+def _settings(path):
+    from matsim_agents.backends.dft.config import QEBackendConfig
+    from matsim_agents.core.yamlio import load_yaml_mapping
+
+    return nq.qe_settings_fingerprint(QEBackendConfig(**load_yaml_mapping(path)))
+
+
+def _write_result(workdir, f, settings_sha, *, converged=True, stress=True, structure=None):
+    rec = {
+        "frame_id": f.info["frame_id"],
+        "structure_sha256": structure or nq.structure_fingerprint(f),
+        "qe_settings_sha256": settings_sha,
+        "converged": converged,
+        "energy_eV": -10.0,
+        "forces_eV_per_A": np.zeros((len(f), 3)).tolist(),
+        "stress_eV_per_A3": np.zeros(6).tolist() if stress else None,
+    }
+    path = Path(workdir) / f.info["frame_id"] / "result.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rec))
+    return path
+
+
+def test_settings_fingerprint_ignores_the_binary_but_not_the_physics(tmp_path):
+    base = _settings(_qe_yaml(tmp_path))
+    assert _settings(_qe_yaml(tmp_path, "gpu.yaml", pw_bin="/y/pw.x", pw_wrapper="/y/w.sh")) == base
+    assert _settings(_qe_yaml(tmp_path, "cut.yaml", ecutwfc_ry=90.0)) != base
+
+
+def test_structure_fingerprint_changes_with_the_lattice_constant(tmp_path):
+    from ase.io import read
+
+    a = read(_build(tmp_path, a=3.18), index=":")
+    b = read(_build(tmp_path, a=3.20), index=":")
+    assert a[0].info["frame_id"] == b[0].info["frame_id"]
+    assert nq.structure_fingerprint(a[0]) != nq.structure_fingerprint(b[0])
+
+
+def test_only_complete_matching_results_are_reused(tmp_path):
+    from ase.io import read
+
+    f = read(_build(tmp_path), index="0")
+    s_fp, q_fp = nq.structure_fingerprint(f), "q"
+    path = _write_result(tmp_path, f, q_fp)
+    assert nq.reusable_result(path, s_fp, q_fp)
+    assert not nq.reusable_result(path, s_fp, "other-settings")
+    assert not nq.reusable_result(path, "other-structure", q_fp)
+    assert not nq.reusable_result(_write_result(tmp_path, f, q_fp, converged=False), s_fp, q_fp)
+    assert not nq.reusable_result(_write_result(tmp_path, f, q_fp, stress=False), s_fp, q_fp)
+    rec = json.loads(path.read_text())
+    rec.pop("structure_sha256")
+    path.write_text(json.dumps(rec))  # a result without fingerprints is recomputed
+    assert not nq.reusable_result(path, s_fp, q_fp)
+
+
+def test_label_reruns_failed_and_stale_frames(tmp_path, monkeypatch):
+    from ase.io import read
+
+    from matsim_agents.backends.dft import qe as qe_mod
+    from matsim_agents.backends.dft.base import DFTResult
+
+    structures = _build(tmp_path)
+    frames = read(structures, index=":")[:4]
+    structures = tmp_path / "four.extxyz"
+    from ase.io import write
+
+    write(structures, frames, format="extxyz")
+    frames = read(structures, index=":")
+    qe_yaml = _qe_yaml(tmp_path)
+    q_fp = _settings(qe_yaml)
+    work = tmp_path / "runs"
+    _write_result(work, frames[0], q_fp)  # done: skipped
+    _write_result(work, frames[1], q_fp, converged=False)  # timed out: retried
+    _write_result(work, frames[2], "old-settings")  # other QE settings: retried
+    ran = []
+
+    class _FakeQE:
+        def __init__(self, cfg):
+            pass
+
+        def run_one(self, spec):
+            ran.append(spec.job_id)
+            n = len(spec.atoms)
+            return DFTResult(
+                "qe",
+                spec.work_dir,
+                0,
+                True,
+                -1.0,
+                np.zeros((n, 3)),
+                np.zeros(6),
+                n,
+                1.0,
+                None,
+                None,
+            )
+
+    monkeypatch.setattr(qe_mod, "QEBackend", _FakeQE)
+    args = argparse.Namespace(
+        qe_config=str(qe_yaml),
+        structures=str(structures),
+        workdir=str(work),
+        min_atoms=1,
+        max_atoms=10**6,
+        limit=None,
+        slots=1,
+        gpu=False,
+        ranks=1,
+        threads=1,
+        node_devices=8,
+    )
+    assert nq.label(args) == 0
+    assert sorted(ran) == sorted(f.info["frame_id"] for f in frames[1:])
+    rec = json.loads((work / frames[1].info["frame_id"] / "result.json").read_text())
+    assert rec["structure_sha256"] == nq.structure_fingerprint(frames[1])
+    assert rec["qe_settings_sha256"] == q_fp
+
+
+def test_collect_refuses_results_of_another_structure(tmp_path, capsys):
+    from ase.io import read
+
+    old = read(_build(tmp_path, a=3.18), index=":")
+    new_path = _build(tmp_path, a=3.20)
+    new = read(new_path, index=":")
+    work = tmp_path / "runs"
+    for f in new[1:]:
+        _write_result(work, f, "q")
+    _write_result(work, old[0], "q")  # same frame_id, labels of the a=3.18 cell
+    out = tmp_path / "labelled.extxyz"
+    capsys.readouterr()  # drop the build summaries
+    assert (
+        nq.main(
+            ["collect", "--structures", str(new_path), "--workdir", str(work), "--out", str(out)]
+        )
+        == 1
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["stale"] == [new[0].info["frame_id"]]
+    assert len(read(out, index=":")) == len(new) - 1
+
+
+def test_collect_refuses_mixed_qe_settings(tmp_path):
+    new_path = _build(tmp_path)
+    from ase.io import read
+
+    frames = read(new_path, index=":")
+    work = tmp_path / "runs"
+    for i, f in enumerate(frames):
+        _write_result(work, f, "a" if i else "b")
+    assert (
+        nq.main(
+            [
+                "collect",
+                "--structures",
+                str(new_path),
+                "--workdir",
+                str(work),
+                "--out",
+                str(tmp_path / "o.extxyz"),
+            ]
+        )
+        == 1
+    )
+
+
+def test_lux_job_reports_cpu_labelling_failures():
+    text = (ROOT / "deployments/lux/jobs/job-near-eq-qe-lux.sh").read_text()
+    cpu = re.search(r"\n\(\n(.*?)\n\) >", text, re.S).group(1)
+    assert "|| true" not in cpu
+    assert "|| cpu_rc=1" in cpu and 'exit "${cpu_rc}"' in cpu
+    assert 'wait "${cpu_pid}" || rc=1' in text
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 5])
+def test_qha_mesh_is_gamma_free_for_every_size(n):
+    ev = _load("scripts/diagnostics/mlip_physics_eval.py", "mlip_physics_eval")
+    k = ev._mp_mesh(n)
+    assert k.shape == (n**3, 3)
+    assert np.all(np.abs(k) <= 0.5)
+    assert not np.any(np.all(np.isclose(k, 0.0), axis=1))
+    assert len({tuple(np.round(np.mod(x, 1.0), 9)) for x in k}) == n**3
