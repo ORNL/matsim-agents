@@ -483,6 +483,29 @@ sampling of a 54-site cell at 4×4×4.
 - Lesson: one GPU per 2-atom cell at 12×12×12 needs more than 1 h. A failure caused by the time
   limit is not an SCF failure.
 
+**Batch 2: denser cutoff reference and smearing scan (submitted 2026-12-05 18:53 EST).**
+
+| Set | Frames | Setting | Jobs (l1, continuation) |
+|---|---|---|---|
+| `ecut180/` | the six 2-atom element cells at 12×12×12 | 180/2160 Ry | 463341, 463342 |
+| `ecut180-alloy/` | W27Mo27 sqs01 eq NM at 4×4×4, 8 GPUs | 180/2160 Ry | 463343, 463344 |
+| `smear0005/`, `smear0020/` | the element cells | degauss 0.005 and 0.020 Ry, at 100/1200 | 463345–463348 |
+| `smear0005-cr54/`, `smear0020-cr54/` | Cr54 rat03 AFM at 4×4×4, 8 GPUs | degauss 0.005 and 0.020 Ry | 463349–463352 |
+
+- The user approved the batch with "get them done and submitted immediately".
+- Scripts: `build_checks2.py` and `submit-checks2.sh`. The frames are copied unchanged from
+  `ecut100/` and `kpts/`, so their extxyz headers are identical and `checks2.json` records the
+  fingerprints.
+- Same worktree, job script and QE settings (d993d883). Only the cutoff or the smearing changes.
+- `compare_checks.py` reports 100/1200 and 140/1680 against 180/2160 in `ecut180`, and each
+  smearing against the 0.010 Ry result in `smearing`.
+- Worst case if every job ran to its limit: 44 node-hours. Continuations exit within minutes
+  when the first job has finished every frame.
+- Not yet submitted:
+  - the k-point recheck at the final cutoff, which waits for the cutoff choice;
+  - the six-element SQS at 180/2160, to be added only if its 140/1680 force differences are
+    large.
+
 **Settings that differ from the 2026-12-05 DFT implementation directive.**
 - The directive gives provisional values of `conv_thr` 1e-7, `mixing_beta` 0.1 and
   `electron_maxstep` 150.
@@ -730,3 +753,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | After the W-ALLOY-LUX report: round-0 jobs held; k-point check (4/6/8 on W27Mo27, a six-element SQS, Cr54 AFM; jobs 462921–462922) and cutoff check (140/1680 against 100/1200; 462923–462925) submitted from worktree `matsim-agents-checks` (d993d883); scripts in `scripts/datasets/round0_checks/`. Round 0 to be resubmitted with 16 OpenMP threads per frame after the k-point result |
 | 2026-12-05 | Moment sizes: option (a), a HydraGNN head predicting them from the local environment, as in Lupo Pasini et al., *Mach. Learn.: Sci. Technol.* 3, 025007 (2022) (user's decision). Implemented as `--magnetic-moment-head` (job variant magnetic = 2); not yet trained on Lux |
 | 2026-12-05 | Cutoff check, element cells done (462923 timed out, continued by 462998): 140/1680 − 100/1200 = −1.1 to −5.4 meV/atom, spread 4.3 meV/atom, stress up to 0.18 GPa. Alloy frames and the k-point result pending. User: "we cannot compromise the accuracy", so tolerances are not relaxed; if confirmed, the cutoff is raised, to a value chosen from a scan against a denser reference |
+| 2026-12-05 | Batch 2 submitted (user: "get them done and submitted immediately"): 180/2160 element cells and W27Mo27 (463341–463344); smearing 0.005/0.020 Ry on the element cells and Cr54 AFM (463345–463352) |
