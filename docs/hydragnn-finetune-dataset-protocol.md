@@ -362,6 +362,31 @@ Order:
    then measure the error on ternaries the model has not seen.
 2. **0b** = E + F + G + H, about 16,700 GPU-h. It is labelled right after 0a in the same jobs.
 
+**Run record.** The record is kept in `round-0/README.md` and `round-0/jobs/submitted.tsv` under
+the dataset root, and `round-0/jobs/submit-round0.sh` is the submission script.
+
+The first submission, at be4c9f6b, was jobs 462355–462410:
+- Smoke stage 1 (462355) ran on Lux at 4×4×4. The W₂ NM, Cr₂ FM and Cr₂ AFM cells converged.
+  The 54-atom W27Cr27 AFM cell stopped at `max_seconds` 2677 with `tmp/pwscf.save`.
+- The smoke check then failed on two checker bugs: the smoke frames had no `family`, and the
+  zero moments of the NM run were refused. Both are fixed in 7f66f0de and d993d883.
+- 462356–462410 had not started and were cancelled. The stage-1 check passes on 462355's
+  outputs.
+
+The current submission is at d993d883:
+- Smoke stage 2 (462487) resumed at SCF iteration 15 and k-point 15 and passed.
+- Label chains: 462488–462535.
+- Relaxations: 462536–462539.
+- 6×6×6 check: 462540–462541.
+
+Measured speed: the spin-polarized 54-atom cell on one GPU takes about 150–190 s per SCF
+iteration.
+
+Observation to check on the pilot: both Cr₂ starts, FM and AFM, ended non-magnetic, with
+energies equal to within 0.5 µeV. This is likely the 4×4×4 mesh of the 2-atom cell. The
+pilot's Cr54 FM and AFM frames, whose k-spacing equals 12×12×12 on Cr₂, decide whether the
+magnetic states survive at the round's settings.
+
 **Fine-tune 1.** HydraGNN with magnetic inputs, trained on formation-energy labels. Before it may
 drive round 1 it must pass the entry check:
 - lattice constants within 1 %;
@@ -433,3 +458,4 @@ Only a passing checkpoint is used in the campaign.
 | 2026-12-05 | Checkpoint/restart on for every `pw.x` calculation type; NEB keeps its staged restarts |
 | 2026-12-05 | Round 0 generated as specified in section 5 (2,270 calcs, 954 spin-polarized, + 15 relaxations); starting magnitude 0.1; AFM sign from the ideal cell; NM frames carry zero moments |
 | 2026-12-05 | The user asked for all of round 0 to be submitted at once: 8-node 24 h chains behind the smoke test, pilot first in every shard |
+| 2026-12-05 | Smoke test passed on Lux (462355, 462487) after two checker fixes; round 0 queued as 462488–462541 |
