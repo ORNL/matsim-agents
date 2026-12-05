@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Three cheap QE checks that fix the one DFT protocol used for every label.
 
 1. Cutoff: stress and C_ij of a 2-atom cell at two cutoff pairs (80/960 Ry of the near-equilibrium

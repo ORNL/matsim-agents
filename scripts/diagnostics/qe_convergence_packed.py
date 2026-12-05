@@ -1,4 +1,15 @@
 #!/usr/bin/env python
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Run the pending decks of a numerical-convergence plan inside one Slurm allocation.
 
 The ``numerical_convergence`` submit stage sends one scheduler job per deck. On Lux that books
