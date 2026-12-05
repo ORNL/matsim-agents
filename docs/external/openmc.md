@@ -139,6 +139,44 @@ HDF5 1.14 from conda-forge into `.hpc-build/lux/hdf5-serial` (`LUX_CONDA` overri
 Validated on a Lux login node (2026-12-04): OpenMC 0.15.3, GCC 14.4.0, Python 3.11, ENDF/B-VIII.0 data; the Co-59
 activation check passed (relative error 1.5e-3, tolerance 1e-2). Not run on a compute node.
 
+**DAGMC (opt-in).** The default build stays serial without DAGMC. `OPENMC_USE_DAGMC=1` adds CAD (DAGMC `.h5m`)
+geometry support. It installs every extra library from conda-forge into `.hpc-build/lux/dagmc`: `dagmc=3.2.4` nompi,
+`moab=5.7` nompi, `hdf5=1.14` nompi and `eigen`, which DAGMC's CMake config needs. OpenMC, MOAB and DAGMC then share
+that single HDF5, so a different `OPENMC_HDF5_ROOT` is rejected. OpenMC is built in a separate `src/build-dagmc` and
+installed into its own `.hpc-build/lux/openmc-dagmc/` (`venv/`, `activate.sh`, `openmc-build-record.txt`), because the
+Python package carries its own `libopenmc.so`; the default `openmc/` environment is not touched. That `activate.sh`
+also puts the `openmc` executable on `PATH`, which `Model.run` needs. The record adds the installed dagmc, moab, hdf5
+and eigen versions. After the Co-59 check, the wrapper runs `deployments/common/setup/openmc-dagmc-smoke.py` on OpenMC's
+regression DAGMC model: an eigenvalue run, and a 14.1 MeV fixed-source run that tallies the group flux in a DAGMC cell.
+`LUX_BUILD_ROOT` moves the whole tree (default `.hpc-build/lux` in the checkout).
+
+```bash
+OPENMC_USE_DAGMC=1 OPENMC_BASE_PYTHON=.venv/bin/python bash deployments/lux/setup/build-openmc-lux.sh
+source .hpc-build/lux/openmc-dagmc/activate.sh
+```
+
+Validated on a Lux login node (2026-12-04): dagmc 3.2.4, moab 5.7.0, hdf5 1.14.6 and eigen 3.4.0, with the same data.
+k = 0.95809 +/- 0.00016 (5 batches x 200 particles; the regression reference of 1.083 used other data), and the
+DAGMC-cell flux was finite and non-zero in every group. Both checks passed. Not run on a compute node.
+
+**Reproducibility record (DAGMC build).** Everything the build depends on is pinned or recorded:
+
+- *Libraries.* The conda-forge solve moves over time, so the wrapper writes the exact prefix
+  (`conda list --explicit --md5`) to `.hpc-build/lux/openmc-dagmc/dagmc-conda-explicit.txt` and records its SHA-256.
+  Rebuild the same libraries with `OPENMC_DAGMC_LOCKFILE=<that file>` (the prefix is created from it, not re-solved).
+  The record also lists the transitive `double-down` (1.1.0) and `embree` (4.4.1), plus the Python and GCC used.
+- *Nuclear data.* The publisher gives no checksums, so the installer checks size and then SHA-256 of `chain_endfb80_pwr.xml`
+  (`98bf49c9...e87e`) and `cross_sections.xml` (`ba7f6d5a...f489`), the values of the validated build. A mismatch stops the
+  build; `OPENMC_CHAIN_SHA256` / `OPENMC_XS_XML_SHA256` set other expected values, `OPENMC_SKIP_DATA_HASH=1` disables it.
+- *Smoke test.* The record ends with `dagmc_smoke=PASS` (log in `dagmc-smoke.log`), `skipped` or `not-run`. A missing
+  regression model prints a warning instead of passing silently, and a failing smoke test fails the build.
+- *Studio wrapper.* `ai4science-studio` campaigns/w-alloy-lux/deployments-lux/setup/build-openmc-lux.sh only execs this
+  script, so there is one installer.
+
+The validated Lux install used Python 3.13 (not the 3.11 of the first Lux build above). The CAD-to-DAGMC conversion
+tooling (gmsh, `cad_to_dagmc`) is **not** installed: a reactor `.h5m` has to be produced elsewhere and no such model
+exists yet, so no 3D reactor spectrum has been computed with this build.
+
 ### Other systems
 
 ```bash
@@ -152,7 +190,8 @@ The common script is idempotent and defaults to `.hpc-build/openmc/` instead. It
 1. clones `openmc-dev/openmc` at `v0.15.3` with its vendored submodules into `OPENMC_DIR`
    (Git-ignored), and refuses a checkout at another tag;
 2. installs the OpenMC dependencies and the Python package (`pip install --no-deps`);
-3. builds `libopenmc.so` serially (no MPI, no OpenMP, no DAGMC or libMesh) and copies it to
+3. builds `libopenmc.so` serially (no MPI, no OpenMP, no libMesh; DAGMC only when `OPENMC_USE_DAGMC=1`
+   and `OPENMC_DAGMC_ROOT` are set) and copies it to
    `openmc/lib/` in the active environment, because the Python package ships without it;
 4. downloads the ENDF/B-VIII.0 HDF5 library (3.4 GB) and the thermal-spectrum depletion chain
    (27.5 MB) to `OPENMC_DATA_DIR`, checking sizes;
@@ -278,3 +317,5 @@ helium = to_transmutation_evidence(
   in the result. The Fe-55 hand check shares the runner's cross sections, so it tests
   bookkeeping, not the nuclear data. The hydrogen and helium appm from that run were not
   compared with any reference.
+
+For a transported D-T fusion first-wall spectrum (generic EU-DEMO-class sector, CAD + DAGMC), see [fusion-neutronics-model.md](fusion-neutronics-model.md).

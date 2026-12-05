@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Quantum ESPRESSO ``pw.x`` backend (single-point SCF for AL labelling).
 
 Reuses :mod:`matsim_agents.backends.dft.qe_relax` to write the input deck (with
@@ -220,17 +231,19 @@ def _parse_pw_out(
         except Exception as exc:  # noqa: BLE001 — ASE raises many subclasses
             notes_list.append(f"espresso-out parse failed: {exc}")
 
-        # Final convergence sanity check: pw.x prints "JOB DONE." on success.
+        # Final convergence sanity check: pw.x prints "JOB DONE." on success. Search the whole
+        # file: with many MPI ranks, each rank's "Fortran STOP"/IEEE-exception lines can push
+        # "JOB DONE." out of any fixed-size tail.
         try:
             with open(stdout_path) as f:
-                tail = f.read()[-4096:]
+                text = f.read()
             converged = (
                 return_code == 0
                 and energy is not None
                 and forces is not None
-                and "JOB DONE." in tail
+                and "JOB DONE." in text
             )
-            if "convergence NOT achieved" in tail:
+            if "convergence NOT achieved" in text:
                 converged = False
                 notes_list.append("SCF did not converge")
         except OSError:

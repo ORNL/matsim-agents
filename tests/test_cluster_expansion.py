@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """General cluster expansion: enumeration, fitting and Monte Carlo against analytic truth."""
 
 from __future__ import annotations
@@ -89,7 +100,7 @@ def test_recovers_known_pair_triplet_hamiltonian_from_analytic_energies():
     j1, j2, j3, h = 0.030, -0.012, 0.008, 0.002
     occ = random_occupations(lat.n_sites, [0.5, 0.5], 120, seed=3, composition_spread=0.2)
     energies = [analytic_binary_energy(atoms, o, j1, j2, j3, h) for o in occ]
-    fit = fit_cluster_expansion(lat, occ, energies, method="ridge")
+    fit = fit_cluster_expansion(lat, occ, energies, method="ridge", seed=0)
     assert fit.cv_rmse_meV_atom < 1e-3
     assert fit.train_rmse_meV_atom < 1e-3
     by = {(e["size"], tuple(e["shells"])): e["eci_eV"] for e in fit.model.nonzero_ecis()}
@@ -113,7 +124,7 @@ def test_lasso_finds_sparse_ground_truth_and_noisy_cv_is_honest():
     rng = np.random.default_rng(0)
     noise_meV_atom = 2.0
     noisy = clean + rng.normal(0, noise_meV_atom * 1e-3 * lat.n_sites, len(clean))
-    fit = fit_cluster_expansion(lat, occ, noisy, method="lasso")
+    fit = fit_cluster_expansion(lat, occ, noisy, method="lasso", seed=0)
     by = {(e["size"], tuple(e["shells"])): e["eci_eV"] for e in fit.model.nonzero_ecis(1e-9)}
     assert by[(2, (0,))] == pytest.approx(0.03, abs=3e-3)
     assert fit.n_nonzero < fit.n_parameters
@@ -139,7 +150,7 @@ def test_ternary_recovery_and_delta_consistency():
     energies = [ham.total(o) for o in occ]
     # Table-based total must agree with the correlation-sum definition.
     assert energies[0] == pytest.approx(truth.energy_of_index(occ[0], lat), abs=1e-9)
-    fit = fit_cluster_expansion(lat, occ, energies, method="ridge")
+    fit = fit_cluster_expansion(lat, occ, energies, method="ridge", seed=0)
     assert fit.cv_rmse_meV_atom < 1e-2
     assert np.allclose(fit.model.eci_eV, eci, atol=2e-4)
     # Incremental deltas equal total-energy differences for swaps and flips.
@@ -233,7 +244,7 @@ def test_ternary_apex_and_base_triplet_terms_are_distinct_and_recovered():
     )
     ham = ClusterExpansionHamiltonian(truth, atoms)
     occ = random_occupations(lat.n_sites, [0.4, 0.35, 0.25], 160, seed=8, composition_spread=0.15)
-    fit = fit_cluster_expansion(lat, occ, [ham.total(o) for o in occ], method="ridge")
+    fit = fit_cluster_expansion(lat, occ, [ham.total(o) for o in occ], method="ridge", seed=0)
     assert fit.cv_rmse_meV_atom < 1e-2
     assert np.allclose(fit.model.eci_eV, eci, atol=5e-4)
     assert not fit.problems
@@ -246,7 +257,7 @@ def test_cv_alphas_keep_distinct_keys_and_selected_alpha_matches_reported_error(
     occ = random_occupations(lat.n_sites, [0.5, 0.5], 30, seed=1, composition_spread=0.2)
     energies = [analytic_binary_energy(atoms, o, 0.03, 0.0, 0.0, 0.0) for o in occ]
     alphas = [1.0001e-6, 1.0004e-6, 1e-3]
-    fit = fit_cluster_expansion(lat, occ, energies, alphas=alphas)
+    fit = fit_cluster_expansion(lat, occ, energies, alphas=alphas, seed=0)
     assert len(fit.cv_by_alpha) == 3
     assert fit.alpha in alphas
     assert fit.cv_rmse_meV_atom == pytest.approx(fit.cv_by_alpha[repr(fit.alpha)])

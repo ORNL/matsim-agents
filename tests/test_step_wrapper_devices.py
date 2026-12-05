@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Slurm step wrappers keep the placement's exact GPUs (srun is stubbed)."""
 
 from __future__ import annotations
@@ -62,6 +73,18 @@ def test_whole_node_placement_keeps_slurm_binding(tmp_path, name):
     assert "--gpus-per-node=4" in args and "--gpu-bind=closest" in args
     assert "--exclusive" in args and "--overlap" not in args
     assert not any(arg.startswith(f"{vendor}_VISIBLE_DEVICES") for arg in args)
+
+
+@pytest.mark.parametrize("name", ["frontier-qe", "lux-qe"])
+@pytest.mark.parametrize("npool", ["8", None])
+def test_qe_npool_reaches_pw_only_when_set(tmp_path, monkeypatch, name, npool):
+    if npool is None:
+        monkeypatch.delenv("QE_NPOOL", raising=False)
+    else:
+        monkeypatch.setenv("QE_NPOOL", npool)
+    args = _run(tmp_path, WRAPPERS[name][0], "0,1,2,3", "4")
+    tail = args[args.index("pw.x") :]
+    assert tail == (["pw.x", "-in", "pw.in", "-nk", "8"] if npool else ["pw.x", "-in", "pw.in"])
 
 
 AURORA = {

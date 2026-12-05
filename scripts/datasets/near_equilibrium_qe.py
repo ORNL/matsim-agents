@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Near-equilibrium DFT dataset for elastic, phonon and QHA fitting of an MLIP.
 
 The OMat24 frames of the refractory metals sample expanded and hot structures but hardly
@@ -333,6 +344,12 @@ def label(args) -> int:
     frames = [f for f in frames if args.min_atoms <= len(f) <= args.max_atoms]
     if args.frames:
         frames = [f for f in frames if f.info["frame_id"] in set(args.frames)]
+    if getattr(args, "shard", None):
+        # Concurrent jobs on one workdir take disjoint frames: shard i of n runs frames i, i+n, ...
+        index, count = (int(x) for x in args.shard.split("/"))
+        if not 0 <= index < count:
+            raise SystemExit(f"--shard {args.shard}: need 0 <= i < n")
+        frames = frames[index::count]
     if args.gpu and args.device_offset + args.slots * args.gpus_per_slot > args.node_devices:
         raise SystemExit(f"{args.slots} slots x {args.gpus_per_slot} GPUs > {args.node_devices}")
     workdir = Path(args.workdir).resolve()
@@ -394,6 +411,21 @@ def _voigt(stress):
     return np.array([stress[i, j] for i, j in VOIGT]) if stress.shape == (3, 3) else stress
 
 
+def _kref_terms(f) -> list[tuple[str, str, float]]:
+    """``(coarse_id, dense_id, weight)`` of a frame's k-point references.
+
+    ``kref_coarse``/``kref_dense`` name one pair of weight 1 (pure-element frames);
+    ``kref_terms`` is ``"coarse:dense:weight ..."``, a composition-weighted sum over elements.
+    """
+    if "kref_terms" in f.info:
+        out = []
+        for term in str(f.info["kref_terms"]).split():
+            coarse, dense, weight = term.split(":")
+            out.append((coarse, dense, float(weight)))
+        return out
+    return [(f.info["kref_coarse"], f.info["kref_dense"], 1.0)]
+
+
 def collect(args) -> int:
     from ase.calculators.singlepoint import SinglePointCalculator
     from ase.io import read, write
@@ -430,14 +462,17 @@ def collect(args) -> int:
         rec = records[fid]
         energy, stress = rec["energy_eV"], _voigt(rec["stress_eV_per_A3"])
         a = f.copy()
-        if "kref_coarse" in f.info:
-            pair = [records.get(f.info[k]) for k in ("kref_coarse", "kref_dense")]
-            if None in pair:
+        if "kref_coarse" in f.info or "kref_terms" in f.info:
+            terms = _kref_terms(f)
+            pairs = [(records.get(c), records.get(d), w) for c, d, w in terms]
+            if any(c is None or d is None for c, d, _ in pairs):
                 failed.append(fid)  # cannot be put on the dense mesh yet
                 continue
-            (c, nc), (d, nd) = [(r, len(r["forces_eV_per_A"])) for r in pair]
-            de = len(f) * (d["energy_eV"] / nd - c["energy_eV"] / nc)
-            ds = _voigt(d["stress_eV_per_A3"]) - _voigt(c["stress_eV_per_A3"])
+            de, ds = 0.0, np.zeros(6)
+            for c, d, w in pairs:
+                nc, nd = len(c["forces_eV_per_A"]), len(d["forces_eV_per_A"])
+                de += w * len(f) * (d["energy_eV"] / nd - c["energy_eV"] / nc)
+                ds += w * (_voigt(d["stress_eV_per_A3"]) - _voigt(c["stress_eV_per_A3"]))
             energy, stress = energy + de, stress + ds
             a.info["kpoint_correction_eV"] = float(de)
             a.info["kpoint_correction_stress_eV_per_A3"] = " ".join(f"{x:.10g}" for x in ds)
@@ -515,6 +550,7 @@ def main(argv=None) -> int:
     lab.add_argument("--min-atoms", type=int, default=1)
     lab.add_argument("--max-atoms", type=int, default=10**6)
     lab.add_argument("--limit", type=int, default=None, help="Run at most this many frames")
+    lab.add_argument("--shard", default=None, help="i/n: only frames i, i+n, ... (concurrent jobs)")
     col = sub.add_parser("collect")
     col.add_argument("--structures", required=True)
     col.add_argument("--workdir", required=True)

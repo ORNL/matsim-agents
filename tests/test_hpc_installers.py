@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 from __future__ import annotations
 
 import importlib.util
@@ -1194,6 +1205,38 @@ def test_lux_openmc_builder_reports_an_unresolvable_conda(tmp_path) -> None:
     )
     assert result.returncode == 2
     assert "LUX_CONDA" in result.stderr
+
+
+def test_lux_openmc_dagmc_mode_rejects_a_foreign_hdf5(tmp_path) -> None:
+    env = {
+        **os.environ,
+        "OPENMC_USE_DAGMC": "1",
+        "OPENMC_HDF5_ROOT": str(tmp_path),
+        "OPENMC_BASE_PYTHON": "python3",
+        "LUX_BUILD_ROOT": str(tmp_path / "lux"),
+    }
+    result = subprocess.run(
+        ["bash", str(LUX_SETUP / "build-openmc-lux.sh")],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "unset OPENMC_HDF5_ROOT" in result.stderr
+    assert not (tmp_path / "lux").exists()
+
+
+def test_lux_openmc_dagmc_mode_is_opt_in_and_separate() -> None:
+    text = (LUX_SETUP / "build-openmc-lux.sh").read_text(encoding="utf-8")
+    for pkg in ('"dagmc=3.2.4=nompi*"', '"moab=5.7.*=nompi*"', '"hdf5=1.14.*=nompi*"', '"eigen"'):
+        assert pkg in text
+    assert 'USE_DAGMC="${OPENMC_USE_DAGMC:-0}"' in text
+    assert 'ENV_ROOT="${BUILD_ROOT}/openmc-dagmc"' in text
+    assert "openmc-dagmc-smoke.py" in text
+    assert (ROOT / "deployments/common/setup/openmc-dagmc-smoke.py").is_file()
+    common = (ROOT / "deployments/common/setup/build-openmc.sh").read_text(encoding="utf-8")
+    assert "-DOPENMC_USE_DAGMC=on" in common and "DAGMC_ARGS=()" in common
 
 
 def test_openmc_builder_clears_cached_hdf5_entries() -> None:
