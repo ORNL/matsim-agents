@@ -59,6 +59,8 @@ from pathlib import Path
 
 import numpy as np
 
+from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY
+
 VOIGT = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)]
 EOS_STRAINS = (-0.04, -0.03, -0.02, -0.01, -0.005, 0.0, 0.005, 0.01, 0.02, 0.03, 0.04)
 ELASTIC_AMPS = (-0.01, -0.005, 0.005, 0.01)
@@ -66,6 +68,8 @@ ELASTIC_VOLUME_STRAINS = (-0.02 / 3, 0.02 / 3)  # linear strains giving about -2
 RATTLE_VOLUME_STRAINS = (-0.01, 0.0, 0.01)
 RATTLE_SIGMAS = (0.02, 0.05, 0.10)
 KREF_FAMILY = "kref"  # unit cells for the k-point correction of the rattled supercells
+# Per-atom QE starting_magnetization of a spin-polarized frame (absent or all zero: NM).
+START_MAG_ARRAY = STARTING_MOMENTS_ARRAY
 
 
 def _strained(atoms, eps):
@@ -225,9 +229,10 @@ def kmesh(atoms, spacing):
     return tuple(max(1, math.ceil(b / spacing - 1e-9)) for b in recip)
 
 
-# QE settings that do not change the result: the binary (CPU or GPU build), its wrapper and
-# the timeout. ``kpts`` is per frame and part of the structure fingerprint instead.
-_NON_PHYSICS_QE_FIELDS = {"pw_bin", "pw_wrapper", "timeout_sec", "kpts"}
+# QE settings that do not change the result: the binary (CPU or GPU build), its wrapper, the
+# timeout and the checkpoint/restart policy (a resumed SCF reaches the same conv_thr). ``kpts``
+# is per frame and part of the structure fingerprint instead.
+_NON_PHYSICS_QE_FIELDS = {"pw_bin", "pw_wrapper", "timeout_sec", "kpts", "checkpoint"}
 
 
 def _frame_kpts(f) -> tuple[int, int, int]:
@@ -240,15 +245,45 @@ def structure_fingerprint(f) -> str:
     """SHA-256 of what a frame's QE result depends on besides the QE settings."""
     from matsim_agents.core.hashing import sha256_json
 
-    return sha256_json(
-        {
-            "numbers": [int(z) for z in f.numbers],
-            "positions_A": np.round(f.positions, 6).tolist(),
-            "cell_A": np.round(f.cell.array, 6).tolist(),
-            "pbc": [bool(x) for x in f.pbc],
-            "kpts": list(_frame_kpts(f)),
-        }
-    )
+    payload = {
+        "numbers": [int(z) for z in f.numbers],
+        "positions_A": np.round(f.positions, 6).tolist(),
+        "cell_A": np.round(f.cell.array, 6).tolist(),
+        "pbc": [bool(x) for x in f.pbc],
+        "kpts": list(_frame_kpts(f)),
+    }
+    start = _start_magnetization(f)
+    if start is not None:  # only spin-polarized frames carry it, so NM fingerprints are unchanged
+        payload["qe_start_mag"] = np.round(start, 6).tolist()
+    return sha256_json(payload)
+
+
+def _start_magnetization(f):
+    """Per-atom QE ``starting_magnetization`` of a spin-polarized frame, or None (NM)."""
+    if START_MAG_ARRAY not in f.arrays:
+        return None
+    start = np.asarray(f.arrays[START_MAG_ARRAY], dtype=float)
+    return start if np.any(start != 0) else None
+
+
+def magnetic_config(f):
+    """Collinear start of a frame with ``qe_start_mag`` (per-atom fraction in [-1, 1]), or None.
+
+    QE groups atoms of one element with the same start into one atomic type
+    (``backends/dft/qe_magnetic.py``), so FM, AFM and random-sign starts all map exactly.
+    """
+    from matsim_agents.science.magnetism.generators import custom_collinear
+
+    start = _start_magnetization(f)
+    if start is None:
+        return None
+    atoms = f.copy()
+    if "atom_id" not in atoms.arrays:
+        atoms.set_array("atom_id", np.arange(len(atoms), dtype=np.int64))
+    ids = [int(i) for i in atoms.arrays["atom_id"]]
+    fid = f.info["frame_id"]
+    cfg = custom_collinear(atoms, fid, dict(zip(ids, start.tolist(), strict=True)), config_id=fid)
+    return atoms, cfg.model_copy(update={"qe_starting_magnetization": tuple(start.tolist())})
 
 
 def _input_file_hashes(cfg) -> dict[str, str]:
@@ -310,10 +345,22 @@ def reusable_result(path, structure_sha256: str, qe_settings_sha256: str) -> boo
     )
 
 
+def _foreign_result(workdir, f, settings_sha) -> bool:
+    """True when the frame's run dir holds a result of another structure or QE protocol."""
+    rec = _read_result(Path(workdir) / f.info["frame_id"] / "result.json")
+    if rec is None:
+        return False
+    return (
+        rec.get("structure_sha256") != structure_fingerprint(f)
+        or rec.get("qe_settings_sha256") != settings_sha
+    )
+
+
 def _launch(slot, args):
     from matsim_agents.execution.placement import ProcessLaunch
 
-    host = socket.gethostname().split(".")[0]
+    # --host: the node the QE steps go to (a multi-node job runs one label process per node)
+    host = getattr(args, "host", None) or socket.gethostname().split(".")[0]
     if args.gpu:
         return ProcessLaunch(
             hosts=(host,),
@@ -342,8 +389,19 @@ def label(args) -> int:
     base_cfg = QEBackendConfig(**load_yaml_mapping(args.qe_config))
     frames = read(args.structures, index=":", format="extxyz")
     frames = [f for f in frames if args.min_atoms <= len(f) <= args.max_atoms]
-    if args.frames:
-        frames = [f for f in frames if f.info["frame_id"] in set(args.frames)]
+    wanted = set(args.frames or [])
+    if getattr(args, "frames_file", None):
+        wanted |= {ln.strip() for ln in Path(args.frames_file).read_text().splitlines()}
+        wanted.discard("")
+        if not wanted:
+            raise SystemExit(f"{args.frames_file}: no frame ids")
+    if wanted:
+        unknown = wanted - {f.info["frame_id"] for f in frames}
+        if unknown and getattr(args, "frames_file", None):
+            raise SystemExit(
+                f"{len(unknown)} frame ids not in {args.structures}: {sorted(unknown)[:5]}"
+            )
+        frames = [f for f in frames if f.info["frame_id"] in wanted]
     if getattr(args, "shard", None):
         # Concurrent jobs on one workdir take disjoint frames: shard i of n runs frames i, i+n, ...
         index, count = (int(x) for x in args.shard.split("/"))
@@ -361,6 +419,14 @@ def label(args) -> int:
             workdir / f.info["frame_id"] / "result.json", structure_fingerprint(f), settings_sha
         )
     ]
+    if getattr(args, "refuse_stale", False):
+        # A run directory belongs to one structure and one QE protocol: a result written for
+        # another one is not overwritten (move the run to superseded/ first).
+        stale = [f.info["frame_id"] for f in todo if _foreign_result(workdir, f, settings_sha)]
+        if stale:
+            print(f"[label] refused: {len(stale)} run dirs hold results of another structure "
+                  f"or QE protocol: {stale[:10]}")  # fmt: skip
+            return 2
     if args.limit is not None:
         todo = todo[: args.limit]
     print(f"[label] {len(frames)} frames in range, {len(todo)} to run, {args.slots} slots")
@@ -371,13 +437,25 @@ def label(args) -> int:
         kpts = _frame_kpts(f)
         cfg = base_cfg.model_copy(update={"kpts": kpts})
         wd = workdir / fid
+        magnetic = magnetic_config(f)
+        atoms, mag_cfg = magnetic if magnetic is not None else (f, None)
         res = QEBackend(cfg).run_one(
-            DFTJobSpec(job_id=fid, atoms=f, work_dir=str(wd), launch=_launch(slot, args))
+            DFTJobSpec(
+                job_id=fid,
+                atoms=atoms,
+                work_dir=str(wd),
+                launch=_launch(slot, args),
+                magnetic_config=mag_cfg,
+            )
         )
         rec = {
             "frame_id": fid,
             "structure_sha256": structure_fingerprint(f),
             "qe_settings_sha256": settings_sha,
+            "magnetic_state": f.info.get("mag", "nm" if mag_cfg is None else "custom"),
+            "magmoms_muB": None
+            if res.magmoms_muB is None
+            else np.asarray(res.magmoms_muB, dtype=float).tolist(),
             "converged": bool(res.converged),
             "return_code": res.return_code,
             "energy_eV": res.energy_eV,
@@ -476,10 +554,18 @@ def collect(args) -> int:
             energy, stress = energy + de, stress + ds
             a.info["kpoint_correction_eV"] = float(de)
             a.info["kpoint_correction_stress_eV_per_A3"] = " ".join(f"{x:.10g}" for x in ds)
-        a.calc = SinglePointCalculator(
-            a, energy=energy, forces=np.asarray(rec["forces_eV_per_A"]), stress=stress
-        )
+        results = {"energy": energy, "forces": np.asarray(rec["forces_eV_per_A"]), "stress": stress}
+        # Site moments label magnetic models (backends/mlip/hydragnn_magnetic.py), which refuse
+        # frames without them: a spin-polarized run gives its moments, an NM (nspin 1) run zeros.
+        if rec.get("magmoms_muB") is not None:
+            results["magmoms"] = np.asarray(rec["magmoms_muB"], dtype=float)
+        elif _start_magnetization(f) is None:
+            results["magmoms"] = np.zeros(len(a))
+        a.calc = SinglePointCalculator(a, **results)
         a.info["dft_backend"] = "qe"
+        # The settings fingerprint becomes the dataset's DFT method signature
+        # (scripts/datasets/finetune_training_set.py).
+        a.info["qe_settings_sha256"] = rec["qe_settings_sha256"]
         out.append(a)
     if len(settings) > 1:
         error = {"error": "results use different QE settings", "settings": sorted(settings)}
@@ -544,6 +630,7 @@ def main(argv=None) -> int:
     lab.add_argument("--threads", type=int, default=1)
     lab.add_argument("--gpu", action="store_true")
     lab.add_argument("--node-devices", type=int, default=8)
+    lab.add_argument("--host", default=None, help="Node for the QE steps (default: this host)")
     lab.add_argument("--gpus-per-slot", type=int, default=1, help="GPUs per frame (--gpu)")
     lab.add_argument("--device-offset", type=int, default=0, help="First GPU index (--gpu)")
     lab.add_argument("--frames", nargs="+", default=None, help="Only these frame ids")
@@ -551,6 +638,12 @@ def main(argv=None) -> int:
     lab.add_argument("--max-atoms", type=int, default=10**6)
     lab.add_argument("--limit", type=int, default=None, help="Run at most this many frames")
     lab.add_argument("--shard", default=None, help="i/n: only frames i, i+n, ... (concurrent jobs)")
+    lab.add_argument("--frames-file", default=None, help="File of frame ids, one per line")
+    lab.add_argument(
+        "--refuse-stale",
+        action="store_true",
+        help="Stop instead of rerunning a run dir whose result is of another structure/protocol",
+    )
     col = sub.add_parser("collect")
     col.add_argument("--structures", required=True)
     col.add_argument("--workdir", required=True)

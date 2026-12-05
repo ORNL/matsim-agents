@@ -128,3 +128,18 @@ def test_cli_writes_the_verdict_and_exits_nonzero_on_failure(tmp_path):
     assert gate.main(["--physics-eval", str(bad), "--out", str(tmp_path / "v2.json")]) == 1
     v = json.loads((tmp_path / "v2.json").read_text())
     assert v["passed"] is False and v["inputs"]["thresholds"].endswith("gate.yaml")
+
+
+def test_magnetic_gate_keeps_the_limits_and_gates_cr_b_and_cij():
+    plain = _limits()
+    magnetic = yaml.safe_load((GATE_YAML.parent / "gate-magnetic.yaml").read_text())
+    assert {k: v for k, v in magnetic.items() if k != "elements"} == {
+        k: v for k, v in plain.items() if k != "elements"
+    }
+    assert magnetic["elements"] == {"Cr": {"skip": ["a_A"]}}
+    # An AFM-evaluated Cr: B and Cij are now gated; the NM PBE lattice constant is not.
+    cr = _crystal(a_A=_ref(2.88, 2.846), B_EOS_GPa=_ref(120.0, 183.9))
+    verdict = _gate().qualify({"crystals": {"Cr": cr}}, magnetic, None)
+    rows = {r["check"]: r for r in verdict["crystals"]["Cr"]["checks"]}
+    assert "a_A" not in rows and rows["B_EOS_GPa"]["passed"] is False
+    assert verdict["passed"] is False

@@ -9,6 +9,9 @@ bcc W, Mo, Ta, V and Cr, and on hcp Hf. Pass a file to
 - [pbe.yaml](pbe.yaml): DFT-PBE, the functional used for the OMat24 training data.
 - [gate.yaml](gate.yaml): pass/fail limits against `pbe.yaml`, applied by
   `scripts/diagnostics/mlip_qualification_gate.py`.
+- [gate-magnetic.yaml](gate-magnetic.yaml): the same limits for a model with moment inputs
+  evaluated with Cr AFM (`--crystal Cr:bcc:A:afm=M`). Cr's B and C_ij are then gated, and its
+  NM lattice constant is not.
 
 Keys match the evaluator's output: `a_A`, `B_EOS_GPa`, `C11_GPa` …, `nu_<point>_max_THz`
 and `alpha_L_300K_1e-6_per_K`. See [docs/hydragnn-stress-and-phonons.md](../../docs/hydragnn-stress-and-phonons.md).

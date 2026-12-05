@@ -32,12 +32,31 @@ structure whose moments are all zero keeps the pretrained output whatever is lea
 The PaiNN vector channel is left alone: putting ``m_i`` there would tie spin to lattice
 directions (spin-orbit-like) and break the time-reversal and spin-rotation invariance.
 
-Moments are inputs, never predictions. The record lists the ``magnetizable_elements`` the
-model was trained to treat as carrying moments. At inference (:func:`requested_moments`) a
-structure's moments come from its per-site ``initial_magmoms``, else from a per-element map
-supplied with the task, else they are zero when the structure holds no magnetizable element.
-A structure holding one with neither is refused, so moments are needed only where
-magnetism is studied.
+Without a moment-size head, moments are inputs only. The record lists the
+``magnetizable_elements`` the model was trained to treat as carrying moments. At inference
+(:func:`requested_moments`) a structure's moments come from its per-site ``initial_magmoms``,
+else from a per-element map supplied with the task, else they are zero when the structure
+holds no magnetizable element. A structure holding one with neither is refused, so moments
+are needed only where magnetism is studied.
+
+Moment-size head (``moment_head`` in the record): the request then fixes only each site's
+direction ``s_i`` (a unit vector, or 0 for a site without a moment). The sizes are predicted
+from the local environment and the order, as per-atom outputs of the shared backbone, the
+multi-task HydraGNN of Lupo Pasini, Zhang, Reeve & Choi, Mach. Learn.: Sci. Technol. 3,
+025007 (2022), doi:10.1088/2632-2153/ac6a51, where atomic moments of FePt were predicted
+alongside the mixing enthalpy. Here two passes share the weights:
+
+1. the backbone runs with input moments ``s_i``; a head on its last node features gives
+   ``|m_i| = softplus(MLP(h_i))``, so the size depends on the order (Cr carries a moment in
+   AFM and loses it in FM) as well as on the environment;
+2. the energy pass runs with ``m_i = |m_i| s_i``.
+
+Forces and stress are derivatives of the second pass through the predicted sizes too, so the
+model is conservative. At the DFT self-consistent moments ``dE/dm`` vanishes, so this total
+derivative is what the Hellmann-Feynman forces of a labelled frame measure. Training
+(:func:`moment_pattern`) takes ``s_i`` from the frame's starting pattern, as a policy gives it
+at inference, corrected where the SCF reversed a moment. The energy pass is then trained at
+the DFT sizes along ``s_i``, and pass 1 on the sizes.
 """
 
 from __future__ import annotations
@@ -46,12 +65,18 @@ import math
 
 import numpy as np
 
-from matsim_agents.core.magnetic_labels import dft_moments
+from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY, dft_moments
 from matsim_agents.core.site_moments import MagneticMomentsError
 
 MAGNETIC_FEATURES_KEY = "magnetic_features"
 MAGMOM_ATTR = "magmom"
 _SPEC_KEYS = ("num_radial", "cutoff", "hidden_dim", "moment_scale", "magnetizable_elements")
+MOMENT_HEAD_KEY = "moment_head"
+_HEAD_KEYS = ("hidden_dim", "sign_threshold")
+# Defaults of a moment-size head: MLP width, and the DFT moment (muB) below which a site
+# keeps its starting sign rather than its converged one.
+DEFAULT_HEAD_HIDDEN_DIM = 64
+DEFAULT_SIGN_THRESHOLD = 0.1
 # Defaults for a new record: radial channels, MLP width, and the moment unit (Bohr magnetons).
 DEFAULT_NUM_RADIAL = 8
 DEFAULT_HIDDEN_DIM = 64
@@ -77,11 +102,14 @@ def magnetic_spec(
     hidden_dim: int,
     moment_scale: float,
     magnetizable_elements,
+    moment_head: dict | None = None,
 ) -> dict:
     """A validated ``magnetic_features`` record (as stored in ``newhead.json``).
 
     ``magnetizable_elements`` are the elements whose moments must be given at inference;
-    a structure without any of them is evaluated at zero moments.
+    a structure without any of them is evaluated at zero moments. ``moment_head``
+    (``{"hidden_dim", "sign_threshold"}``) adds the moment-size head; a record without it
+    has none.
     """
     spec = {
         "num_radial": int(num_radial),
@@ -94,6 +122,18 @@ def magnetic_spec(
         raise ValueError(f"magnetic num_radial and hidden_dim must be positive; got {spec}")
     if not (spec["cutoff"] > 0 and spec["moment_scale"] > 0):
         raise ValueError(f"magnetic cutoff and moment_scale must be positive; got {spec}")
+    if moment_head is not None:
+        if not isinstance(moment_head, dict) or set(moment_head) != set(_HEAD_KEYS):
+            raise ValueError(f"moment_head must record exactly {_HEAD_KEYS}; got {moment_head!r}")
+        head = {
+            "hidden_dim": int(moment_head["hidden_dim"]),
+            "sign_threshold": float(moment_head["sign_threshold"]),
+        }
+        if head["hidden_dim"] < 1 or not (
+            head["sign_threshold"] >= 0 and math.isfinite(head["sign_threshold"])
+        ):
+            raise ValueError(f"moment_head needs hidden_dim >= 1 and sign_threshold >= 0; {head}")
+        spec[MOMENT_HEAD_KEY] = head
     return spec
 
 
@@ -101,9 +141,18 @@ def check_magnetic_spec(spec) -> dict | None:
     """Validate a recorded ``magnetic_features`` value; ``None`` means no magnetic inputs."""
     if spec is None:
         return None
-    if not isinstance(spec, dict) or set(spec) != set(_SPEC_KEYS):
-        raise ValueError(f"magnetic_features must record exactly {_SPEC_KEYS}; got {spec!r}")
+    allowed = (set(_SPEC_KEYS), {*_SPEC_KEYS, MOMENT_HEAD_KEY})
+    if not isinstance(spec, dict) or set(spec) not in allowed:
+        raise ValueError(
+            f"magnetic_features must record exactly {_SPEC_KEYS} (and optionally "
+            f"{MOMENT_HEAD_KEY!r}); got {spec!r}"
+        )
     return magnetic_spec(**spec)
+
+
+def moment_head(spec: dict | None) -> dict | None:
+    """The moment-size head a ``magnetic_features`` record declares (``None``: none)."""
+    return None if spec is None else spec.get(MOMENT_HEAD_KEY)
 
 
 def moment_vectors(moments) -> np.ndarray:
@@ -217,6 +266,47 @@ def check_training_moments(frames, spec: dict, induced_tolerance: float) -> None
         )
 
 
+def moment_directions(moments) -> np.ndarray:
+    """Unit ``(N, 3)`` directions of requested moments; a zero moment stays zero.
+
+    A moment-size head reads only these: the sizes are its prediction.
+    """
+    m = moment_vectors(moments)
+    size = np.linalg.norm(m, axis=1, keepdims=True)
+    return np.divide(m, size, out=np.zeros_like(m), where=size > 0)
+
+
+def moment_pattern(atoms, spec: dict) -> tuple[np.ndarray, np.ndarray]:
+    """``(directions (N, 3), DFT sizes (N,))`` that train a moment-size head on a frame.
+
+    A site's direction is its starting sign (``STARTING_MOMENTS_ARRAY``, the pattern a policy
+    sets at inference), reversed where the SCF converged to the opposite sign with at least
+    ``sign_threshold`` muB. A site started at 0 stays at 0. A frame without a starting pattern
+    (a non-spin-polarized run, or one written before patterns were stored) takes the DFT
+    directions of its magnetizable sites with at least ``sign_threshold`` muB.
+    """
+    head = moment_head(spec)
+    if head is None:
+        raise ValueError("the magnetic record has no moment_head")
+    m = labelled_moments(atoms)
+    size = np.linalg.norm(m, axis=1)
+    dft_dir = moment_directions(m)
+    strong = size >= head["sign_threshold"]
+    start = atoms.arrays.get(STARTING_MOMENTS_ARRAY)
+    if start is None:
+        allowed = np.isin(atoms.get_chemical_symbols(), spec["magnetizable_elements"])
+        return np.where((strong & allowed)[:, None], dft_dir, 0.0), size
+    start_dir = moment_directions(np.asarray(start, dtype=float))
+    if start_dir.shape != m.shape:
+        raise ValueError(
+            f"{STARTING_MOMENTS_ARRAY} has shape {np.shape(start)} for {len(atoms)} atoms"
+        )
+    started = np.linalg.norm(start_dir, axis=1) > 0
+    reversed_ = strong & ((start_dir * dft_dir).sum(axis=1) < 0)
+    directions = np.where(reversed_[:, None], -start_dir, start_dir)
+    return np.where(started[:, None], directions, 0.0), size
+
+
 def invariant_features(magmom, pos, edge_index, edge_shifts, spec: dict):
     """Per-atom invariant scalars ``[N, 1 + num_radial]``: ``|m_i|`` and ``c_i^k``.
 
@@ -270,7 +360,18 @@ def _magnetic_module(hidden_dim: int, num_layers: int, spec: dict):
                         nn.Linear(hidden_dim, width), nn.SiLU(), nn.Linear(width, hidden_dim)
                     )
                 )
+            head = spec.get(MOMENT_HEAD_KEY)
+            self.size_head = (
+                nn.Sequential(
+                    nn.Linear(hidden_dim, head["hidden_dim"]),
+                    nn.SiLU(),
+                    nn.Linear(head["hidden_dim"], 1),
+                )
+                if head is not None
+                else None
+            )
             self.features = None
+            self.final = None
             self.layer = 0
 
         def residual(self, h):
@@ -281,9 +382,44 @@ def _magnetic_module(hidden_dim: int, num_layers: int, spec: dict):
             out = self.spin_mlps[i](self.features.to(h.dtype)) * self.gates[i](h)
             if self.layer == len(self.spin_mlps):
                 self.features = None
+                self.final = h + out
             return out
 
+        def sizes(self):
+            """Moment sizes (muB, ``[N]``) from the last forward's final node features."""
+            if self.size_head is None:
+                raise RuntimeError("this magnetic model has no moment-size head")
+            if self.final is None:
+                raise RuntimeError("moment sizes were read before a model forward")
+            final, self.final = self.final, None
+            return nn.functional.softplus(self.size_head(final).squeeze(-1))
+
     return MagneticConditioning()
+
+
+def predict_moment_sizes(model, data):
+    """Pass 1 of a moment-size model: ``data.magmom`` holds the directions; returns ``[N]``.
+
+    The pass keeps its autograd graph, so forces taken later through the predicted sizes
+    include ``dE/d|m| * d|m|/dr``.
+    """
+    target = _decoder_target(model)
+    module = getattr(target, "magnetic_conditioning", None)
+    if module is None or module.size_head is None:
+        raise ValueError("the model has no moment-size head")
+    model(data)
+    return module.sizes()
+
+
+def evaluate_with_predicted_moments(model, data):
+    """Both passes: ``data.magmom`` holds directions; returns ``(model output, moments [N, 3])``.
+
+    ``data.magmom`` is left at the predicted moments ``|m_i| s_i``.
+    """
+    directions = data.magmom
+    sizes = predict_moment_sizes(model, data)
+    data.magmom = sizes.unsqueeze(-1).to(directions.dtype) * directions
+    return model(data), data.magmom
 
 
 class _EmbedWithMoments:

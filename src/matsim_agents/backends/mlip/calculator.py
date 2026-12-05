@@ -115,11 +115,20 @@ def _build_single_head_calculator(
     (its ``magnetic_features`` record) is evaluated at
     :func:`~matsim_agents.backends.mlip.hydragnn_magnetic.requested_moments`: the atoms'
     ``initial_magmoms``, else ``element_moments``, else zeros if no atom is magnetizable.
+    With a moment-size head only their directions are used: the sizes are predicted, and the
+    moments the energy was evaluated at are returned as ``magmoms`` (``(N,)`` when collinear
+    along ``z``, else ``(N, 3)``).
     """
+    import numpy as np
     import torch
     from ase.calculators.calculator import Calculator, all_changes
 
-    from matsim_agents.backends.mlip.hydragnn_magnetic import requested_moments
+    from matsim_agents.backends.mlip.hydragnn_magnetic import (
+        evaluate_with_predicted_moments,
+        moment_directions,
+        moment_head,
+        requested_moments,
+    )
     from matsim_agents.backends.mlip.hydragnn_precision import hydragnn_autocast
     from matsim_agents.backends.mlip.relaxation import atoms_to_graph
 
@@ -129,8 +138,12 @@ def _build_single_head_calculator(
             f"HydraGNN model has {num_branches} branches; prune it to branch-7 (OMat24) first"
         )
 
+    predicts_sizes = moment_head(magnetic) is not None
+
     class SingleHeadHydraGNNCalculator(Calculator):
-        implemented_properties = ["energy", "forces", "stress"]
+        implemented_properties = ["energy", "forces", "stress"] + (
+            ["magmoms"] if predicts_sizes else []
+        )
 
         def __init__(self):
             super().__init__()
@@ -144,6 +157,8 @@ def _build_single_head_calculator(
                 if magnetic is not None
                 else None
             )
+            if predicts_sizes:
+                magmom = moment_directions(magmom)
             data = atoms_to_graph(atoms, self.graph_attr, radius, max_neighbours, magmom=magmom).to(
                 device
             )
@@ -170,7 +185,10 @@ def _build_single_head_calculator(
                 strain = None
                 if want_stress:
                     data, strain = _apply_virtual_strain(data, param_dtype)
-                pred = model(data)
+                if predicts_sizes:
+                    pred, moments = evaluate_with_predicted_moments(model, data)
+                else:
+                    pred = model(data)
                 if isinstance(pred, (list, tuple)):
                     energy = pred[0]
                 elif isinstance(pred, dict) and "graph" in pred:
@@ -185,6 +203,10 @@ def _build_single_head_calculator(
             if want_stress:
                 virial = grads[1].detach().cpu().numpy()
                 self.results["stress"] = _virial_to_voigt_stress(virial, atoms.get_volume())
+            if predicts_sizes:
+                m = moments.detach().cpu().numpy().astype(float)
+                collinear = np.allclose(m[:, :2], 0.0)
+                self.results["magmoms"] = m[:, 2].copy() if collinear else m
 
     return SingleHeadHydraGNNCalculator()
 
