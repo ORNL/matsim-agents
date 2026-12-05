@@ -19,6 +19,7 @@
 # <data_root>/<element>/structures.extxyz comes from `near_equilibrium_qe.py build`.
 # Environment: PSEUDO_DIR (required), ECUTWFC_RY=80 ECUTRHO_RY=960 DEGAUSS_RY=0.01,
 # CONV_THR_RY=1e-9, CPU_SLOTS=8 CPU_RANKS=12 CPU_MAX_ATOMS=16, GPU_SLOTS=8 GPU_THREADS=4,
+# GPUS_PER_FRAME=1 (one rank and one k-point pool per GPU), POOLS=both|cpu|gpu,
 # LIMIT (frames per element and pool, for a smoke test).
 # =============================================================================
 set -euo pipefail
@@ -32,7 +33,8 @@ QE_LUX="${REPO}/external/quantum-espresso/lux/release"
 CPU_PW="${CPU_PW:-${QE_LUX}/develop_omp5-cpu-47ac73d3/bin/pw.x}"
 GPU_PW="${GPU_PW:-${QE_LUX}/develop_omp5-gpu-47ac73d3/bin/pw.x}"
 CPU_SLOTS="${CPU_SLOTS:-8}"; CPU_RANKS="${CPU_RANKS:-12}"; CPU_MAX_ATOMS="${CPU_MAX_ATOMS:-16}"
-GPU_SLOTS="${GPU_SLOTS:-8}"; GPU_THREADS="${GPU_THREADS:-4}"
+GPU_THREADS="${GPU_THREADS:-4}"; GPUS_PER_FRAME="${GPUS_PER_FRAME:-1}"
+GPU_SLOTS="${GPU_SLOTS:-$(( 8 / GPUS_PER_FRAME ))}"; POOLS="${POOLS:-both}"
 LIMIT_ARGS=(); [[ -n "${LIMIT:-}" ]] && LIMIT_ARGS=(--limit "${LIMIT}")
 
 qe_config() {  # <pw_bin> <wrapper> <out>
@@ -63,25 +65,31 @@ export PYTHONPATH="${REPO}/src${PYTHONPATH:+:${PYTHONPATH}}"
 SCRIPT="${REPO}/scripts/datasets/near_equilibrium_qe.py"
 
 rc=0
-(
-  # Keep labelling the other elements after a failure, but report it to `wait` below.
-  cpu_rc=0
+run_cpu() {  # keep labelling the other elements after a failure, but report it
+  local st=0
   for el in "$@"; do
     "${PY}" "${SCRIPT}" label --structures "${DATA_ROOT}/${el}/structures.extxyz" \
       --qe-config "${DATA_ROOT}/qe-cpu.yaml" --workdir "${DATA_ROOT}/${el}/runs" \
       --max-atoms "${CPU_MAX_ATOMS}" --slots "${CPU_SLOTS}" --ranks "${CPU_RANKS}" \
-      "${LIMIT_ARGS[@]}" || cpu_rc=1
+      "${LIMIT_ARGS[@]}" || st=1
   done
-  exit "${cpu_rc}"
-) > "${DATA_ROOT}/label-cpu-${SLURM_JOB_ID:-local}.log" 2>&1 &
-cpu_pid=$!
-for el in "$@"; do
-  "${PY}" "${SCRIPT}" label --structures "${DATA_ROOT}/${el}/structures.extxyz" \
-    --qe-config "${DATA_ROOT}/qe-gpu.yaml" --workdir "${DATA_ROOT}/${el}/runs" \
-    --min-atoms $(( CPU_MAX_ATOMS + 1 )) --slots "${GPU_SLOTS}" --ranks 1 \
-    --threads "${GPU_THREADS}" --gpu "${LIMIT_ARGS[@]}" || rc=1
-done
-wait "${cpu_pid}" || rc=1
+  return "${st}"
+}
+cpu_pid=""
+if [[ "${POOLS}" != gpu ]]; then
+  run_cpu "$@" > "${DATA_ROOT}/label-cpu-${SLURM_JOB_ID:-local}.log" 2>&1 &
+  cpu_pid=$!
+fi
+if [[ "${POOLS}" != cpu ]]; then
+  for el in "$@"; do
+    QE_NPOOL="${QE_NPOOL:-${GPUS_PER_FRAME}}" "${PY}" "${SCRIPT}" label \
+      --structures "${DATA_ROOT}/${el}/structures.extxyz" \
+      --qe-config "${DATA_ROOT}/qe-gpu.yaml" --workdir "${DATA_ROOT}/${el}/runs" \
+      --min-atoms $(( CPU_MAX_ATOMS + 1 )) --slots "${GPU_SLOTS}" --ranks "${GPUS_PER_FRAME}" \
+      --gpus-per-slot "${GPUS_PER_FRAME}" --threads "${GPU_THREADS}" --gpu "${LIMIT_ARGS[@]}" || rc=1
+  done
+fi
+if [[ -n "${cpu_pid}" ]]; then wait "${cpu_pid}" || rc=1; fi
 for el in "$@"; do
   "${PY}" "${SCRIPT}" collect --structures "${DATA_ROOT}/${el}/structures.extxyz" \
     --workdir "${DATA_ROOT}/${el}/runs" --out "${DATA_ROOT}/${el}/labelled.extxyz" || rc=1

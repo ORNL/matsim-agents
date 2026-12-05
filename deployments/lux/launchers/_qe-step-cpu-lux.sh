@@ -37,11 +37,16 @@ if command -v module >/dev/null 2>&1 || [[ -f /sw/lux/init/profile ]]; then
   module load "${QE_CPU_MODULE:-quantum-espresso/develop_omp5-cpu}"
 fi
 export OMP_NUM_THREADS="${THREADS_PER_RANK}" OMP_PLACES=cores OMP_PROC_BIND=close
+# Modulefiles from builds before #130 lack this; without it ScaLAPACK runs abort in MPI_Finalize.
+export OMPI_MPI_THREAD_LEVEL="${OMPI_MPI_THREAD_LEVEL:-serialized}"
 if (( NNODES == 1 )); then
   # On one node, UCX's InfiniBand RC endpoints (opened by the UCC collectives) time out for
   # GPU-less steps that run beside GPU steps ("error modifying QP to RTR"); shared memory suffices.
   export UCX_TLS="${UCX_TLS:-self,sm}" OMPI_MCA_coll_ucc_enable="${OMPI_MCA_coll_ucc_enable:-0}"
 fi
+# UCX warnings ("transports 'rocm_copy','rocm_ipc' are not available") go to the same stream as
+# pw.x output and can split a line of it, which breaks the output parser.
+export UCX_LOG_LEVEL="${UCX_LOG_LEVEL:-error}"
 
 cd "${WORK_DIR}"
 NODE_ARGS=()
