@@ -87,6 +87,40 @@ python scripts/diagnostics/mlip_physics_eval.py --mlip-config mlip.yaml \
     --crystal W:bcc:3.165 --crystal Hf:hcp:3.19:1.58 --reference refs.yaml --out eval.json
 ```
 
+The evaluation applies no thresholds. `scripts/diagnostics/mlip_qualification_gate.py`
+turns its output into a pass/fail verdict. The limits are in
+[benchmarks/refractory_physics/gate.yaml](../benchmarks/refractory_physics/gate.yaml),
+whose header gives the rationale for each. They apply to the PBE reference:
+
+- a within 1%.
+- B, C11 and C12 within 15%; C44 within 20%. C12, C13 and C44 also pass within 10 GPa,
+  for small moduli such as V C44.
+- α_L(300 K) within 25%.
+- Internal checks:
+  - relaxation converged, with residual stress ≤ 0.1 GPa;
+  - E(V) fit RMS ≤ 1 meV/atom;
+  - B_Voigt within 10% of B_EOS;
+  - the elastic tensor mechanically stable and converged;
+  - phonons stable on the dense mesh, and linear within 0.1 THz;
+  - QHA gives α at 300 K;
+  - for HydraGNN, the extensivity gate passed.
+- The required properties (a, B, C11, C12, C44) fail when they are missing.
+- Cr is gated on the non-magnetic lattice constant only, because its PBE B and Cij are
+  for the AFM state.
+
+A model must pass this gate before it drives the MLIP campaign stages: host properties,
+SRO Monte Carlo, cascades and defect NEB.
+
+```bash
+python scripts/diagnostics/mlip_qualification_gate.py --physics-eval eval.json \
+    --extensivity extensivity-gate.json --element W --element Ta --out qualification.json
+```
+
+It writes every check (value, limit, passed) and exits 1 when any check fails. With
+`NODEHEAD_REFERENCE=…/pbe.yaml`, `job-hydragnn-nodehead-lux.sh` runs the gate after each
+evaluation and writes `eval-<name>/qualification.json`. A model that does not qualify
+is recorded as a result; the job itself does not fail.
+
 ## Findings: W-alloy node-head models (2026-12-04)
 
 Settings: bcc W, CPU, fp64, `max_neighbours` 80, 3×3×3 phonon supercell, 4³ mesh. The

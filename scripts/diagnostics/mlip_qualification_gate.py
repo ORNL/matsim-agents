@@ -1,0 +1,198 @@
+"""Pass/fail qualification of an MLIP from its physics evaluation against PBE.
+
+    python scripts/diagnostics/mlip_qualification_gate.py --physics-eval physics-eval.json \
+        [--extensivity extensivity-gate.json] \
+        [--thresholds benchmarks/refractory_physics/gate.yaml] \
+        [--element W --element Ta] --out qualification.json
+
+``mlip_physics_eval.py`` records numbers and relative errors but applies no thresholds. This
+applies the limits in the thresholds YAML (default ``benchmarks/refractory_physics/gate.yaml``;
+see its header for the rationale) to every crystal, or to the ``--element`` list, where a
+missing crystal fails. Per crystal it checks the reference errors (``tolerances``, with
+``required`` properties failing when absent) and the internal checks (relaxation, residual
+stress, E(V) fit, B_Voigt vs B_EOS, elastic stability and convergence, phonon stability and
+linearity, QHA alpha at 300 K). The HydraGNN extensivity report, when given, must have
+``gate.passed``.
+
+Writes a verdict JSON with every check (value, limit, passed) and exits 1 when any fails.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+DEFAULT_THRESHOLDS = Path(__file__).resolve().parents[2] / "benchmarks/refractory_physics/gate.yaml"
+
+
+def _check(name: str, value, limit, passed: bool, note: str | None = None) -> dict:
+    row = {"check": name, "value": value, "limit": limit, "passed": bool(passed)}
+    if note:
+        row["note"] = note
+    return row
+
+
+def _reference_checks(res: dict, tolerances: dict, required: list, skip: set) -> list[dict]:
+    out = []
+    vs = res.get("vs_reference") or {}
+    for key, tol in tolerances.items():
+        if key in skip:
+            continue
+        if key not in vs:
+            if key in required:
+                out.append(_check(key, None, tol, False, "required but not in vs_reference"))
+            continue
+        row = vs[key]
+        rel = abs(row["rel_err"])
+        diff = abs(row["model"] - row["reference"])
+        ok = rel <= tol["rel"] or ("abs" in tol and diff <= tol["abs"])
+        out.append(
+            _check(
+                key,
+                {"model": row["model"], "reference": row["reference"], "rel_err": row["rel_err"]},
+                tol,
+                ok,
+            )
+        )
+    return out
+
+
+def _internal_checks(res: dict, c: dict) -> list[dict]:
+    out = []
+    eq = res.get("equilibrium", {})
+    if c.get("relax_converged"):
+        out.append(
+            _check(
+                "relax_converged",
+                eq.get("relax_converged"),
+                True,
+                eq.get("relax_converged") is True,
+            )
+        )
+    if "max_residual_stress_GPa" in c:
+        s = eq.get("residual_stress_GPa")
+        v = None if s is None else max(abs(x) for x in s)
+        lim = c["max_residual_stress_GPa"]
+        out.append(_check("residual_stress_GPa", v, lim, v is not None and v <= lim))
+    eos = res.get("eos", {})
+    if "max_eos_fit_rms_meV_per_atom" in c:
+        v = eos.get("fit_rms_meV_per_atom")
+        lim = c["max_eos_fit_rms_meV_per_atom"]
+        out.append(_check("eos_fit_rms_meV_per_atom", v, lim, v is not None and v <= lim))
+    el = res.get("elastic", {})
+    if "max_B_Voigt_vs_EOS_rel" in c:
+        bv, be = el.get("B_Voigt_GPa"), eos.get("B_EOS_GPa")
+        lim = c["max_B_Voigt_vs_EOS_rel"]
+        if bv is None or not be:
+            out.append(_check("B_Voigt_vs_EOS_rel", None, lim, False, el.get("error", "missing B")))
+        else:
+            v = (bv - be) / abs(be)
+            out.append(_check("B_Voigt_vs_EOS_rel", v, lim, abs(v) <= lim))
+    for key in ("mechanically_stable", "elastic_converged"):
+        if c.get(key):
+            v = el.get(key.removeprefix("elastic_"))
+            out.append(_check(key, v, True, v is True, el.get("error")))
+    ph = res.get("phonons", {})
+    if c.get("dynamically_stable"):
+        out.append(
+            _check(
+                "dynamically_stable",
+                ph.get("min_mesh_THz"),
+                "min_mesh_THz > -0.05",
+                ph.get("dynamically_stable") is True,
+            )
+        )
+    if "max_phonon_linearity_dTHz" in c:
+        v = ph.get("linearity_max_dTHz")
+        lim = c["max_phonon_linearity_dTHz"]
+        out.append(
+            _check(
+                "phonon_linearity_dTHz",
+                v,
+                lim,
+                v is not None and v <= lim,
+                None if v is not None else "needs two --deltas",
+            )
+        )
+    if c.get("qha_alpha_300K_required"):
+        rows = (res.get("qha") or {}).get("points", [])
+        v = next((r["alpha_L_1e-6_per_K"] for r in rows if r.get("T_K") == 300), None)
+        note = None
+        if v is None:
+            note = "; ".join((res.get("qha") or {}).get("problems", [])) or "no QHA at 300 K"
+        out.append(_check("qha_alpha_L_300K", v, "present", v is not None, note))
+    return out
+
+
+def qualify(physics: dict, thresholds: dict, extensivity: dict | None, elements=None) -> dict:
+    tolerances = thresholds.get("tolerances", {})
+    required = thresholds.get("required", [])
+    checks = thresholds.get("checks", {})
+    per_el = thresholds.get("elements") or {}
+    crystals = physics.get("crystals", {})
+    verdict = {"crystals": {}}
+    for sym in elements or sorted(crystals):
+        if sym not in crystals:
+            verdict["crystals"][sym] = {
+                "passed": False,
+                "checks": [_check("present", None, True, False, "not in physics eval")],
+            }
+            continue
+        over = per_el.get(sym) or {}
+        tol = {**tolerances, **(over.get("tolerances") or {})}
+        rows = _reference_checks(crystals[sym], tol, required, set(over.get("skip") or []))
+        rows += _internal_checks(crystals[sym], checks)
+        verdict["crystals"][sym] = {
+            "passed": all(r["passed"] for r in rows),
+            "failed": [r["check"] for r in rows if not r["passed"]],
+            "checks": rows,
+        }
+    ok = all(v["passed"] for v in verdict["crystals"].values()) and bool(verdict["crystals"])
+    if checks.get("extensivity_passed") and extensivity is not None:
+        gate = extensivity.get("gate", {})
+        verdict["extensivity"] = _check("extensivity", gate, True, gate.get("passed") is True)
+        ok = ok and verdict["extensivity"]["passed"]
+    verdict["passed"] = ok
+    return verdict
+
+
+def main(argv=None) -> int:
+    from matsim_agents.core.fileio import atomic_write_text
+
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--physics-eval", required=True, type=Path)
+    ap.add_argument("--extensivity", type=Path, default=None)
+    ap.add_argument("--thresholds", type=Path, default=DEFAULT_THRESHOLDS)
+    ap.add_argument(
+        "--element", action="append", default=None, help="required crystal (repeatable)"
+    )
+    ap.add_argument("--out", required=True, type=Path)
+    args = ap.parse_args(argv)
+
+    thresholds = yaml.safe_load(args.thresholds.read_text())
+    physics = json.loads(args.physics_eval.read_text())
+    ext = json.loads(args.extensivity.read_text()) if args.extensivity else None
+    verdict = qualify(physics, thresholds, ext, args.element)
+    verdict["inputs"] = {
+        "physics_eval": str(args.physics_eval),
+        "extensivity": str(args.extensivity) if args.extensivity else None,
+        "thresholds": str(args.thresholds),
+        "mlip_config": physics.get("mlip_config"),
+    }
+    atomic_write_text(args.out, json.dumps(verdict, indent=2) + "\n")
+    for sym, v in verdict["crystals"].items():
+        print(
+            f"{sym}: {'PASS' if v['passed'] else 'FAIL ' + ', '.join(v.get('failed', ['missing']))}"
+        )
+    if "extensivity" in verdict:
+        print(f"extensivity: {'PASS' if verdict['extensivity']['passed'] else 'FAIL'}")
+    print("QUALIFIED" if verdict["passed"] else "NOT QUALIFIED")
+    return 0 if verdict["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

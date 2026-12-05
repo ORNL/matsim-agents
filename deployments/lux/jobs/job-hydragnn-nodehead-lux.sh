@@ -22,7 +22,10 @@
 # NODEHEAD_HEAD_ACTIVATION / NODEHEAD_BACKBONE_ACTIVATION (silu), NODEHEAD_EVAL_ARGS (extra
 # mlip_physics_eval arguments), NODEHEAD_GATE ("W:bcc:3.165": extensivity gate and the subset's
 # test-split errors), NODEHEAD_EVAL_INIT=1 (evaluate NODEHEAD_INIT itself with the same settings,
-# as the baseline; the variant list may then be empty). Results go to NODEHEAD_OUT/eval-<name>/.
+# as the baseline; the variant list may then be empty), NODEHEAD_QUALIFY_THRESHOLDS (pass/fail
+# limits for scripts/diagnostics/mlip_qualification_gate.py; defaults to
+# benchmarks/refractory_physics/gate.yaml when NODEHEAD_REFERENCE is pbe.yaml, empty disables).
+# Results go to NODEHEAD_OUT/eval-<name>/ (physics-eval.json, qualification.json).
 # The trainer saves only at the end: size the epochs to the wall time.
 # =============================================================================
 set -euo pipefail
@@ -42,6 +45,11 @@ SEED=${NODEHEAD_SEED:-0}; MAX_NEIGHBOURS=${NODEHEAD_MAX_NEIGHBOURS:-80}
 HEAD_ACT=${NODEHEAD_HEAD_ACTIVATION:-silu}; BACKBONE_ACT=${NODEHEAD_BACKBONE_ACTIVATION:-silu}
 read -r -a EVAL_EXTRA <<< "${NODEHEAD_EVAL_ARGS:-}"
 GATE=${NODEHEAD_GATE:-}; EVAL_INIT=${NODEHEAD_EVAL_INIT:-0}
+# The qualification limits are relative to PBE: by default they apply only with the PBE reference.
+QUALIFY=${NODEHEAD_QUALIFY_THRESHOLDS-}
+if [[ -z "${NODEHEAD_QUALIFY_THRESHOLDS+x}" && "${REFERENCE}" == *pbe.yaml ]]; then
+  QUALIFY=benchmarks/refractory_physics/gate.yaml
+fi
 [[ -n "${VARIANTS}" || "${EVAL_INIT}" == 1 ]] || { echo "nothing to do: set NODEHEAD_VARIANTS" >&2; exit 2; }
 mkdir -p "${OUT}"
 
@@ -78,7 +86,18 @@ evaluate() {  # evaluate NAME LOGDIR: extensivity gate + subset test split, then
   srun -N 1 -n 1 -c 8 --gpus=0 --exact \
     "${PY}" scripts/diagnostics/mlip_physics_eval.py --mlip-config "${dest}/mlip-eval.yaml" \
       "${cargs[@]}" "${ref[@]}" --out "${dest}/physics-eval.json" "${EVAL_EXTRA[@]}" \
-      > "${dest}/eval.log" 2>&1
+      > "${dest}/eval.log" 2>&1 || return 1
+  [[ -n "${QUALIFY}" ]] || return 0
+  local ext=()
+  [[ -f "${dest}/extensivity-gate.json" ]] && ext=(--extensivity "${dest}/extensivity-gate.json")
+  # A model that is not qualified is a result, not a job failure.
+  if "${PY}" scripts/diagnostics/mlip_qualification_gate.py --physics-eval "${dest}/physics-eval.json" \
+      "${ext[@]}" --thresholds "${QUALIFY}" --out "${dest}/qualification.json" \
+      > "${dest}/qualification.log" 2>&1; then
+    echo "${name}: QUALIFIED"
+  else
+    echo "${name}: NOT QUALIFIED (see ${dest}/qualification.log)"
+  fi
 }
 
 variant() {  # variant NAME STRESS_WEIGHT REPEAT

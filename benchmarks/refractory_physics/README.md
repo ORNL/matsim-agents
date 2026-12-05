@@ -7,6 +7,8 @@ bcc W, Mo, Ta, V and Cr, and on hcp Hf. Pass a file to
 - [exp.yaml](exp.yaml): experiment. Values are at 0 K, or zero-point corrected, where
   available.
 - [pbe.yaml](pbe.yaml): DFT-PBE, the functional used for the OMat24 training data.
+- [gate.yaml](gate.yaml): pass/fail limits against `pbe.yaml`, applied by
+  `scripts/diagnostics/mlip_qualification_gate.py`.
 
 Keys match the evaluator's output: `a_A`, `B_EOS_GPa`, `C11_GPa` …, `nu_<point>_max_THz`
 and `alpha_L_300K_1e-6_per_K`. See [docs/hydragnn-stress-and-phonons.md](../../docs/hydragnn-stress-and-phonons.md).

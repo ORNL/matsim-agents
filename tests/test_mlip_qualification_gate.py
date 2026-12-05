@@ -1,0 +1,119 @@
+import importlib.util
+import json
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE_YAML = ROOT / "benchmarks/refractory_physics/gate.yaml"
+
+
+def _gate():
+    spec = importlib.util.spec_from_file_location(
+        "mlip_qualification_gate", ROOT / "scripts/diagnostics/mlip_qualification_gate.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _ref(model, reference):
+    return {"model": model, "reference": reference, "rel_err": (model - reference) / abs(reference)}
+
+
+def _crystal(**vs):
+    vs = {
+        "a_A": _ref(3.19, 3.184),
+        "B_EOS_GPa": _ref(310.0, 301.6),
+        "C11_GPa": _ref(530.0, 521.0),
+        "C12_GPa": _ref(200.0, 195.0),
+        "C44_GPa": _ref(140.0, 147.0),
+        "alpha_L_300K_1e-6_per_K": _ref(5.2, 4.9),
+        **vs,
+    }
+    return {
+        "equilibrium": {
+            "a_A": 3.19,
+            "relax_converged": True,
+            "residual_stress_GPa": [0.01, 0.01, 0.01, 0.0, 0.0, 0.0],
+        },
+        "eos": {"B_EOS_GPa": 310.0, "fit_rms_meV_per_atom": 0.1},
+        "elastic": {"B_Voigt_GPa": 310.0, "mechanically_stable": True, "converged": True},
+        "phonons": {"min_mesh_THz": 0.0, "dynamically_stable": True, "linearity_max_dTHz": 0.02},
+        "qha": {"points": [{"T_K": 300, "alpha_L_1e-6_per_K": 5.2}], "problems": []},
+        "vs_reference": vs,
+    }
+
+
+def _limits():
+    return yaml.safe_load(GATE_YAML.read_text())
+
+
+def test_a_model_close_to_pbe_qualifies():
+    v = _gate().qualify({"crystals": {"W": _crystal()}}, _limits(), {"gate": {"passed": True}})
+    assert v["passed"], v
+    assert v["crystals"]["W"]["failed"] == []
+
+
+def test_a_lattice_constant_off_by_two_percent_fails():
+    c = _crystal(a_A=_ref(3.184 * 1.02, 3.184))
+    v = _gate().qualify({"crystals": {"W": c}}, _limits(), None)
+    assert not v["passed"]
+    assert v["crystals"]["W"]["failed"] == ["a_A"]
+
+
+def test_the_absolute_floor_saves_a_small_shear_modulus():
+    # V C44 = 22 GPa: 30 GPa is 36% off but within the 10 GPa floor.
+    c = _crystal(C44_GPa=_ref(30.0, 22.0))
+    assert _gate().qualify({"crystals": {"V": c}}, _limits(), None)["passed"]
+    c = _crystal(C44_GPa=_ref(35.0, 22.0))
+    assert not _gate().qualify({"crystals": {"V": c}}, _limits(), None)["passed"]
+
+
+def test_a_missing_required_property_fails_and_an_optional_one_is_skipped():
+    c = _crystal()
+    del c["vs_reference"]["C44_GPa"]
+    del c["vs_reference"]["alpha_L_300K_1e-6_per_K"]
+    v = _gate().qualify({"crystals": {"W": c}}, _limits(), None)
+    assert v["crystals"]["W"]["failed"] == ["C44_GPa"]
+
+
+def test_instability_extensivity_and_missing_crystals_fail():
+    gate = _gate()
+    c = _crystal()
+    c["phonons"].update(min_mesh_THz=-1.2, dynamically_stable=False)
+    v = gate.qualify({"crystals": {"W": c}}, _limits(), None)
+    assert v["crystals"]["W"]["failed"] == ["dynamically_stable"]
+    v = gate.qualify({"crystals": {"W": _crystal()}}, _limits(), {"gate": {"passed": False}})
+    assert not v["passed"] and not v["extensivity"]["passed"]
+    v = gate.qualify({"crystals": {"W": _crystal()}}, _limits(), None, ["W", "Ta"])
+    assert not v["passed"] and not v["crystals"]["Ta"]["passed"]
+
+
+def test_a_failed_qha_and_a_missing_elastic_tensor_fail():
+    c = _crystal()
+    c["qha"] = {"points": [], "problems": ["QHA not possible: too few volumes"]}
+    c["elastic"] = {"error": "RuntimeError('boom')"}
+    failed = _gate().qualify({"crystals": {"W": c}}, _limits(), None)["crystals"]["W"]["failed"]
+    assert failed == [
+        "B_Voigt_vs_EOS_rel",
+        "mechanically_stable",
+        "elastic_converged",
+        "qha_alpha_L_300K",
+    ]
+
+
+def test_cr_skips_the_antiferromagnetic_references():
+    c = _crystal(B_EOS_GPa=_ref(250.0, 183.9), C11_GPa=_ref(700.0, 448.1))
+    assert _gate().qualify({"crystals": {"Cr": c}}, _limits(), None)["passed"]
+
+
+def test_cli_writes_the_verdict_and_exits_nonzero_on_failure(tmp_path):
+    gate = _gate()
+    good, bad = tmp_path / "good.json", tmp_path / "bad.json"
+    good.write_text(json.dumps({"crystals": {"W": _crystal()}}))
+    bad.write_text(json.dumps({"crystals": {"W": _crystal(a_A=_ref(3.3, 3.184))}}))
+    assert gate.main(["--physics-eval", str(good), "--out", str(tmp_path / "v1.json")]) == 0
+    assert gate.main(["--physics-eval", str(bad), "--out", str(tmp_path / "v2.json")]) == 1
+    v = json.loads((tmp_path / "v2.json").read_text())
+    assert v["passed"] is False and v["inputs"]["thresholds"].endswith("gate.yaml")

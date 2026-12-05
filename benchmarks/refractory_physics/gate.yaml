@@ -1,0 +1,53 @@
+# Pass/fail limits for scripts/diagnostics/mlip_qualification_gate.py, applied to the output of
+# scripts/diagnostics/mlip_physics_eval.py --reference pbe.yaml (and, when given, the HydraGNN
+# extensivity gate). An MLIP must pass this before it drives the MLIP campaign stages (host
+# properties, SRO Monte Carlo, cascades, defect NEB).
+#
+# The reference is PBE, the functional of the training data, so these limits measure how well
+# the model reproduces its own level of theory, not experiment. For each property in
+# ``tolerances``: pass if |rel_err| <= rel, or if |model - reference| <= abs (in the property's
+# own units) when abs is given. The absolute floor is for small moduli such as V C44 = 22 GPa,
+# where a 15% relative limit (3 GPa) is tighter than the scatter between PBE codes.
+#
+# Rationale for the limits:
+#   a_A 1%:   a PBE lattice constant is reproduced to ~0.5% by any usable fit; 1% is a 3% volume
+#             error and already shifts B by ~10%.
+#   B, C11, C12 15%, C44 20% (with a 10 GPa floor): the campaign target of 10-15% of PBE; C44 is
+#             the shear mode most sensitive to the stress training and the least converged in
+#             the PBE literature.
+#   alpha_L(300 K) 25%: QHA alpha depends on the Gruneisen parameters, a second derivative of
+#             the phonons with volume; PBE QHA values themselves scatter by ~20%.
+tolerances:
+  a_A: {rel: 0.01}
+  c_over_a: {rel: 0.01}
+  B_EOS_GPa: {rel: 0.15}
+  C11_GPa: {rel: 0.15}
+  C12_GPa: {rel: 0.15, abs: 10.0}
+  C13_GPa: {rel: 0.15, abs: 10.0}
+  C33_GPa: {rel: 0.15}
+  C44_GPa: {rel: 0.20, abs: 10.0}
+  alpha_L_300K_1e-6_per_K: {rel: 0.25}
+
+# Properties that must be present in vs_reference (when the reference has them); a property
+# that the evaluation could not compute counts as a failure, not a skip.
+required: [a_A, B_EOS_GPa, C11_GPa, C12_GPa, C44_GPa]
+
+# Internal consistency checks, independent of the reference.
+checks:
+  relax_converged: true
+  max_residual_stress_GPa: 0.1        # after the cell relaxation
+  max_eos_fit_rms_meV_per_atom: 1.0   # Birch-Murnaghan fit residual: a rough E(V) is noise
+  max_B_Voigt_vs_EOS_rel: 0.10        # stress (B_Voigt) vs energy (B_EOS): stress consistency
+  mechanically_stable: true           # Born criteria on the fitted Cij
+  elastic_converged: true             # Cij agree across the strain amplitudes
+  dynamically_stable: true            # min phonon frequency on the dense mesh > -0.05 THz
+  max_phonon_linearity_dTHz: 0.10     # force constants at two displacement amplitudes
+  qha_alpha_300K_required: true       # QHA must produce alpha_L at 300 K
+  extensivity_passed: true            # HydraGNN only; skipped when no extensivity report is given
+
+# Per-element changes. An entry replaces the property's tolerance, or ``skip`` drops it.
+# Cr: the model is non-magnetic but the PBE B and Cij references are antiferromagnetic (no
+# NM Cij was found, see README.md), so only the NM lattice constant is gated.
+elements:
+  Cr:
+    skip: [B_EOS_GPa, C11_GPa, C12_GPa, C44_GPa, alpha_L_300K_1e-6_per_K]
