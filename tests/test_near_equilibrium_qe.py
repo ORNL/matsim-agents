@@ -54,10 +54,14 @@ def _build(tmp_path, a=3.18, seed=0):
 
 
 def _qe_yaml(tmp_path, name="qe.yaml", **over):
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir(exist_ok=True)
+    if not (pseudo / "W.pbe.UPF").exists():
+        (pseudo / "W.pbe.UPF").write_text("<UPF version=1/>\n")
     cfg = {
         "pw_bin": "/x/pw.x",
         "pw_wrapper": "/x/wrap.sh",
-        "pseudo_dir": "/x/pseudo",
+        "pseudo_dir": str(pseudo),
         "ecutwfc_ry": 80.0,
         **over,
     }
@@ -93,6 +97,43 @@ def test_settings_fingerprint_ignores_the_binary_but_not_the_physics(tmp_path):
     base = _settings(_qe_yaml(tmp_path))
     assert _settings(_qe_yaml(tmp_path, "gpu.yaml", pw_bin="/y/pw.x", pw_wrapper="/y/w.sh")) == base
     assert _settings(_qe_yaml(tmp_path, "cut.yaml", ecutwfc_ry=90.0)) != base
+
+
+def test_settings_fingerprint_follows_template_and_pseudopotential_contents(tmp_path):
+    template = tmp_path / "pw.tmpl"
+    template.write_text("ecutwfc = 80\n")
+    qe_yaml = _qe_yaml(tmp_path, pw_template=str(template))
+    base = _settings(qe_yaml)
+    template.write_text("ecutwfc = 90\n")  # same path, other cutoff
+    edited = _settings(qe_yaml)
+    assert edited != base
+    (tmp_path / "pseudo" / "W.pbe.UPF").write_text("<UPF version=2/>\n")  # replaced in place
+    assert _settings(qe_yaml) != edited
+    # With an explicit mapping only the mapped UPFs count; without one, any UPF in pseudo_dir
+    # may be picked, so a new file changes the fingerprint.
+    explicit = _qe_yaml(tmp_path, "explicit.yaml", pseudopotentials="{W: W.pbe.UPF}")
+    mapped, auto = _settings(explicit), _settings(qe_yaml)
+    (tmp_path / "pseudo" / "Mo.pbe.UPF").write_text("<UPF/>\n")
+    assert _settings(explicit) == mapped
+    assert _settings(qe_yaml) != auto
+
+
+def test_collect_treats_results_without_a_settings_fingerprint_as_stale(tmp_path, capsys):
+    from ase.io import read
+
+    new_path = _build(tmp_path)
+    frames = read(new_path, index=":")
+    work = tmp_path / "runs"
+    for f in frames[1:]:
+        _write_result(work, f, "q")
+    _write_result(work, frames[0], None)  # labelled before fingerprints were recorded
+    out = tmp_path / "labelled.extxyz"
+    capsys.readouterr()
+    args = ["collect", "--structures", str(new_path), "--workdir", str(work), "--out", str(out)]
+    assert nq.main(args) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["stale"] == [frames[0].info["frame_id"]]
+    assert len(read(out, index=":")) == len(frames) - 1
 
 
 def test_structure_fingerprint_changes_with_the_lattice_constant(tmp_path):

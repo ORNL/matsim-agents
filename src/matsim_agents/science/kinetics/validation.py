@@ -6,6 +6,7 @@ is still missing for kinetics: barrier evidence, attempt frequencies, reachabili
 
 from __future__ import annotations
 
+import math
 from collections import deque
 
 from pydantic import BaseModel, ConfigDict
@@ -83,9 +84,13 @@ def validate_network(
     reachable_events = [e for e in events if e.source_id in seen]
     reach_qualified = all(e.qualification == "qualified" for e in reachable_events)
     reach_barriers = all(e.barrier_eV is not None for e in reachable_events)
-    reach_freq = fallback_attempt_frequency_hz is not None or all(
-        e.attempt_frequency_hz is not None for e in reachable_events
+    # Only a usable fallback (positive and finite, as the rate expression requires) counts.
+    fallback_ok = (
+        fallback_attempt_frequency_hz is not None
+        and math.isfinite(fallback_attempt_frequency_hz)
+        and fallback_attempt_frequency_hz > 0
     )
+    reach_freq = fallback_ok or all(e.attempt_frequency_hz is not None for e in reachable_events)
     runnable = bool(reachable_events)
 
     issues: list[str] = []

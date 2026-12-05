@@ -152,3 +152,22 @@ def test_fallback_attempt_frequency_allows_exploratory_kmc_only(tmp_path, monkey
             ),
             tmp_path / "k2",
         )
+
+
+@pytest.mark.parametrize("bad", [0.0, -1e13, float("nan"), float("inf")])
+def test_unusable_fallback_attempt_frequency_does_not_mark_the_network_ready(
+    tmp_path, monkeypatch, bad
+):
+    from matsim_agents.science.kinetics.serialization import read_network
+    from matsim_agents.science.kinetics.validation import validate_network
+    from matsim_agents.workflows.kinetics_run import _resolve_initial
+
+    _records(tmp_path, monkeypatch)
+    _build(tmp_path)  # no attempt frequency stored
+    network = read_network(tmp_path / "network.json")
+    start = json.loads(_record_files(tmp_path)[0].read_text())["transition"]["initial"]
+    state = _resolve_initial(network, start["defect_config_id"])
+    ready = validate_network(network, state, fallback_attempt_frequency_hz=1e13)
+    assert ready.ready_for_exploratory_kmc
+    report = validate_network(network, state, fallback_attempt_frequency_hz=bad)
+    assert not report.ready_for_exploratory_kmc

@@ -29,7 +29,8 @@ Subcommands::
 is skipped only when its ``result.json`` is converged, has energy, forces and stress, and
 records the fingerprints of the same structure (cell, positions, k-mesh) and the same QE
 physics settings (everything but the ``pw.x`` binary, wrapper and timeout, so the CPU and
-GPU builds share results). Any other result is recomputed. ``collect`` attaches a result
+GPU builds share results, plus the contents of ``pw_template``, the pseudopotential manifest
+and the UPF files). Any other result is recomputed. ``collect`` attaches a result
 only when its structure fingerprint matches and all results share one settings
 fingerprint, so a rebuild with another lattice constant or seed cannot reuse stale labels.
 ``build`` fixes the k-mesh of each frame from one k-spacing (one mesh per strained family).
@@ -192,11 +193,39 @@ def structure_fingerprint(f) -> str:
     )
 
 
+def _input_file_hashes(cfg) -> dict[str, str]:
+    """Content hashes of the files the QE input is built from.
+
+    ``model_dump`` holds only their paths and names, so an in-place edit of the template or a
+    replaced UPF would otherwise leave the fingerprint unchanged. Without an explicit
+    ``pseudopotentials`` mapping the backend picks a UPF from ``pseudo_dir``, so all are hashed.
+    """
+    from matsim_agents.core.hashing import sha256_file
+
+    files: dict[str, Path] = {}
+    for key in ("pw_template", "pseudo_manifest"):
+        if getattr(cfg, key) is not None:
+            files[key] = Path(getattr(cfg, key))
+    pdir = Path(cfg.pseudo_dir)
+    if cfg.pseudopotentials:
+        upfs = sorted(set(cfg.pseudopotentials.values()))
+    else:
+        upfs = sorted(p.name for p in pdir.iterdir() if p.name.lower().endswith(".upf"))
+    for name in upfs:
+        files[f"pseudo/{name}"] = pdir / name
+    return {k: sha256_file(v) for k, v in files.items()}
+
+
 def qe_settings_fingerprint(cfg) -> str:
-    """SHA-256 of the QE physics settings (see ``_NON_PHYSICS_QE_FIELDS``)."""
+    """SHA-256 of the QE physics settings (see ``_NON_PHYSICS_QE_FIELDS``) and input files."""
     from matsim_agents.core.hashing import sha256_json
 
-    return sha256_json(cfg.model_dump(mode="json", exclude=_NON_PHYSICS_QE_FIELDS))
+    return sha256_json(
+        {
+            "settings": cfg.model_dump(mode="json", exclude=_NON_PHYSICS_QE_FIELDS),
+            "files": _input_file_hashes(cfg),
+        }
+    )
 
 
 def _complete(rec) -> bool:
@@ -323,11 +352,16 @@ def collect(args) -> int:
             failed.append(fid)
             continue
         # A result of another structure (rebuilt with another a, seed or k-spacing) or
-        # without fingerprints cannot be attached to this frame.
-        if rec.get("structure_sha256") != structure_fingerprint(f):
+        # without both fingerprints cannot be attached to this frame.
+        settings_sha = rec.get("qe_settings_sha256")
+        if (
+            rec.get("structure_sha256") != structure_fingerprint(f)
+            or not isinstance(settings_sha, str)
+            or not settings_sha
+        ):
             stale.append(fid)
             continue
-        settings.add(rec.get("qe_settings_sha256"))
+        settings.add(settings_sha)
         a = f.copy()
         stress = np.asarray(rec["stress_eV_per_A3"], dtype=float)
         if stress.shape == (3, 3):
