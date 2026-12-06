@@ -559,6 +559,59 @@ final state depends on the starting magnitude. The user asked for 0.05 (about 0.
   lower-energy state), that result goes to the owner. The round-0 starting values are not
   changed without approval.
 
+**Results of batches 2 and 3 (read from `checks/compare.json` on 2026-12-06).** Batch 2 has
+finished except continuation 463342; every `ecut180/` frame has converged. In batch 3, 463383
+and 463387 (0.05 and 0.30) were still running, and only rat03 FM was missing from them.
+
+*Cutoff against 180/2160 Ry* (2-atom element cells at 12×12×12; ΔE = E(lower) − E(180)):
+
+| Element | 100/1200: ΔE (meV/atom) | max \|Δσ\| (GPa) | 140/1680: ΔE (meV/atom) | max \|Δσ\| (GPa) |
+|---|---|---|---|---|
+| W | 1.34 | 0.01 | 0.28 | 0.00 |
+| Ta | 3.51 | 0.02 | 0.65 | 0.01 |
+| Hf (hcp) | 4.81 | 0.08 | 1.45 | 0.05 |
+| Mo | 6.07 | 0.19 | 1.84 | 0.01 |
+| V | 5.99 | 0.19 | 1.16 | 0.02 |
+| Cr (AFM) | 6.24 | 0.11 | 0.83 | 0.01 |
+
+- The element-offset spread is 4.89 meV/atom at 100/1200 and 1.56 meV/atom at 140/1680. It is
+  consistent with batch 1: E(140) − E(100) = 1.84 − 6.07 = −4.23 meV/atom for Mo, as measured.
+- 140/1680 passes 0.1 GPa but not 1 meV/atom: its spread is 1.56, and Hf, Mo and V each exceed
+  1 meV/atom. This supports 180/2160 over 140/1680.
+- How close 180/2160 itself is to a denser cutoff was not measured. Answering it needs a denser
+  point (for example 220/2640) on the same six cells. 180/2160 remains the owner's decision.
+- The W27Mo27 force reference at 180/2160 has converged, but the 100/1200 and 140/1680 runs of
+  that frame have not, so it has no comparison yet.
+
+*Smearing against 0.010 Ry* (MV, 100/1200; 2-atom cells at 12×12×12, Cr54 rat03 AFM at 4×4×4):
+
+| degauss | ΔE range, elements (meV/atom) | max \|Δσ\| (GPa) | Cr54 rat03 AFM: ΔF max / RMS (meV/Å) | ΔE (meV/atom) | ΔM max (µB) |
+|---|---|---|---|---|---|
+| 0.005 | −0.57 (V) to +0.45 (Hf) | 0.15 (V) | 12.4 / 3.8 | −0.10 | 0.02 |
+| 0.020 | −0.65 (Mo) to +2.47 (Ta) | 0.50 (Cr) | 26.7 / 9.7 | 1.65 | 0.07 |
+
+- 0.020 Ry is ruled out on energy, stress and forces.
+- Between 0.005 and 0.010, energy agrees within 1 meV/atom. Two values exceed the tolerances: the
+  V₂ stress (0.15 GPa against 0.1) and the Cr54 force (12.4 meV/Å max against 5).
+- These runs are below the k floor: n·L is 38 Å for the 2-atom cells and about 50 Å for Cr54,
+  against 57 Å. At a fixed mesh, the difference between two smearings includes k-sampling error
+  that the larger smearing hides. So the numbers show that 0.010 is not yet shown converged, but
+  they do not measure its error at the production meshes.
+- The settling check is 0.005 against 0.010 at 180/2160 on the floor meshes: 18×18×18 for the
+  2-atom cells and 6×6×6 for Cr54. It has not been run. Round 0 uses 0.010.
+- These are not run-to-run noise. The batch-3 repeat of Cr54 rat03 AFM at ±0.10 reproduces the
+  batch-1 run exactly: ΔE, ΔF, Δσ and ΔM are all 0.0.
+
+*Starting magnetization* (Cr54, 4×4×4, 100/1200; ±0.05 and ±0.30 against ±0.10):
+- On bcc eq AFM, bcc eq FM and rat03 AFM, ΔE is 0.00 meV/atom, ΔF max ≤ 0.19 meV/Å and ΔM ≤
+  0.0003 µB. The final state does not depend on the starting magnitude.
+- AFM converges to a mean |m| of 0.904 µB (eq) and 0.801 µB (rat03), with a total moment ≤
+  0.03 µB.
+- Every FM start collapses to a nonmagnetic solution, with mean |m| ≤ 0.0004 µB. The result
+  still carries `magnetic_state: fm`, its starting label. This is the collapsed-start case that
+  `finetune_training_set.py build --moment-head` keeps as a separate sample.
+- Still pending: rat03 FM at ±0.05 and ±0.30.
+
 **Settings that differ from the 2026-12-05 DFT implementation directive.**
 - The directive gives provisional values of `conv_thr` 1e-7, `mixing_beta` 0.1 and
   `electron_maxstep` 150.
