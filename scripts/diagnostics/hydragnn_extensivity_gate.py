@@ -28,6 +28,10 @@ the cubic cell, which every supercell repeats, so the primitive one-atom cell is
 it the cells carry no moments, which a magnetic model refuses for a magnetizable element. Held-out
 frames are evaluated at their own DFT ``magmoms`` (the state they were labelled in) unless they set
 ``initial_magmoms``. A model without moment inputs ignores the moments.
+
+``hcp`` cells use ``--c-over-a`` (ASE's reference c/a for the element when unset; pass the same
+value as ``mlip_physics_eval.py --crystal El:hcp:A:C_OVER_A``). An hcp crystal has no cubic cell,
+so its repeated unit is the 4-atom orthorhombic cell (1-atom primitive cell excluded: hcp has 2).
 """
 
 from __future__ import annotations
@@ -48,7 +52,8 @@ from matsim_agents.backends.mlip.config import parse_mlip_config
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.magnetic_labels import evaluation_probe
 
-# Cubic repeats; with the primitive cell this gives 1, 2, 16, 54, 128, 250 and 432 atoms (bcc).
+# Repeats of the conventional cell (cubic; orthorhombic for hcp); with the primitive cell this
+# gives 1, 2, 16, 54, 128, 250 and 432 atoms for bcc, and 2, 4, 32, 108, 256, 500, 864 for hcp.
 REPEATS = (1, 2, 3, 4, 5, 6)
 
 
@@ -64,9 +69,21 @@ def magnetic_state(field: str | None) -> tuple[str, float] | None:
     return mod._magnetic_state(field)
 
 
-def _cell(element, lattice, a, magnetic, cubic=True):
-    """One cell with the moments of ``magnetic`` (set before any repeat, which tiles them)."""
-    atoms = bulk(element, lattice, a=a, cubic=cubic)
+def _cell(element, lattice, a, magnetic, cubic=True, c_over_a=None):
+    """One cell with the moments of ``magnetic`` (set before any repeat, which tiles them).
+
+    ``cubic``: the repeated unit, the cubic cell, or for ``hcp`` the 4-atom orthorhombic one;
+    otherwise the primitive cell. ``c_over_a`` sets c of an ``hcp`` cell.
+    """
+    if lattice == "hcp":
+        kw = {"orthorhombic": cubic}
+        if c_over_a is not None:
+            kw["c"] = a * c_over_a
+    elif c_over_a is not None:
+        raise ValueError("c/a is defined for hcp only")
+    else:
+        kw = {"cubic": cubic}
+    atoms = bulk(element, lattice, a=a, **kw)
     if magnetic is None:
         return atoms
     kind, moment = magnetic
@@ -77,10 +94,12 @@ def _cell(element, lattice, a, magnetic, cubic=True):
     return atoms
 
 
-def _lattice_series(calc, element, lattice, a, magnetic=None):
+def _lattice_series(calc, element, lattice, a, magnetic=None, c_over_a=None):
     afm = magnetic is not None and magnetic[0] == "afm"
-    cells = [] if afm else [_cell(element, lattice, a, magnetic, cubic=False)]
-    cells += [_cell(element, lattice, a, magnetic).repeat((n, n, n)) for n in REPEATS]
+    cells = [] if afm else [_cell(element, lattice, a, magnetic, cubic=False, c_over_a=c_over_a)]
+    cells += [
+        _cell(element, lattice, a, magnetic, c_over_a=c_over_a).repeat((n, n, n)) for n in REPEATS
+    ]
     rows = []
     for atoms in cells:
         atoms.calc = calc
@@ -102,10 +121,10 @@ def _lattice_series(calc, element, lattice, a, magnetic=None):
     }
 
 
-def _eos(calc, element, lattice, a, magnetic=None):
+def _eos(calc, element, lattice, a, magnetic=None, c_over_a=None):
     vols, ens = [], []
-    for s in np.linspace(0.94, 1.06, 13):
-        atoms = _cell(element, lattice, a * s, magnetic).repeat((3, 3, 3))
+    for s in np.linspace(0.94, 1.06, 13):  # c/a held fixed: a uniform scaling of the cell
+        atoms = _cell(element, lattice, a * s, magnetic, c_over_a=c_over_a).repeat((3, 3, 3))
         atoms.calc = calc
         vols.append(atoms.get_volume() / len(atoms))
         ens.append(atoms.get_potential_energy() / len(atoms))
@@ -113,9 +132,9 @@ def _eos(calc, element, lattice, a, magnetic=None):
         v0, e0, b = EquationOfState(vols, ens, eos="birchmurnaghan").fit()
     except Exception as exc:  # noqa: BLE001
         return {"error": str(exc), "energies_per_atom": ens}
-    atoms_per_cell = len(bulk(element, lattice, a=a, cubic=True))
+    ref = _cell(element, lattice, a, None, c_over_a=c_over_a)
     return {
-        "a0": float((atoms_per_cell * v0) ** (1 / 3)),
+        "a0": float(a * (v0 / (ref.get_volume() / len(ref))) ** (1 / 3)),
         "bulk_modulus_GPa": float(b / GPa),
         "e0_per_atom": float(e0),
         "energies_per_atom": [float(e) for e in ens],
@@ -144,10 +163,12 @@ def _test_errors(calc, frames, energy_key):
 
 def measure(calc, args, frames, energy_key):
     mag = magnetic_state(args.magnetic)
+    coa = getattr(args, "c_over_a", None)
     return {
         "magnetic": None if mag is None else {"state": mag[0], "moment_muB": mag[1]},
-        "lattice": _lattice_series(calc, args.element, args.lattice, args.a, mag),
-        "eos": _eos(calc, args.element, args.lattice, args.a, mag),
+        "c_over_a": coa,
+        "lattice": _lattice_series(calc, args.element, args.lattice, args.a, mag, coa),
+        "eos": _eos(calc, args.element, args.lattice, args.a, mag, coa),
         "test": _test_errors(calc, frames, energy_key) if frames else None,
     }
 
@@ -158,6 +179,7 @@ def main(argv=None) -> int:
     p.add_argument("--element", required=True)
     p.add_argument("--lattice", required=True)
     p.add_argument("--a", type=float, required=True)
+    p.add_argument("--c-over-a", type=float, default=None, help="hcp only; default: ASE's value")
     p.add_argument("--test-split", default=None)
     p.add_argument(
         "--magnetic",
@@ -178,6 +200,8 @@ def main(argv=None) -> int:
         p.error(str(exc))
     if mag is not None and mag[0] == "afm" and args.lattice != "bcc":
         p.error("--magnetic afm is defined for bcc only")
+    if args.c_over_a is not None and (args.lattice != "hcp" or not args.c_over_a > 0):
+        p.error("--c-over-a must be a positive value, for --lattice hcp only")
 
     frames = list(read(args.test_split, index=":")) if args.test_split else []
     calc = parse_mlip_config({"backend": "hydragnn", "logdir": args.logdir}).build_calculator()
