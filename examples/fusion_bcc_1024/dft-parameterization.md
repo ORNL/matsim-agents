@@ -8,7 +8,7 @@ numbers behind each choice. It covers the measured evidence only. No protocol is
 | Parameter | Value for the campaign | Status | Evidence in one line |
 |---|---|---|---|
 | Functional and pseudopotentials | PBE, PSlibrary 1.0.0 PAW (`W.pbe-spn-kjpaw_psl.1.0.0.UPF`, Re, He) | fixed | Chosen before the scans; the scans test numerics, not this choice |
-| `conv_thr` | 1e-7 Ry | qualified | 1e-6 fails on forces (0.0073 eV/A); 1e-7 and 1e-8 agree within every limit |
+| `conv_thr` | 1e-7 Ry | qualified | 1e-6 fails on forces (0.0073 eV/A); 1e-7 and 1e-8 agree within every limit. The HydraGNN fine-tuning labels use a tighter 1e-9 Ry (`docs/hydragnn-finetune-dataset-protocol.md`); the two values are separate settings |
 | k-mesh | 6x6x6 on the 54-atom cell; 3x3x3 on the 1,024-atom cell | owner decision 2026-12-05, fixed per cell size | 6x6x6 passes against 7x7x7, 5x5x5 does not; on a six-element SQS, 6x6x6 is within 4.1 meV/A of 8x8x8 and 4x4x4 is not (16.6) |
 | `ecutwfc` / `ecutrho` | 180 / 2160 Ry (owner decision 2026-12-05; was 100 / 1200) | decided, not shown converged | 140/1680 differs from 100/1200 by up to 5.4 meV/atom and 0.18 GPa on the 2-atom element cells; 90/1080 differs from 100/1200 by 1.093 meV/atom |
 | Smearing | Marzari-Vanderbilt, `degauss` 0.010 Ry | provisional | 0.010 versus 0.005 gives a 0.0265 eV/A force difference against 0.005; scanned at a coarse mesh |
