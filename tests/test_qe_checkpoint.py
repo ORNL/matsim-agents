@@ -400,3 +400,136 @@ def test_run_one_records_a_process_timeout_as_resumable(tmp_path, monkeypatch):
     result = backend.run_one(DFTJobSpec("cr2", atoms, str(tmp_path / "job"), launch=LAUNCH))
     assert not result.converged
     assert "timeout; rerun the same input to resume" in result.notes
+
+
+# ----- segment_sec: short segments relaunched in the same job --------------------------------
+# pw.x writes no SCF restart data mid-SCF (QE 7.4 electrons_scf writes it once, after its loop),
+# so a crash loses the whole segment. segment_sec bounds that loss.
+
+CAPPED = CFG.model_copy(update={"segment_sec": 3600})
+
+
+def _fake_pw_n(stops: int):
+    """A pw.x stub that stops at max_seconds ``stops`` times, then finishes."""
+    calls = {"n": 0}
+
+    def fake(work: Path, input_path: Path) -> int:
+        calls["n"] += 1
+        calls.setdefault("max_seconds", []).append(
+            ck._namelists(input_path.read_text())["control"]["max_seconds"]
+        )
+        calls.setdefault("restart", []).append(
+            ck._namelists(input_path.read_text())["control"].get("restart_mode") == "restart"
+        )
+        if calls["n"] <= stops:
+            save = work / "tmp" / "pwscf.save"
+            save.mkdir(parents=True, exist_ok=True)
+            (save / "data-file-schema.xml").write_text("<qes/>")
+            (work / "pw.out").write_text(STOPPED)
+            return 255
+        (work / "pw.out").write_text(FINISHED)
+        return 0
+
+    return fake, calls
+
+
+def test_segment_sec_caps_the_time_left():
+    env = {"SLURM_JOB_END_TIME": "100000"}
+    assert ck.segment_seconds(CAPPED, 86400, now=0.0, environ=env) == 3600
+    assert ck.segment_seconds(CAPPED, None, now=0.0, environ={}) == 3600
+    # Less time left than the cap: the time left wins.
+    assert (
+        ck.segment_seconds(CAPPED, 86400, now=0.0, environ={"SLURM_JOB_END_TIME": "2000"}) == 1400
+    )
+    assert ck.QECheckpointConfig().segment_sec is None
+
+
+def test_capped_plan_is_recorded(tmp_path):
+    plan = ck.prepare(tmp_path, _write_input(tmp_path), CAPPED, 86400, environ={})
+    assert plan.capped and plan.max_seconds == 3600
+    assert ck.load_state(tmp_path)["segments"][0]["capped"] is True
+    plan = ck.prepare(tmp_path / "b", _write_input(tmp_path / "b"), CAPPED, 2000, environ={})
+    assert not plan.capped and plan.max_seconds == 1400
+
+
+def test_relaunch_in_place_restores_the_fresh_input(tmp_path):
+    inp = _write_input(tmp_path)
+    plan = ck.prepare(tmp_path, inp, CAPPED, 86400, environ={})
+    assert ck.finish(plan, _fake_pw(tmp_path, inp)) == "stopped"
+    assert ck.relaunch_in_place(plan, "stopped")
+    assert inp.read_text() == PW_IN
+    nxt = ck.prepare(tmp_path, inp, CAPPED, 86400, environ={})
+    assert nxt.restart and nxt.segment == 2
+
+
+def test_no_relaunch_after_an_exit_file_or_without_the_cap_or_saved_state(tmp_path):
+    inp = _write_input(tmp_path)
+    plan = ck.prepare(tmp_path, inp, CAPPED, 86400, environ={})
+    (tmp_path / "pw.out").write_text("     Program stopped by user request\n")
+    assert ck.finish(plan, 255) == "stopped"
+    assert not ck.relaunch_in_place(plan, "stopped")  # the user asked pw.x to stop
+
+    work = tmp_path / "uncapped"
+    inp = _write_input(work)
+    plan = ck.prepare(work, inp, CFG, 86400, environ={})
+    assert ck.finish(plan, _fake_pw(work, inp)) == "stopped"
+    assert not ck.relaunch_in_place(plan, "stopped")  # stopped at the job end
+
+    work = tmp_path / "nosave"
+    inp = _write_input(work)
+    plan = ck.prepare(work, inp, CAPPED, 86400, environ={})
+    (work / "pw.out").write_text(STOPPED)
+    assert ck.finish(plan, 255) == "stopped"
+    assert not ck.relaunch_in_place(plan, "stopped")
+
+
+def test_run_one_relaunches_capped_segments_in_the_same_call(tmp_path, monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
+    backend, atoms = _backend(tmp_path, monkeypatch)
+    backend.cfg = backend.cfg.model_copy(update={"timeout_sec": 86400, "checkpoint": CAPPED})
+    fake, calls = _fake_pw_n(stops=2)
+    monkeypatch.setattr(
+        qe_module.subprocess,
+        "run",
+        lambda argv, **kw: SimpleNamespace(returncode=fake(Path(kw["cwd"]), Path(argv[4]))),
+    )
+    res = backend.run_one(DFTJobSpec("cr2", atoms, str(tmp_path / "job"), launch=LAUNCH))
+    assert res.converged
+    assert calls["n"] == 3 and calls["restart"] == [False, True, True]
+    assert calls["max_seconds"] == [3600, 3600, 3600]
+    state = ck.load_state(tmp_path / "job")
+    assert [s["status"] for s in state["segments"]] == ["stopped", "stopped", "done"]
+    assert (tmp_path / "job" / "pw.out.seg02").read_text() == STOPPED
+
+
+def test_run_one_returns_the_stopped_result_when_no_segment_is_left(tmp_path, monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
+    backend, atoms = _backend(tmp_path, monkeypatch)
+    backend.cfg = backend.cfg.model_copy(
+        update={"timeout_sec": 86400, "checkpoint": CAPPED.model_copy(update={"max_segments": 2})}
+    )
+    fake, calls = _fake_pw_n(stops=5)
+    monkeypatch.setattr(
+        qe_module.subprocess,
+        "run",
+        lambda argv, **kw: SimpleNamespace(returncode=fake(Path(kw["cwd"]), Path(argv[4]))),
+    )
+    res = backend.run_one(DFTJobSpec("cr2", atoms, str(tmp_path / "job"), launch=LAUNCH))
+    assert calls["n"] == 2 and not res.converged
+    assert "stopped; rerun the same input to resume" in res.notes
+    assert "not relaunched in this job" in res.notes and "max_segments" in res.notes
+
+
+def test_run_pw_relaunches_capped_segments_in_the_same_call(tmp_path, monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
+    fake, calls = _fake_pw_n(stops=1)
+
+    def launcher(argv, *, cwd, stdout, timeout_sec, env):
+        return fake(Path(cwd), Path(argv[-1]))
+
+    monkeypatch.setattr(qe_relax, "run_launcher", launcher)
+    res = qe_relax.run_pw(
+        str(_write_input(tmp_path)), str(tmp_path), ["pw.x"], timeout_sec=86400, checkpoint=CAPPED
+    )
+    assert res.checkpoint_status == "done"
+    assert calls["n"] == 2 and calls["restart"] == [False, True]
