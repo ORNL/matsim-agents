@@ -61,9 +61,9 @@ class DFTResult:
     # Per-atom moment vectors (muB, numpy (N, 3), Cartesian) in input order for a noncollinear or
     # spin-orbit run; ``None`` for collinear runs and when the run printed none.
     magmom_vectors_muB: Any | None = None
-    # Why the backend stopped the run on purpose (e.g. "fm_collapsed", qe_fm_collapse); such a
-    # run is final and gives no label. ``None`` for a run that ended on its own.
-    stop_reason: str | None = None
+    # Why the SCF mixing fallback ran (qe_scf_fallback), with the mixing it used; ``None`` when
+    # the result comes from the input's own mixing.
+    scf_fallback: str | None = None
 
 
 @dataclass

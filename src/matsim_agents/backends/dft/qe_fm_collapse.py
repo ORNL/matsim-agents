@@ -9,7 +9,7 @@
 # SPDX-License-Identifier: BSD-3-Clause                                      #
 ##############################################################################
 
-"""Stop a ferromagnetic ``pw.x`` start whose total moment has collapsed.
+"""Detect a ferromagnetic ``pw.x`` start whose total moment has collapsed, and stop it cleanly.
 
 A ferromagnetic start (every nonzero ``starting_magnetization`` of one sign) has no stable
 ferromagnetic solution in Cr-rich bcc cells: bcc Cr orders antiferromagnetically (a spin-density
@@ -23,12 +23,16 @@ converged to zero moment, duplicates of their NM labels).
 
 The rule: while ``pw.x`` runs, ``|total magnetization|`` (Bohr mag/cell, printed every SCF
 iteration) is read from its output; once it is at most ``max_total_muB_per_cell`` on each of
-the last ``window`` iterations, from iteration ``min_iterations`` on, the run is stopped. It
-gives no label: the state it was heading to is not ferromagnetic, and the NM and AFM starts of
-the structure cover it. No DFT setting or tolerance is changed. The threshold is per cell, not
-per atom, so one dilute moment (about 1 muB, e.g. Cr in Ta53Cr1) is never read as a collapse.
-On the round-0 runs (0.1 muB/cell, 40, 20) it stops all 20 non-converging FM runs at
-iterations 67-107 and none of the FM runs that keep a moment.
+the last ``window`` iterations, from iteration ``min_iterations`` on, the run has collapsed.
+The threshold is per cell, not per atom, so one dilute moment (about 1 muB, e.g. Cr in
+Ta53Cr1) is never read as a collapse. On the round-0 runs (0.1 muB/cell, 40, 20) it flags all
+20 non-converging FM runs at iterations 67-107 and none of the FM runs that keep a moment.
+
+A collapsed run is stopped through ``<prefix>.EXIT``, so pw.x writes its density, and is
+continued from that density with the SCF mixing fallback
+(:mod:`matsim_agents.backends.dft.qe_scf_fallback`) to the same ``conv_thr``. The collapsed
+state is a label: the moment-size head learns from it that FM order does not survive in that
+local environment. No DFT setting or tolerance is changed.
 """
 
 from __future__ import annotations
@@ -59,6 +63,12 @@ class FMCollapseConfig(BaseModel):
     min_iterations: int = Field(40, ge=1)
     window: int = Field(20, ge=1)
     poll_sec: float = Field(30.0, gt=0, allow_inf_nan=False)
+    exit_wait_sec: float = Field(
+        900.0,
+        gt=0,
+        allow_inf_nan=False,
+        description="Time pw.x gets to stop on its EXIT file before its process group is killed.",
+    )
 
 
 @dataclass(frozen=True)
@@ -70,8 +80,7 @@ class Collapse:
         return (
             f"{STOP_REASON}: ferromagnetic start, |total magnetization| <= "
             f"{cfg.max_total_muB_per_cell:g} muB/cell (max {self.window_max_muB:.3g}) on the "
-            f"{cfg.window} SCF iterations to {self.iteration}; stopped, no label (not a "
-            "ferromagnetic state; the NM/AFM labels of the structure cover it)"
+            f"{cfg.window} SCF iterations to {self.iteration} (no stable FM state)"
         )
 
 
@@ -114,11 +123,15 @@ def run_watched(
     timeout_sec: float | None,
     env: Mapping[str, str] | None,
     cfg: FMCollapseConfig,
+    exit_files: list[str] | tuple[str, ...] = (),
 ) -> tuple[int, bool, Collapse | None]:
     """Run the launcher like ``subprocess.run``, reading its output every ``poll_sec``.
 
-    Returns (return code, timed out, collapse). On a collapse or timeout the launcher's
-    process group is stopped (SIGTERM, then SIGKILL; srun cancels its step).
+    Returns (return code, timed out, collapse). On a collapse every path in ``exit_files``
+    (``<prefix>.EXIT`` in the working directory and in ``outdir``) is created, so pw.x stops at
+    its next check and writes its density; after ``exit_wait_sec`` (or at the timeout) the
+    launcher's process group is stopped (SIGTERM, then SIGKILL; srun cancels its step). The
+    EXIT files are removed before returning.
     """
     deadline = None if timeout_sec is None else time.monotonic() + timeout_sec
     with open(stdout_path, "w") as logf:
@@ -142,14 +155,31 @@ def run_watched(
                     logf.flush()
                     found = find_collapse(Path(stdout_path).read_text(errors="replace"), cfg)
                     if found is not None:
-                        stop_process_group(proc)
-                        return proc.returncode, False, found
+                        return _stop_on_exit_file(proc, exit_files, cfg, deadline), False, found
                 time.sleep(min(1.0, cfg.poll_sec))
         except BaseException:
             if proc.returncode is None:
                 stop_process_group(proc)
             raise
+        finally:
+            for name in exit_files:
+                Path(name).unlink(missing_ok=True)
     return proc.returncode, False, None
+
+
+def _stop_on_exit_file(proc, exit_files, cfg: FMCollapseConfig, deadline: float | None) -> int:
+    """Ask pw.x to stop through its EXIT files; kill it if it has not stopped in time."""
+    for name in exit_files:
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        Path(name).touch()
+    end = time.monotonic() + cfg.exit_wait_sec
+    if deadline is not None:
+        end = min(end, deadline)
+    while proc.poll() is None and time.monotonic() < end:
+        time.sleep(1.0)
+    if proc.poll() is None:
+        stop_process_group(proc)
+    return proc.returncode
 
 
 __all__ = [

@@ -764,19 +764,17 @@ def relax(args) -> int:
         targets = targets[i::n]
     jobs, waiting = [], []
     for key, cands in targets:
-        recs, collapsed = {}, 0
+        recs = {}
         for fid in cands:
-            path = round_dir / "runs" / fid / "result.json"
-            if nq._read_result(path) is None:
-                continue
-            sha = nq.structure_fingerprint(frames[fid])
-            if nq.reusable_result(path, sha, settings_sha):
-                recs[fid] = nq._read_result(path)
-            elif nq.collapsed_result(path, sha, settings_sha) or nq._classify_collapsed(
-                path, frames[fid], sha, settings_sha, cfg.fm_collapse
-            ):
-                collapsed += 1  # a collapsed FM start is not a candidate ground state
-        if not recs or len(recs) + collapsed != len(cands):
+            rec = nq._read_result(round_dir / "runs" / fid / "result.json")
+            ok = rec is not None and nq.reusable_result(
+                round_dir / "runs" / fid / "result.json",
+                nq.structure_fingerprint(frames[fid]),
+                settings_sha,
+            )
+            if ok:
+                recs[fid] = rec
+        if len(recs) != len(cands):
             waiting.append(key)
             continue
         ground = min(recs, key=lambda f: recs[f]["energy_eV"])
