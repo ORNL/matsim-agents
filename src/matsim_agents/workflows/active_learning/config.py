@@ -547,7 +547,8 @@ class BenchmarkSet(BaseModel):
 class ALMagnetismConfig(BaseModel):
     """Label every selected candidate in several collinear magnetic states.
 
-    Each selected geometry becomes one DFT label per state in ``states``, with the moments of
+    Each selected geometry becomes one DFT label per state in ``states`` (plus ``dlm_patterns``
+    disordered-local-moment labels), with the moments of
     the ``survey`` (``nonmagnetic``: none; ``ferromagnetic``: all aligned;
     ``antiferromagnetic``: opposite on the two sublattices of the neighbour graph cut at
     ``nn_cutoff_A``). A geometry with no antiferromagnetic order (magnetic atoms on one
@@ -563,6 +564,17 @@ class ALMagnetismConfig(BaseModel):
     )
     nn_cutoff_A: float = Field(
         ..., gt=0, description="First-neighbour cutoff (A) defining the AFM sublattices."
+    )
+    dlm_patterns: int = Field(
+        0,
+        ge=0,
+        description=(
+            "Disordered-local-moment labels per selected geometry: this many distinct seeded "
+            "random up/down patterns of the survey moments on the magnetic sites (half up, half "
+            "down), one DFT label each, on top of ``states``. 0: none. A user choice sized to the "
+            "DFT budget: every geometry with at least two magnetic sites costs this many more "
+            "labels (``loop.max_dft_calculations`` still caps the total)."
+        ),
     )
 
     @model_validator(mode="after")

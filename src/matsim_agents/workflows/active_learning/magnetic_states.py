@@ -14,6 +14,11 @@
 See :class:`~matsim_agents.workflows.active_learning.config.ALMagnetismConfig`. Each state
 candidate carries its ``magnetic_config`` (written into the DFT input) and the same moments
 as ``initial_magmoms``, so a magnetic surrogate evaluates it at the requested state.
+
+Disordered local moments (``dlm_patterns``): seeded random collinear signs on the magnetic
+sites, half up and half down, at the survey moment sizes (Steneteg, Alling and Abrikosov,
+Phys. Rev. B 85, 144404 (2012)). The patterns of one geometry are distinct and depend only on
+``survey.seed`` and the candidate id, so a resumed iteration draws the same ones.
 """
 
 from __future__ import annotations
@@ -23,8 +28,10 @@ import logging
 
 import numpy as np
 
+from matsim_agents.core.seeding import stream_seed
+from matsim_agents.science.magnetism import generators as gen
 from matsim_agents.science.magnetism.config import MagneticConfiguration
-from matsim_agents.science.magnetism.survey import survey_configurations
+from matsim_agents.science.magnetism.survey import _with_polarization, survey_configurations
 from matsim_agents.workflows.active_learning.candidates import Candidate
 from matsim_agents.workflows.active_learning.config import ALMagnetismConfig
 
@@ -89,6 +96,33 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
             selected_moments.append(moments)
             labeled_alternatives += 1
 
+        labeled_dlm = 0
+        if cfg.dlm_patterns and magnetic_site_count >= 2:
+            magnitudes = {s: start.moment_muB for s, start in cfg.survey.elements.items()}
+            for config in gen.seeded_collinear_alternatives(
+                atoms,
+                candidate.candidate_id,
+                magnitudes,
+                n=cfg.dlm_patterns,
+                seed=stream_seed(cfg.survey.seed, "dlm", candidate.candidate_id),
+            ):
+                moments = config.moments_for_atoms(atoms)
+                if any(np.allclose(moments, existing, atol=1e-9) for existing in selected_moments):
+                    continue  # e.g. the AFM order of a small cell
+                config = _with_polarization(config, cfg.survey)
+                selected.append(
+                    (config, f"{candidate.candidate_id}-dlm-{config.fingerprint()[:12]}")
+                )
+                selected_moments.append(moments)
+                labeled_dlm += 1
+            if labeled_dlm < cfg.dlm_patterns:
+                log.info(
+                    "candidate %s: %d of %d DLM patterns are distinct from its other states",
+                    candidate.candidate_id,
+                    labeled_dlm,
+                    cfg.dlm_patterns,
+                )
+
         for config, expanded_id in selected:
             state_atoms = atoms.copy()
             moments = (
@@ -112,6 +146,9 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
                         "magnetic_alternative_state_limit": enumeration_limit,
                         "magnetic_alternative_states_labeled": labeled_alternatives,
                         "magnetic_enumeration_complete": enumeration_complete,
+                        "magnetic_dlm": config.generation_method == "seeded_random_collinear",
+                        "magnetic_dlm_patterns_requested": cfg.dlm_patterns,
+                        "magnetic_dlm_patterns_labeled": labeled_dlm,
                     },
                 )
             )
