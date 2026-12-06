@@ -106,6 +106,8 @@ def _build_single_head_calculator(
     autocast_ctx=None,
     magnetic=None,
     element_moments=None,
+    moment_pattern="element",
+    moment_seed=None,
 ):
     """ASE calculator for a single-branch HydraGNN whose only branch is (or derives from) branch-7.
 
@@ -114,7 +116,8 @@ def _build_single_head_calculator(
     Energy = ``model(data)[0]`` and forces = ``-dE/dx`` via autograd. A ``magnetic`` model
     (its ``magnetic_features`` record) is evaluated at
     :func:`~matsim_agents.backends.mlip.hydragnn_magnetic.requested_moments`: the atoms'
-    ``initial_magmoms``, else ``element_moments``, else zeros if no atom is magnetizable.
+    ``initial_magmoms``, else ``element_moments`` signed per site by ``moment_pattern``
+    (``moment_seed`` for ``random_signs``), else zeros if no atom is magnetizable.
     With a moment-size head only their directions are used: the sizes are predicted, and the
     moments the energy was evaluated at are returned as ``magmoms`` (``(N,)`` when collinear
     along ``z``, else ``(N, 3)``).
@@ -153,7 +156,7 @@ def _build_single_head_calculator(
         def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
             super().calculate(atoms, properties, system_changes)
             magmom = (
-                requested_moments(atoms, magnetic, element_moments)
+                requested_moments(atoms, magnetic, element_moments, moment_pattern, moment_seed)
                 if magnetic is not None
                 else None
             )
@@ -407,6 +410,8 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
         autocast_dtype=autocast_dtype,
         magnetic=magnetic,
         element_moments=check_element_moments(cfg.magnetic_moments, magnetic),
+        moment_pattern=cfg.moment_pattern,
+        moment_seed=cfg.moment_pattern_seed,
     )
     return restore_hydragnn_total_energy(calculator, logdir, cfg.checkpoint)
 

@@ -412,6 +412,18 @@ class HydraGNNConfig(MLIPBackendConfig):
             "one of the model's magnetizable_elements."
         ),
     )
+    moment_pattern: Literal["element", "afm_sublattice", "random_signs"] = Field(
+        "element",
+        description=(
+            "Per-site signs on the magnetic_moments map (structures without initial_magmoms): "
+            "element = all + (ferromagnetic); afm_sublattice = alternating nearest-neighbour "
+            "sublattices, refused where the neighbour graph has an odd cycle; random_signs = "
+            "seeded disordered local moments, fixed per atom index."
+        ),
+    )
+    moment_pattern_seed: int | None = Field(
+        None, description="Seed of random_signs (required with it, refused otherwise)."
+    )
 
     required_modules: ClassVar[tuple[str, ...]] = ("hydragnn", "torch_geometric")
     fine_tune_devices: ClassVar[frozenset[str]] = frozenset({"cuda", "cpu", "xpu"})
@@ -442,6 +454,13 @@ class HydraGNNConfig(MLIPBackendConfig):
         resolve_hydragnn_inference_head(data.get("inference_head"))
         data["inference_head"] = HYDRAGNN_INFERENCE_HEAD
         return data
+
+    @model_validator(mode="after")
+    def _check_moment_pattern(self) -> HydraGNNConfig:
+        from matsim_agents.backends.mlip.hydragnn_magnetic import check_moment_pattern
+
+        check_moment_pattern(self.moment_pattern, self.moment_pattern_seed, self.magnetic_moments)
+        return self
 
     @model_validator(mode="after")
     def _adopt_recorded_conditioning(self) -> HydraGNNConfig:
@@ -553,6 +572,9 @@ class HydraGNNConfig(MLIPBackendConfig):
         if self.magnetic_moments is not None:
             # The moments pick the magnetic state, so cached results must not cross them.
             settings["magnetic_moments"] = self.magnetic_moments
+        if self.moment_pattern != "element":
+            settings["moment_pattern"] = self.moment_pattern
+            settings["moment_pattern_seed"] = self.moment_pattern_seed
         return f"{identifier}:settings={_compact_json(settings)}"
 
     @property
