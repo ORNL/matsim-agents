@@ -25,8 +25,10 @@
 # multi-task approach of Lupo Pasini et al., Mach. Learn.: Sci. Technol. 3, 025007 (2022),
 # doi:10.1088/2632-2153/ac6a51 (see docs/hydragnn-finetune-dataset-protocol.md). FT_MOMENT_WEIGHT
 # (1.0) weights its loss and FT_MAGNETIC_SIGN_THRESHOLD (0.1 muB) sets which DFT moments keep a
-# direction. Training refuses a frame whose moment on an element outside FT_MAGNETIC_ELEMENTS
-# exceeds the induced tolerance (0.5 muB): add that element rather than raise the tolerance.
+# direction. Magnetic 2 also predicts the moments induced on every site without a direction
+# (--magnetic-induced-moments, any element), trained on their DFT moments, so the surrogate
+# reproduces the DFT moments everywhere. With magnetic 1, training refuses a frame whose moment
+# on an element outside FT_MAGNETIC_ELEMENTS exceeds the induced tolerance (0.5 muB).
 #
 # FT_CONTROL_INIT: the initializer of magnetic-0 variants (default FT_INIT). A fine-tune that
 # omits the magnetic flags inherits the initializer's moment inputs and moment-size head, so a
@@ -149,7 +151,7 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
     read -r -a elements <<< "${MAG_ELEMENTS}"
     extra+=(--magnetic-cutoff "${MAG_CUTOFF}" --magnetic-elements "${elements[@]}")
   fi
-  [[ "${mag}" == 2 ]] && extra+=(--magnetic-moment-head \
+  [[ "${mag}" == 2 ]] && extra+=(--magnetic-moment-head --magnetic-induced-moments \
     --magnetic-sign-threshold "${SIGN_THRESHOLD}" --moment-size-weight "${MOMENT_WEIGHT}")
   [[ "${DRY_RUN}" == 1 ]] && extra+=(--dry-run)
   srun -N 1 -n 1 -c 8 --gpus-per-task=1 --exact \

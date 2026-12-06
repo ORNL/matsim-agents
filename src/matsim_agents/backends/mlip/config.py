@@ -345,7 +345,20 @@ class HydraGNNMagneticFineTune(BaseModel):
         ge=0,
         description="DFT moment (muB) from which a converged sign overrides the starting sign.",
     )
+    induced_moments: bool = Field(
+        False,
+        description=(
+            "With moment_head: also predict the moments induced on every site without a "
+            "direction, any element, trained on their DFT moments (no element list)."
+        ),
+    )
     moment_size_weight: float = Field(1.0, gt=0, description="Moment-size loss weight per muB^2.")
+
+    @model_validator(mode="after")
+    def _induced_needs_head(self) -> HydraGNNMagneticFineTune:
+        if self.induced_moments and not self.moment_head:
+            raise ValueError("induced_moments needs moment_head")
+        return self
 
     def fine_tune_args(self) -> list[str]:
         head = [
@@ -353,6 +366,7 @@ class HydraGNNMagneticFineTune(BaseModel):
             "--magnetic-head-hidden-dim", str(self.head_hidden_dim),
             "--magnetic-sign-threshold", str(self.sign_threshold),
             "--moment-size-weight", str(self.moment_size_weight),
+            *(["--magnetic-induced-moments"] if self.induced_moments else []),
         ] if self.moment_head else []  # fmt: skip
         return [
             "--magnetic-cutoff", str(self.cutoff),

@@ -29,5 +29,9 @@ mlip:
     cutoff: 4.5                    # first three shells of BCC Cr (2.5, 2.9, 4.1 A); not tuned
     magnetizable_elements: [Cr]
     moment_head: true              # required for this campaign
+    # The surrogate reproduces the DFT moment on every site: the moments Cr induces on its
+    # neighbours (any element; round 0 has up to 0.35 muB on W, 0.40 on Mo) are predicted and
+    # trained too (docs/hydragnn-finetune-dataset-protocol.md, "Induced moments").
+    induced_moments: true
     sign_threshold: 0.1            # muB: a converged sign from this size overrides the start
     moment_size_weight: 1.0

@@ -95,7 +95,8 @@ from matsim_agents.backends.mlip.hydragnn_magnetic import (
     install_magnetic_conditioning,
     magnetic_spec,
     moment_head,
-    predict_moment_sizes,
+    predict_moment_parts,
+    predicts_induced,
 )
 from matsim_agents.backends.mlip.hydragnn_newhead import (
     ACTIVATIONS,
@@ -372,7 +373,9 @@ def _batch_loss_single_head_impl(
 
     ``m_w > 0`` (a moment-size model) adds the MSE (muB^2) of the predicted moment sizes on
     the sites with a direction, from a first pass at ``batch.moment_direction``; the energy
-    pass then runs at the DFT sizes along those directions (``batch.magmom``).
+    pass then runs at the DFT sizes along those directions (``batch.magmom``). With induced
+    moments the other sites' squared vector errors against ``batch.moment_induced`` join the
+    same mean, and ``batch.magmom`` holds every site's DFT moment.
 
     ``f_scale``/``e_scale``/``s_scale`` normalise the residuals to ``O(1)`` so the objective
     is well-conditioned and balanced (see :func:`_target_scales`); with the
@@ -397,11 +400,18 @@ def _batch_loss_single_head_impl(
     if m_w > 0:
         trained_moments = batch.magmom
         batch.magmom = batch.moment_direction
-        sizes = predict_moment_sizes(model, batch)
+        sizes, induced = predict_moment_parts(model, batch)
         batch.magmom = trained_moments
         on = torch.linalg.norm(batch.moment_direction, dim=-1) > 0
-        if bool(on.any()):
-            m_loss = F.mse_loss(sizes[on], batch.moment_size[on].to(sizes.dtype))
+        # Per-site squared errors (muB^2): sizes where a direction is imposed and, with
+        # induced moments, the moment vectors of every other site.
+        errors = [(sizes[on] - batch.moment_size[on].to(sizes.dtype)) ** 2]
+        if induced is not None:
+            target = batch.moment_induced.to(induced.dtype)
+            errors.append(((induced[~on] - target[~on]) ** 2).sum(-1))
+        errors = torch.cat(errors)
+        if errors.numel():
+            m_loss = errors.mean()
 
     pred = model(batch)
     energy = structure_energies(pred, batch.batch, num_graphs, readout)
@@ -967,7 +977,8 @@ def finetune_hydragnn_newhead(
     add_edges_pbc = get_radius_graph_pbc(radius=radius, max_neighbours=max_neighbours)
     magnetic = magnetic_features is not None
     moment_spec = magnetic_features if moment_head(magnetic_features) is not None else None
-    if magnetic:
+    # With induced moments every site's DFT moment is a target, so no element is refused.
+    if magnetic and not predicts_induced(magnetic_features):
         check_training_moments(
             [*frames, *extra_frames, *(validation_frames or [])],
             magnetic_features,
@@ -1267,6 +1278,12 @@ def main(argv: list[str] | None = None) -> int:
         help="DFT moment (muB) from which a converged sign overrides the starting sign.",
     )
     parser.add_argument(
+        "--magnetic-induced-moments",
+        action="store_true",
+        help="With --magnetic-moment-head: also predict the moments induced on every site "
+        "without a direction (all elements), trained on their DFT moments.",
+    )
+    parser.add_argument(
         "--moment-size-weight",
         type=float,
         default=1.0,
@@ -1334,6 +1351,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--magnetic-cutoff and --magnetic-elements go together")
     if args.magnetic_moment_head and args.magnetic_cutoff is None:
         parser.error("--magnetic-moment-head needs --magnetic-cutoff and --magnetic-elements")
+    if args.magnetic_induced_moments and not args.magnetic_moment_head:
+        parser.error("--magnetic-induced-moments needs --magnetic-moment-head")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     finetune_hydragnn_newhead(
@@ -1383,6 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "hidden_dim": args.magnetic_head_hidden_dim,
                         "sign_threshold": args.magnetic_sign_threshold,
+                        **({"induced": True} if args.magnetic_induced_moments else {}),
                     }
                     if args.magnetic_moment_head
                     else None

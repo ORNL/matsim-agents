@@ -21,7 +21,12 @@ from typing import Any
 import numpy as np
 from ase import Atoms
 
-from matsim_agents.backends.mlip.hydragnn_magnetic import labelled_moments, moment_pattern
+from matsim_agents.backends.mlip.hydragnn_magnetic import (
+    induced_targets,
+    labelled_moments,
+    moment_pattern,
+    predicts_induced,
+)
 from matsim_agents.core.seeding import numpy_rng
 
 _COMP_DIM = 118
@@ -106,7 +111,9 @@ def _atoms_to_data(
     ``moment_spec`` (a ``magnetic_features`` record with a moment-size head) attaches instead
     the training pattern of :func:`~matsim_agents.backends.mlip.hydragnn_magnetic.
     moment_pattern`: ``moment_direction`` ``[N, 3]``, ``moment_size`` ``[N]`` (DFT, muB),
-    and ``magmom`` = size times direction, the moments the energy pass is trained at.
+    and ``magmom`` = size times direction, the moments the energy pass is trained at. With
+    an ``induced`` record it adds ``moment_induced`` ``[N, 3]`` (the DFT moments of the
+    sites without a direction), which ``magmom`` then includes.
     """
     import torch
     from torch_geometric.data import Data
@@ -145,7 +152,14 @@ def _atoms_to_data(
         directions, sizes = moment_pattern(atoms, moment_spec)
         data.moment_direction = torch.tensor(directions, dtype=dtype)
         data.moment_size = torch.tensor(sizes, dtype=dtype)
-        data.magmom = torch.tensor(sizes[:, None] * directions, dtype=dtype)
+        trained = sizes[:, None] * directions
+        if predicts_induced(moment_spec):
+            # Undirected sites: their DFT moments, the induced-moment targets; the energy
+            # pass runs at every site's DFT moment, as at inference.
+            induced = induced_targets(atoms, directions)
+            data.moment_induced = torch.tensor(induced, dtype=dtype)
+            trained = trained + induced
+        data.magmom = torch.tensor(trained, dtype=dtype)
     elif magnetic:
         data.magmom = torch.tensor(labelled_moments(atoms), dtype=dtype)
     return add_edges_pbc(data)
