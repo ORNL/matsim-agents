@@ -211,13 +211,99 @@ def check_element_moments(element_moments, spec: dict | None) -> dict[str, float
     return moments
 
 
-def requested_moments(atoms, spec: dict, element_moments=None) -> np.ndarray:
+MOMENT_PATTERNS = ("element", "afm_sublattice", "random_signs")
+# Midway between the first (sqrt(3)/2 a) and second (a) bcc neighbour shells, in units of the
+# shortest interatomic distance: the bonds that alternate in a two-sublattice (B2-type) order.
+_AFM_BOND_FACTOR = (1.0 + 2.0 / math.sqrt(3.0)) / 2.0
+
+
+def check_moment_pattern(pattern: str, seed, element_moments) -> None:
+    """Validate a per-site sign pattern for the per-element moment map."""
+    if pattern not in MOMENT_PATTERNS:
+        raise ValueError(f"moment_pattern must be one of {MOMENT_PATTERNS}; got {pattern!r}")
+    if pattern != "element" and element_moments is None:
+        raise ValueError(f"moment_pattern {pattern!r} signs the magnetic_moments map; give one")
+    if (pattern == "random_signs") != (seed is not None):
+        raise ValueError("moment_pattern_seed is required with random_signs and only with it")
+
+
+def _random_signs(seed: int, n: int) -> np.ndarray:
+    """Sign of atom ``i`` from ``sha256(seed:i)``: fixed per index, so it stays with the atom
+    through dynamics, species swaps and NEB images, and does not depend on ``n``."""
+    import hashlib
+
+    return np.array(
+        [1.0 if hashlib.sha256(f"{seed}:{i}".encode()).digest()[0] & 1 else -1.0 for i in range(n)]
+    )
+
+
+def _afm_sublattice_signs(atoms) -> np.ndarray:
+    """+1/-1 by two-colouring the nearest-neighbour graph (first bcc shell), starting each
+    connected part at its lowest index with +1. Refused when the graph has an odd cycle (a
+    one-atom cell, an interstitial, a boundary): that structure has no two-sublattice order."""
+    from ase.neighborlist import neighbor_list
+
+    n = len(atoms)
+    if n == 0:
+        return np.zeros(0)
+    pi, pd = neighbor_list("id", atoms, 6.0)
+    nearest = np.full(n, np.inf)
+    np.minimum.at(nearest, pi, pd)
+    if not np.isfinite(nearest).all():
+        raise MagneticMomentsError("afm_sublattice: an atom has no neighbour within 6 A")
+    # The lattice's first-shell distance (median, so one defect or a surface does not set it).
+    i, j = neighbor_list("ij", atoms, float(np.median(nearest)) * _AFM_BOND_FACTOR)
+    adjacency = [[] for _ in range(n)]
+    for a, b in zip(i.tolist(), j.tolist(), strict=True):
+        if a == b:
+            raise MagneticMomentsError(
+                "afm_sublattice: an atom is its own nearest neighbour (one-site cell); "
+                "use a cell holding both sublattices"
+            )
+        adjacency[a].append(b)
+    signs = np.zeros(n)
+    for start in range(n):
+        if signs[start]:
+            continue
+        signs[start] = 1.0
+        stack = [start]
+        while stack:
+            a = stack.pop()
+            for b in adjacency[a]:
+                if signs[b] == signs[a]:
+                    raise MagneticMomentsError(
+                        f"afm_sublattice: atoms {a} and {b} are nearest neighbours on the same "
+                        "sublattice (odd cycle); this structure has no two-sublattice order"
+                    )
+                if not signs[b]:
+                    signs[b] = -signs[a]
+                    stack.append(b)
+    return signs
+
+
+def pattern_signs(atoms, pattern: str, seed=None) -> np.ndarray:
+    """Per-site signs ``(N,)`` that ``pattern`` puts on the per-element moment map."""
+    if pattern == "element":
+        return np.ones(len(atoms))
+    if pattern == "random_signs":
+        return _random_signs(int(seed), len(atoms))
+    if pattern == "afm_sublattice":
+        return _afm_sublattice_signs(atoms)
+    raise ValueError(f"unknown moment_pattern {pattern!r}")
+
+
+def requested_moments(
+    atoms, spec: dict, element_moments=None, pattern: str = "element", seed=None
+) -> np.ndarray:
     """The moments to evaluate a magnetic model at, as ``(N, 3)``.
 
     In order: the structure's per-site ``initial_magmoms``; else ``element_moments`` (a
-    per-element map in muB, checked by :func:`check_element_moments`); else zeros when no
-    atom is of a magnetizable element. A structure holding a magnetizable element with
-    neither is refused: zero moments there would silently pick the non-magnetic state.
+    per-element map in muB, checked by :func:`check_element_moments`), signed per site by
+    ``pattern`` (:func:`pattern_signs`: ``element`` all +, ``afm_sublattice`` the two
+    nearest-neighbour sublattices, ``random_signs`` a seeded disordered-local-moment
+    pattern); else zeros when no atom is of a magnetizable element. A structure holding a
+    magnetizable element with neither is refused: zero moments there would silently pick
+    the non-magnetic state.
     """
     if "initial_magmoms" in atoms.arrays:
         try:
@@ -232,7 +318,11 @@ def requested_moments(atoms, spec: dict, element_moments=None) -> np.ndarray:
             raise MagneticMomentsError(
                 f"magnetic_moments give no moment for magnetizable {missing}"
             )
-        return moment_vectors([element_moments.get(s, 0.0) for s in symbols])
+        sizes = np.array([element_moments.get(s, 0.0) for s in symbols])
+        if not sizes.any():
+            # Nothing carries a moment (e.g. a pure W or hcp Hf cell): no pattern to place.
+            return moment_vectors(sizes)
+        return moment_vectors(sizes * pattern_signs(atoms, pattern, seed))
     if magnetizable:
         raise MagneticMomentsError(
             f"this structure holds magnetizable {magnetizable}: give its moments as per-site "

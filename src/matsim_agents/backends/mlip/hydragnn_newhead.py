@@ -36,6 +36,7 @@ absent): invariant per-atom moment scalars added after each message-passing laye
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 
@@ -190,6 +191,24 @@ def newhead_magnetic(newhead: dict) -> dict | None:
             f"newhead.json does not record {MAGNETIC_FEATURES_KEY!r}; retrain the head"
         )
     return check_magnetic_spec(newhead[MAGNETIC_FEATURES_KEY])
+
+
+def initializer_magnetic(logdir: str | os.PathLike[str]) -> dict | None:
+    """The ``magnetic_features`` a fine-tune started from ``logdir`` inherits.
+
+    ``None`` for the GFM (no ``newhead.json``) and for a non-magnetic fine-tune (``null``).
+    An unreadable or malformed ``newhead.json`` raises instead of passing as non-magnetic.
+    """
+    path = Path(logdir) / "newhead.json"
+    if not path.exists():
+        return None
+    try:
+        newhead = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path}: unreadable newhead.json ({exc})") from exc
+    if not isinstance(newhead, dict):
+        raise ValueError(f"{path}: newhead.json is not a JSON object")
+    return newhead_magnetic(newhead)
 
 
 def newhead_activations(newhead: dict) -> tuple[str, str]:

@@ -28,6 +28,11 @@
 # direction. Training refuses a frame whose moment on an element outside FT_MAGNETIC_ELEMENTS
 # exceeds the induced tolerance (0.5 muB): add that element rather than raise the tolerance.
 #
+# FT_CONTROL_INIT: the initializer of magnetic-0 variants (default FT_INIT). A fine-tune that
+# omits the magnetic flags inherits the initializer's moment inputs and moment-size head, so a
+# magnetic-0 control started from a magnetic model would be magnetic: the job refuses that, and a
+# later round sets FT_CONTROL_INIT to the previous non-magnetic control (or the GFM).
+#
 # Optional: FT_READOUT (node_sum: extensive, needed for E(V), stress and phonons; graph keeps
 # branch-7's pretrained graph head), FT_STRATEGY (unfrozen), FT_EPOCHS (60), FT_LR (1e-4),
 # FT_BATCH (8), FT_SEED (0), FT_MAX_NEIGHBOURS (80), FT_HEAD_ACTIVATION / FT_BACKBONE_ACTIVATION
@@ -46,6 +51,7 @@ REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 cd "${REPO}"
 DATA=${FT_DATA:?set FT_DATA to the finetune_training_set.py output directory}
 INIT=${FT_INIT:?set FT_INIT to the GFM or model logdir to start from}
+CONTROL_INIT=${FT_CONTROL_INIT:-${INIT}}
 OUT=${FT_OUT:?set FT_OUT}
 VARIANTS=${FT_VARIANTS-}
 MAG_ELEMENTS=${FT_MAGNETIC_ELEMENTS-}
@@ -64,10 +70,12 @@ for f in train.extxyz references/manifest.json physics-reference.yaml; do
 done
 [[ -f "${CRYSTALS_FILE}" ]] || { echo "missing ${CRYSTALS_FILE}" >&2; exit 2; }
 [[ -n "${VARIANTS}" || "${EVAL_INIT}" == 1 ]] || { echo "nothing to do: set FT_VARIANTS" >&2; exit 2; }
+HAS_CONTROL=0
 for v in ${VARIANTS}; do
   IFS=: read -r _ _ mag <<< "${v}"
   [[ "${mag}" == 0 || "${mag}" == 1 || "${mag}" == 2 ]] || {
     echo "variant ${v}: magnetic must be 0, 1 or 2" >&2; exit 2; }
+  [[ "${mag}" == 0 ]] && HAS_CONTROL=1
   if [[ "${mag}" != 0 && -z "${MAG_ELEMENTS}" ]]; then
     echo "variant ${v} is magnetic: set FT_MAGNETIC_ELEMENTS" >&2; exit 2
   fi
@@ -89,8 +97,24 @@ export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1
 export MIOPEN_USER_DB_PATH=/tmp/miopen-${SLURM_JOB_ID:-local}; mkdir -p "${MIOPEN_USER_DB_PATH}"
 PY="${REPO}/.venv/bin/python"
 
+# A magnetic-0 control must not inherit moment inputs: the GFM (no newhead.json) and a
+# non-magnetic fine-tune ("magnetic_features": null) pass; unreadable metadata is its own error.
+if [[ "${HAS_CONTROL}" == 1 ]]; then
+  rc=0
+  "${PY}" -c 'import sys
+from matsim_agents.backends.mlip.hydragnn_newhead import initializer_magnetic
+sys.exit(3 if initializer_magnetic(sys.argv[1]) is not None else 0)' "${CONTROL_INIT}" || rc=$?
+  if [[ "${rc}" == 3 ]]; then
+    echo "magnetic-0 variants would inherit the moment inputs of ${CONTROL_INIT}; set FT_CONTROL_INIT to a non-magnetic model or the GFM" >&2
+    exit 2
+  elif [[ "${rc}" != 0 ]]; then
+    echo "cannot read the magnetic metadata of FT_CONTROL_INIT=${CONTROL_INIT} (see the error above)" >&2
+    exit 2
+  fi
+fi
+
 echo "[Lux HydraGNN formation fine-tune] $(date) job ${SLURM_JOB_ID:-N/A} on $(hostname)"
-echo "data ${DATA}  init ${INIT}  variants '${VARIANTS}'  readout ${READOUT}  epochs ${EPOCHS}"
+echo "data ${DATA}  init ${INIT}  control init ${CONTROL_INIT}  variants '${VARIANTS}'  readout ${READOUT}  epochs ${EPOCHS}"
 echo "magnetic elements '${MAG_ELEMENTS}'  cutoff ${MAG_CUTOFF}  moment weight ${MOMENT_WEIGHT}  dry_run ${DRY_RUN}"
 
 evaluate() {  # evaluate NAME LOGDIR MAGNETIC
@@ -117,7 +141,8 @@ evaluate() {  # evaluate NAME LOGDIR MAGNETIC
 }
 
 variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
-  local name=$1 sw=$2 mag=$3 model=${OUT}/model-$1
+  local name=$1 sw=$2 mag=$3 model=${OUT}/model-$1 init=${INIT}
+  [[ "${mag}" == 0 ]] && init=${CONTROL_INIT}
   local extra=()
   [[ -f "${DATA}/validation.extxyz" ]] && extra+=(--validation-dataset "${DATA}/validation.extxyz")
   if [[ "${mag}" != 0 ]]; then
@@ -134,7 +159,7 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
       --energy-labels formation --readout "${READOUT}" --strategy "${STRATEGY}" \
       --max-neighbours "${MAX_NEIGHBOURS}" \
       --head-activation "${HEAD_ACT}" --backbone-activation "${BACKBONE_ACT}" \
-      --gfm-logdir "${INIT}" --output-dir "${model}" \
+      --gfm-logdir "${init}" --output-dir "${model}" \
       --epochs "${EPOCHS}" --lr "${LR}" --batch-size "${BATCH}" --seed "${SEED}" \
       --stress-weight "${sw}" "${extra[@]}" > "${OUT}/train-${name}.log" 2>&1 || return 1
   [[ "${DRY_RUN}" == 1 ]] && return 0

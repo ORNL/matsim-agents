@@ -404,6 +404,21 @@ class HydraGNNConfig(MLIPBackendConfig):
         None,
         description="Fine-tune with per-atom DFT moments as node inputs (None: without).",
     )
+    fine_tune_readout: Literal["graph", "node_sum"] | None = Field(
+        None,
+        description=(
+            "Fine-tuning only: the energy readout of a new head (--readout). None leaves the "
+            "fine-tuner's default (graph) for a new head; a resumed model keeps its own and "
+            "refuses a different one."
+        ),
+    )
+    fine_tune_stress_weight: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = Field(
+        None,
+        description=(
+            "Fine-tuning only: weight of the stress loss (--stress-weight). None leaves the "
+            "fine-tuner's default 0, which disables the stress loss."
+        ),
+    )
     magnetic_moments: dict[str, Annotated[float, Field(allow_inf_nan=False)]] | None = Field(
         None,
         description=(
@@ -411,6 +426,18 @@ class HydraGNNConfig(MLIPBackendConfig):
             "structures without per-site initial_magmoms. Needed only when a structure holds "
             "one of the model's magnetizable_elements."
         ),
+    )
+    moment_pattern: Literal["element", "afm_sublattice", "random_signs"] = Field(
+        "element",
+        description=(
+            "Per-site signs on the magnetic_moments map (structures without initial_magmoms): "
+            "element = all + (ferromagnetic); afm_sublattice = alternating nearest-neighbour "
+            "sublattices, refused where the neighbour graph has an odd cycle; random_signs = "
+            "seeded disordered local moments, fixed per atom index."
+        ),
+    )
+    moment_pattern_seed: int | None = Field(
+        None, description="Seed of random_signs (required with it, refused otherwise)."
     )
 
     required_modules: ClassVar[tuple[str, ...]] = ("hydragnn", "torch_geometric")
@@ -442,6 +469,13 @@ class HydraGNNConfig(MLIPBackendConfig):
         resolve_hydragnn_inference_head(data.get("inference_head"))
         data["inference_head"] = HYDRAGNN_INFERENCE_HEAD
         return data
+
+    @model_validator(mode="after")
+    def _check_moment_pattern(self) -> HydraGNNConfig:
+        from matsim_agents.backends.mlip.hydragnn_magnetic import check_moment_pattern
+
+        check_moment_pattern(self.moment_pattern, self.moment_pattern_seed, self.magnetic_moments)
+        return self
 
     @model_validator(mode="after")
     def _adopt_recorded_conditioning(self) -> HydraGNNConfig:
@@ -522,6 +556,10 @@ class HydraGNNConfig(MLIPBackendConfig):
             args += ["--ft-repo", str(self.ft_repo)]
         if self.magnetic is not None:
             args += self.magnetic.fine_tune_args()
+        if self.fine_tune_readout is not None:
+            args += ["--readout", self.fine_tune_readout]
+        if self.fine_tune_stress_weight is not None:
+            args += ["--stress-weight", str(self.fine_tune_stress_weight)]
         return args
 
     def build_calculator(self, *, enable_mc_dropout: bool = False) -> Any:
@@ -553,6 +591,9 @@ class HydraGNNConfig(MLIPBackendConfig):
         if self.magnetic_moments is not None:
             # The moments pick the magnetic state, so cached results must not cross them.
             settings["magnetic_moments"] = self.magnetic_moments
+        if self.moment_pattern != "element":
+            settings["moment_pattern"] = self.moment_pattern
+            settings["moment_pattern_seed"] = self.moment_pattern_seed
         return f"{identifier}:settings={_compact_json(settings)}"
 
     @property

@@ -1,0 +1,100 @@
+"""Per-site sign patterns on the per-element moment map (HydraGNNConfig.moment_pattern)."""
+
+import numpy as np
+import pytest
+from ase import Atoms
+from ase.build import bulk
+from ase.neighborlist import neighbor_list
+
+from matsim_agents.backends.mlip.config import HydraGNNConfig
+from matsim_agents.backends.mlip.hydragnn_magnetic import pattern_signs, requested_moments
+from matsim_agents.core.site_moments import MagneticMomentsError
+
+SPEC = {"magnetizable_elements": ["Cr"]}
+
+
+def _cr(repeat=3):
+    return bulk("Cr", "bcc", a=2.88, cubic=True).repeat(repeat)
+
+
+def test_config_validates_pattern():
+    HydraGNNConfig(logdir="/l", magnetic_moments={"Cr": 1.0}, moment_pattern="afm_sublattice")
+    with pytest.raises(ValueError, match="seed is required"):
+        HydraGNNConfig(logdir="/l", magnetic_moments={"Cr": 1.0}, moment_pattern="random_signs")
+    with pytest.raises(ValueError, match="seed is required"):
+        HydraGNNConfig(logdir="/l", magnetic_moments={"Cr": 1.0}, moment_pattern_seed=3)
+    with pytest.raises(ValueError, match="give one"):
+        HydraGNNConfig(logdir="/l", moment_pattern="afm_sublattice")
+
+
+def test_pattern_changes_model_identity():
+    base = {"logdir": "/l", "magnetic_moments": {"Cr": 1.0}}
+    ids = {
+        HydraGNNConfig(**base).model_identifier,
+        HydraGNNConfig(**base, moment_pattern="afm_sublattice").model_identifier,
+        HydraGNNConfig(
+            **base, moment_pattern="random_signs", moment_pattern_seed=1
+        ).model_identifier,
+        HydraGNNConfig(
+            **base, moment_pattern="random_signs", moment_pattern_seed=2
+        ).model_identifier,
+    }
+    assert len(ids) == 4
+
+
+def test_element_pattern_is_unchanged():
+    m = requested_moments(_cr(2), SPEC, {"Cr": 0.9})
+    assert np.allclose(m[:, 2], 0.9)
+
+
+@pytest.mark.parametrize("strain", [1.0, 0.97])
+def test_afm_sublattice_alternates_nearest_neighbours(strain):
+    atoms = _cr(3)
+    atoms.set_cell(atoms.cell * strain, scale_atoms=True)
+    atoms.rattle(0.02, seed=1)
+    m = requested_moments(atoms, SPEC, {"Cr": 0.9}, "afm_sublattice")[:, 2]
+    assert np.allclose(np.abs(m), 0.9) and m.sum() == pytest.approx(0.0) and m[0] > 0
+    i, j = neighbor_list("ij", atoms, 2.6 * strain)
+    assert np.all(m[i] == -m[j])
+
+
+def test_afm_sublattice_refuses_structures_without_two_sublattices():
+    with pytest.raises(MagneticMomentsError, match="one-site cell"):
+        pattern_signs(bulk("Cr", "bcc", a=2.88), "afm_sublattice")
+    atoms = _cr(3)
+    atoms += Atoms("Cr", positions=[[1.44, 0.72, 0.0]])  # a <110>-type interstitial
+    with pytest.raises(MagneticMomentsError, match="odd cycle|one-site"):
+        pattern_signs(atoms, "afm_sublattice")
+
+
+def test_random_signs_are_fixed_per_index():
+    atoms = bulk("W", "bcc", a=3.16, cubic=True).repeat(4)
+    symbols = atoms.get_chemical_symbols()
+    for k in range(0, len(atoms), 3):
+        symbols[k] = "Cr"
+    atoms.set_chemical_symbols(symbols)
+    m = requested_moments(atoms, SPEC, {"Cr": 1.1}, "random_signs", 7)[:, 2]
+    cr = np.array(symbols) == "Cr"
+    assert np.all(m[~cr] == 0) and np.allclose(np.abs(m[cr]), 1.1)
+    assert (m[cr] > 0).any() and (m[cr] < 0).any()
+    moved = atoms.copy()
+    moved.rattle(0.3, seed=2)
+    assert np.array_equal(requested_moments(moved, SPEC, {"Cr": 1.1}, "random_signs", 7)[:, 2], m)
+    assert np.array_equal(
+        pattern_signs(atoms[:10], "random_signs", 7), pattern_signs(atoms, "random_signs", 7)[:10]
+    )
+    assert not np.array_equal(
+        pattern_signs(atoms, "random_signs", 8), pattern_signs(atoms, "random_signs", 7)
+    )
+
+
+def test_pattern_skipped_without_moments():
+    hf = bulk("Hf", "hcp", a=3.2, c=5.06)  # no two-sublattice order, and no moment to sign
+    assert not requested_moments(hf, SPEC, {"Cr": 0.9}, "afm_sublattice").any()
+
+
+def test_site_moments_take_precedence():
+    atoms = _cr(2)
+    atoms.set_initial_magnetic_moments([0.5] * len(atoms))
+    m = requested_moments(atoms, SPEC, {"Cr": 0.9}, "afm_sublattice")
+    assert np.allclose(m[:, 2], 0.5)

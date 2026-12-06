@@ -74,7 +74,9 @@ Resume refuses an iteration containing DFT work outside this archive instead of 
 #    Nothing in it is approved yet.
 # The W-Ta-Cr-V-Hf-Mo campaign fine-tunes HydraGNN with the moment-size head
 # (examples/mlip/hydragnn-walloy-moment-head.yaml; see
-# docs/hydragnn-finetune-dataset-protocol.md, "Moment-size head").
+# docs/hydragnn-finetune-dataset-protocol.md, "Moment-size head"). Each magnetic label keeps
+# its sites' starting directions (qe_start_mag), which the head takes as input, and for a
+# moment-size head an FM/AFM start that converged to zero moments is not a duplicate of NM.
 matsim-agents al init-campaign campaigns/wtacrvhfmo \
   --mlip-config examples/mlip/hydragnn-walloy-moment-head.yaml \
   --dft-backend qe \
