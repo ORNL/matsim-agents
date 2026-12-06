@@ -121,7 +121,16 @@ def test_held_out_frames_are_evaluated_at_their_dft_moments():
     )
     calc = Heisenberg()
     gate._test_errors(calc, [explicit], "dft_total_energy")
-    assert np.allclose(calc.seen[0], 0.3)  # a frame's own initial_magmoms win
+    assert np.allclose(calc.seen[0], dft)  # the starting guess never replaces the DFT moments
+
+    unlabelled = bulk("Cr", "bcc", a=A_CR, cubic=True).repeat((2, 2, 2))
+    unlabelled.set_initial_magnetic_moments(np.full(len(unlabelled), 0.3))
+    unlabelled.calc = SinglePointCalculator(
+        unlabelled, energy=-1.0, forces=np.zeros((len(unlabelled), 3))
+    )
+    calc = Heisenberg()
+    gate._test_errors(calc, [unlabelled], "dft_total_energy")
+    assert not np.any(calc.seen[0])  # no DFT moments: the starting guess is still dropped
 
 
 def test_measure_records_the_state():

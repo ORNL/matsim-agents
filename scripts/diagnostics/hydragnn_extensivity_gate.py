@@ -46,7 +46,7 @@ from ase.units import GPa
 
 from matsim_agents.backends.mlip.config import parse_mlip_config
 from matsim_agents.core.fileio import atomic_write_text
-from matsim_agents.core.magnetic_labels import dft_moments
+from matsim_agents.core.magnetic_labels import evaluation_probe
 
 # Cubic repeats; with the primitive cell this gives 1, 2, 16, 54, 128, 250 and 432 atoms (bcc).
 REPEATS = (1, 2, 3, 4, 5, 6)
@@ -125,11 +125,8 @@ def _eos(calc, element, lattice, a, magnetic=None):
 def _test_errors(calc, frames, energy_key):
     de, df = [], []
     for ref in frames:
-        atoms = ref.copy()
-        if "initial_magmoms" not in atoms.arrays:
-            moments = dft_moments(ref)  # the labelled state (copy() drops the calculator)
-            if moments is not None:
-                atoms.set_initial_magnetic_moments(moments)
+        # Score at the DFT moments the frame was labelled with; starting guesses are dropped.
+        atoms = evaluation_probe(ref)
         atoms.calc = calc
         target = ref.info[energy_key] if energy_key in ref.info else ref.get_potential_energy()
         de.append((atoms.get_potential_energy() - target) / len(atoms))
