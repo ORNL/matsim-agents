@@ -272,7 +272,10 @@ def _prepare_nuclear_source(
     destination = None
     if selection.selected:
         spectrum = selection.to_spectrum(result.spectrum.scenario, result.spectrum.provenance)
-        has_emitted = any(item.kind == "emitted_light_ion" for item in selection.selected)
+        has_emitted = any(
+            entry.product_kind == "emitted_light_ion" and entry.total_rate > 0
+            for entry in spectrum.spectra
+        )
         source = DisplacementSpectrum(
             channel="reaction_products",
             spectrum=spectrum,

@@ -28,9 +28,16 @@ from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
 from matsim_agents.workflows.radiation.build_sources import (
     BuildSourcesError,
     SourceBuildConfig,
-    build_sources,
+    yield_spectrum_identity,
 )
+from matsim_agents.workflows.radiation.build_sources import build_sources as _build_sources
 from matsim_agents.workflows.radiation.source_terms import ClusterSourceSpec
+
+
+def build_sources(spectrum, tables, config, depletion=None):
+    """build_sources with tables recorded against this spectrum (identity checked separately)."""
+    identity = yield_spectrum_identity(spectrum) if tables else None
+    return _build_sources(spectrum, tables, config, depletion, yields_spectrum_identity=identity)
 
 
 def _entry(el, kind, rate, parent=None):
@@ -331,6 +338,7 @@ def test_input_hashes_are_keyed_by_role(tmp_path):
     yields_file.write_text(
         json.dumps(
             {
+                "spectrum_identity": yield_spectrum_identity(_spectrum()),
                 "tables": [
                     {
                         "defect_class": t.defect_class,
@@ -347,7 +355,7 @@ def test_input_hashes_are_keyed_by_role(tmp_path):
                             for b in t.bins
                         ],
                     }
-                ]
+                ],
             }
         )
     )
@@ -357,3 +365,42 @@ def test_input_hashes_are_keyed_by_role(tmp_path):
     hashes = json.loads(out.read_text())["inputs_sha256"]
     assert set(hashes) == {"spectrum", "yields", "config"}
     assert len({h["sha256"] for h in hashes.values()}) == 3
+
+
+def test_yields_must_record_the_spectrum_they_were_computed_on():
+    with pytest.raises(BuildSourcesError, match="no spectrum_identity"):
+        _build_sources(_spectrum(), _tables(), _config())
+    spec = _spectrum()
+    w, ta, nb, h = spec.spectra
+    reordered = spec.model_copy(update={"spectra": (ta, w, nb, h)})
+    with pytest.raises(BuildSourcesError, match="computed on spectrum"):
+        _build_sources(
+            reordered,
+            _tables(),
+            _config(),
+            yields_spectrum_identity=yield_spectrum_identity(spec),
+        )
+
+
+def test_identity_ignores_only_the_rates_of_non_yield_entries():
+    spec = _spectrum()
+    w, ta, nb, h = spec.spectra
+    zeroed = spec.model_copy(
+        update={
+            "spectra": (
+                w,
+                ta,
+                nb.model_copy(update={"rates": (0.0,)}),
+                h.model_copy(update={"rates": (0.0,)}),
+            )
+        }
+    )
+    assert yield_spectrum_identity(zeroed) == yield_spectrum_identity(spec)
+    changed = spec.model_copy(
+        update={"spectra": (w.model_copy(update={"rates": (2e-9,)}), ta, nb, h)}
+    )
+    assert yield_spectrum_identity(changed) != yield_spectrum_identity(spec)
+    renamed = spec.model_copy(
+        update={"scenario": spec.scenario.model_copy(update={"neutron_spectrum_identity": "x"})}
+    )
+    assert yield_spectrum_identity(renamed) != yield_spectrum_identity(spec)

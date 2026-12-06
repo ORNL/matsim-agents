@@ -30,6 +30,12 @@ Routing of the entries of a labelled ``PKASpectrum`` (``product_kind``):
 
 Solute production that is not a PKA recoil (for example Re and Os from (n,gamma) on W plus
 decay) is an optional second input from a depletion run.
+
+The yields file is written by ``write_yield_tables`` (``kinetics write-yields``) from the
+``cascade_sources`` section of an integrated cascade report. It records the
+``spectrum_identity`` of the spectrum the cascades sampled (``yield_spectrum_identity``), and
+``build_sources`` refuses tables whose identity differs from that of its own spectrum: an indexed
+yield bin is a position in that spectrum, so a different spectrum would silently re-route it.
 """
 
 from __future__ import annotations
@@ -42,7 +48,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from matsim_agents.core.fileio import atomic_write_text
-from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.hashing import sha256_file, sha256_json
 from matsim_agents.science.defects.ensemble import EnsembleEstimate
 from matsim_agents.science.defects.source_terms import (
     YieldBin,
@@ -116,8 +122,49 @@ class DepletionInput(BaseModel):
     products: tuple[DepletionProduct, ...]
 
 
-def load_yield_tables(path: Path) -> list[YieldTable]:
+YIELDS_FORMAT = "matsim-agents cascade yield tables v1"
+
+
+def _is_yield_entry(entry, host: set[str]) -> bool:
+    """Displacement recoils and host-element daughters go through the yield lookup."""
+    return entry.product_kind == "displacement" or (
+        entry.product_kind == "transmutation_daughter" and entry.species.element in host
+    )
+
+
+def _check_labelled(spectrum: PKASpectrum) -> None:
+    for s in spectrum.spectra:
+        if s.product_kind is None:
+            raise BuildSourcesError(
+                "the spectrum has unlabelled entries (no product_kind); use the "
+                "reaction-labelled spectrum (select_products), not the global blocks"
+            )
+
+
+def yield_spectrum_identity(spectrum: PKASpectrum) -> str:
+    """SHA-256 of the labelled spectrum as the yield lookup sees it.
+
+    The rates of entries that are not routed to the yield lookup (emitted light ions and non-host
+    daughters) are zeroed first, as in ``build_sources``. A cascade run on the full labelled
+    spectrum and one on a copy with those rates zeroed (so that they are never sampled) therefore
+    have the same identity. Everything else (scenario, provenance, entry order, species, bins and
+    the yield-entry rates) enters the hash.
+    """
+    _check_labelled(spectrum)
+    host = set(spectrum.scenario.composition)
+    subset = _subset(spectrum, lambda s: _is_yield_entry(s, host))
+    return sha256_json(subset.model_dump(mode="json"))
+
+
+def load_yields(path: Path) -> tuple[list[YieldTable], str | None]:
+    """Yield tables and the recorded ``spectrum_identity`` (None if the file has none)."""
     doc = json.loads(path.read_text())
+    return load_yield_tables(path, doc), doc.get("spectrum_identity")
+
+
+def load_yield_tables(path: Path, doc: dict | None = None) -> list[YieldTable]:
+    if doc is None:
+        doc = json.loads(path.read_text())
     tables = []
     for t in doc["tables"]:
         bins = tuple(
@@ -162,18 +209,28 @@ def build_sources(
     tables: list[YieldTable],
     config: SourceBuildConfig,
     depletion: DepletionInput | None = None,
+    *,
+    yields_spectrum_identity: str | None = None,
 ) -> dict[str, Any]:
+    """``yields_spectrum_identity``: the identity recorded with ``tables``, required with tables."""
     if spectrum.rate_basis != RATE_BASIS_PER_ATOM_PER_S:
         raise BuildSourcesError(
             f"spectrum rate_basis is {spectrum.rate_basis!r}; source terms need "
             f"{RATE_BASIS_PER_ATOM_PER_S!r}"
         )
     host = set(spectrum.scenario.composition)
-    for s in spectrum.spectra:
-        if s.product_kind is None:
+    _check_labelled(spectrum)
+    if tables:
+        if yields_spectrum_identity is None:
             raise BuildSourcesError(
-                "the spectrum has unlabelled entries (no product_kind); use the "
-                "reaction-labelled spectrum (select_products), not the global blocks"
+                "the yield tables record no spectrum_identity; write them with "
+                "`matsim-agents kinetics write-yields` from the cascade report"
+            )
+        own = yield_spectrum_identity(spectrum)
+        if yields_spectrum_identity != own:
+            raise BuildSourcesError(
+                f"the yield tables were computed on spectrum {yields_spectrum_identity}, not on "
+                f"this spectrum ({own}); indexed yield bins would point at other entries"
             )
     host_drift: dict[str, float] = {}
     light_ions: dict[str, float] = {}
@@ -220,9 +277,7 @@ def build_sources(
         )
 
     def is_yield_entry(s) -> bool:
-        return s.product_kind == "displacement" or (
-            s.product_kind == "transmutation_daughter" and s.species.element in host
-        )
+        return _is_yield_entry(s, host)
 
     yield_spectrum = _subset(spectrum, is_yield_entry) if tables else None
     terms: list[SourceTerm] = []
@@ -341,7 +396,8 @@ def run_build_sources(
     depletion = (
         DepletionInput.model_validate_json(depletion_file.read_text()) if depletion_file else None
     )
-    result = build_sources(spectrum, load_yield_tables(yields_file), config, depletion)
+    tables, identity = load_yields(yields_file)
+    result = build_sources(spectrum, tables, config, depletion, yields_spectrum_identity=identity)
     inputs = {
         "spectrum": spectrum_file,
         "yields": yields_file,
@@ -351,6 +407,86 @@ def run_build_sources(
     result["inputs_sha256"] = {
         role: {"path": str(p), "sha256": sha256_file(p)} for role, p in inputs.items() if p
     }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(out, json.dumps(result, indent=2, sort_keys=True) + "\n")
+    return out
+
+
+def write_yield_tables(
+    report_file: Path,
+    spectrum_file: Path,
+    out: Path,
+    observables: list[str] | None = None,
+) -> Path:
+    """Write the ``{"tables": [...]}`` yields file from an integrated cascade report.
+
+    ``report_file`` is the ``report.json`` of the integrated cascade run and ``spectrum_file``
+    the displacement-spectrum file it sampled (its SHA-256 must equal the report's
+    ``pka_source.sha256``). One table is written per observable of ``cascade_sources``
+    (``vacancies``, ``interstitials``, ``frenkel_pairs``; all by default), with the bins exactly as
+    the report gives them. The file records the spectrum's ``yield_spectrum_identity``.
+    """
+    report = json.loads(report_file.read_text())
+    pka = report.get("pka_source") or {}
+    if pka.get("type") != "spectrum":
+        raise BuildSourcesError("the cascade report did not sample a PKA spectrum")
+    digest = sha256_file(spectrum_file)
+    if pka.get("sha256") != digest:
+        raise BuildSourcesError(
+            f"{spectrum_file} (sha256 {digest}) is not the spectrum the cascades sampled "
+            f"(sha256 {pka.get('sha256')})"
+        )
+    if pka.get("channel") != "reaction_products":
+        raise BuildSourcesError(
+            "build-sources needs yields from the reaction-labelled spectrum "
+            f"(channel reaction_products); the cascades used {pka.get('channel')!r}"
+        )
+    doc = json.loads(spectrum_file.read_text())
+    spectrum = PKASpectrum.model_validate(doc.get("spectrum", doc))
+    sources = report.get("cascade_sources")
+    if not isinstance(sources, dict) or "observables" not in sources:
+        reason = sources.get("reason") if isinstance(sources, dict) else None
+        raise BuildSourcesError(
+            f"the cascade report has no cascade source yields{f': {reason}' if reason else ''}"
+        )
+    for key in ("material", "temperature_K", "cascade_provenance"):
+        if key not in sources:
+            raise BuildSourcesError(
+                f"cascade_sources has no {key!r}; the report predates write-yields support"
+            )
+    available = sources["observables"]
+    chosen = list(available) if observables is None else observables
+    missing = [name for name in chosen if name not in available]
+    if missing or not chosen:
+        raise BuildSourcesError(
+            f"observables {missing or chosen} not in the report (available: {sorted(available)})"
+        )
+    tables = []
+    for name in chosen:
+        bins = available[name]["yield_bins"]
+        if any(b.get("spectrum_index") is None for b in bins):
+            raise BuildSourcesError(f"{name} yield bins are not indexed to spectrum entries")
+        tables.append(
+            {
+                "defect_class": name,
+                "material": sources["material"],
+                "temperature_K": sources["temperature_K"],
+                "cascade_provenance": sources["cascade_provenance"],
+                "bins": bins,
+            }
+        )
+    result = {
+        "format": YIELDS_FORMAT,
+        "status": "exploratory, not validated",
+        "spectrum_identity": yield_spectrum_identity(spectrum),
+        "inputs_sha256": {
+            "cascade_report": {"path": str(report_file), "sha256": sha256_file(report_file)},
+            "cascade_spectrum": {"path": str(spectrum_file), "sha256": digest},
+        },
+        "execution_fingerprint": report.get("execution_fingerprint"),
+        "tables": tables,
+    }
+    load_yield_tables(out, result)  # the written file must load
     out.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(out, json.dumps(result, indent=2, sort_keys=True) + "\n")
     return out

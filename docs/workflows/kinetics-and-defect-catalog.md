@@ -149,6 +149,29 @@ default for a scientific choice. `SPECTRUM` must be the reaction-labelled `PKASp
 - `--depletion` adds solute production that is not a PKA recoil (for example Re and Os from (n,gamma) on W plus
   decay), as per-target-atom rates with provenance.
 - The yield file holds `tables`, each with `defect_class`, `material`, `temperature_K`, `cascade_provenance` and `bins`
-  (`element`, `low_mev`, `high_mev`, `estimate` = the full `EnsembleEstimate` fields).
+  (`element`, `low_mev`, `high_mev`, `estimate` = the full `EnsembleEstimate` fields, `spectrum_index`). It also
+  records `spectrum_identity`, the SHA-256 of the spectrum the cascades sampled (`yield_spectrum_identity`).
+  `build-sources` refuses tables without one, or with one that differs from the identity of `SPECTRUM`. An indexed
+  bin is a position in the spectrum, so tables from another spectrum would be routed to the wrong entries.
+- The identity hashes the spectrum with the rates of the entries not routed to the yield lookup (emitted light
+  ions, non-host daughters) set to zero. The cascades may therefore sample either the full labelled spectrum or a
+  copy with those rates zeroed. With the zeroed copy they never sample those entries, so they need no
+  `emission_offset_A` and no species mappings (see below).
+
+Write the yields file from the integrated cascade run (channel `reaction_products`, with `cascade_sources`) with:
+
+`matsim-agents kinetics write-yields RUN/report.json --spectrum CASCADE_SPECTRUM.json --out Y.json [--observable vacancies ...]`
+
+- `CASCADE_SPECTRUM.json` is the displacement-spectrum file the run sampled. Its SHA-256 must equal the report's
+  `pka_source.sha256`.
+- One table is written per observable of `cascade_sources.observables` (all by default), with the report's yield
+  bins unchanged. `material`, `temperature_K` and `cascade_provenance` come from the report.
+
+Zero-rate entries. A spectrum entry with zero total rate is never sampled. It therefore counts as absent in these
+places:
+- the emission check of a displacement spectrum (`emission_offset_A` and its justification are required only when
+  an emitted light ion has rate);
+- the nuclear workflow's emitted-product check;
+- the species-mapping checks of `cascade_sources`.
 
 The output is exploratory and not validated.

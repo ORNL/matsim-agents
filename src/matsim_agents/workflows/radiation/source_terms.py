@@ -348,11 +348,14 @@ def build_cascade_sources(
         "interstitials" in spec.cluster_sources
         and not species_sources
         and any(
-            entry.product_kind == "emitted_light_ion"
-            or (
-                entry.product_kind == "transmutation_daughter"
-                and entry.parent is not None
-                and entry.parent.element != entry.species.element
+            entry.total_rate > 0
+            and (
+                entry.product_kind == "emitted_light_ion"
+                or (
+                    entry.product_kind == "transmutation_daughter"
+                    and entry.parent is not None
+                    and entry.parent.element != entry.species.element
+                )
             )
             for entry in spectrum.spectra
         )
@@ -371,6 +374,8 @@ def build_cascade_sources(
                 "species source elements must be distinct from the host composition"
             )
         for entry in spectrum.spectra:
+            if not entry.total_rate > 0:
+                continue  # never sampled, so it produces no species to map
             if entry.product_kind == "emitted_light_ion":
                 if entry.species.element not in spec.species_interstitial_sources:
                     raise UnsupportedProductSource(
@@ -610,6 +615,9 @@ def build_cascade_sources(
             results[observable]["cluster_source"] = cluster_source.model_dump(mode="json")
     result = {
         "status": "exploratory_unqualified",
+        "material": spectrum.scenario.parent_alloy_id,
+        "temperature_K": temperature_K,
+        "cascade_provenance": cascade_provenance,
         "observables": results,
         "caveats": [
             "unstable and boundary-contaminated cascades are excluded and can bias yields",

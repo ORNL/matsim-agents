@@ -66,6 +66,33 @@ def build_sources_command(
     console.print(f"Wrote {path} (exploratory)")
 
 
+@kinetics_app.command("write-yields")
+def write_yields_command(
+    report: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="report.json of the integrated cascade run."
+    ),
+    spectrum: Path = typer.Option(
+        ..., "--spectrum", exists=True, dir_okay=False, help="Spectrum file the cascades sampled."
+    ),
+    out: Path = typer.Option(..., "--out", help="Yields JSON for build-sources."),
+    observable: list[str] = typer.Option(
+        None, "--observable", help="Observable to write (repeatable); all by default."
+    ),
+):
+    """Write the build-sources yields file from cascade yields, with the spectrum identity."""
+
+    from matsim_agents.workflows.radiation.build_sources import (
+        BuildSourcesError,
+        write_yield_tables,
+    )
+
+    try:
+        path = write_yield_tables(report, spectrum, out, observable or None)
+    except (BuildSourcesError, ValueError, OSError, KeyError) as exc:
+        fail(str(exc))
+    console.print(f"Wrote {path} (exploratory)")
+
+
 @kinetics_app.command("kmc")
 def kmc_command(
     config: Path = CONFIG,
