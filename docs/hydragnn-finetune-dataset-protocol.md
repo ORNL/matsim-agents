@@ -411,11 +411,48 @@ The first submission, at be4c9f6b, was jobs 462355–462410:
 - 462356–462410 had not started and were cancelled. The stage-1 check passes on 462355's
   outputs.
 
-The current submission is at d993d883:
+The second submission, at d993d883, used 4×4×4 and 100/1200 Ry:
 - Smoke stage 2 (462487) resumed at SCF iteration 15 and k-point 15 and passed.
-- Label chains: 462488–462535.
-- Relaxations: 462536–462539.
-- 6×6×6 check: 462540–462541.
+- Label chains 462488–462535, relaxations 462536–462539 and the 6×6×6 check 462540–462541 were
+  held for the k-point and cutoff checks, then cancelled. The owner's 180/2160 and 6×6×6 decision
+  superseded them.
+
+The current round is at the owner's settings: 6×6×6 on the 54-atom cells, 180/2160 Ry, MV
+0.010 Ry, conv_thr 1e-9 and electron_maxstep 300. Its dataset root is
+`runs/hydragnn-finetune-WTaCrVHfMo-k666-e180/`. The submission scripts are kept in
+`scripts/datasets/round0/` as the record of the run.
+- **Submission, 2026-12-05 19:35 EST, at bc1a8f58** (job worktree `matsim-agents-round0-k666`,
+  `submit-round0.sh`). It was jobs 463562–463663:
+  - 16 label groups of 8 nodes, each a chain of six 24 h links (TimeMin 4 h);
+  - four 15-node relax links;
+  - the 8×8×8 check frame, 463662–463663, which completed.
+  - The smoke tests were not re-run.
+- **Move onto the segment cap, 2026-12-06 00:01 EST** (user's go; `resubmit-round0-segcap.sh`).
+  - Link 1 of every group was running and was kept: 463562 + 6g, for g = 0…15.
+  - The 84 pending jobs were cancelled: label links 2–6 and relax links 1–4.
+  - They were resubmitted with the same chain shape, nodes, time and environment, from job
+    worktree `matsim-agents-round0-seg`. That worktree is detached at 844b89dc (#148) and is never
+    edited.
+  - Label links 2–6 of group g are 464409 + 5g … 464413 + 5g, chained `afterany` on the running
+    link. Relax links 1–4 are 464489–464492.
+  - The QE settings fingerprint and the pristine `pw.in` are the same at bc1a8f58 and 844b89dc.
+    Frames that link 1 stops at its job-end checkpoint therefore resume in link 2, and finished
+    labels are kept.
+  - Only links 2–6 run with 3,600 s segments. Link 1 runs one segment up to the job end.
+  - The script logs the kept and cancelled ids in a `# resubmission` line in
+    `round-0/jobs/submitted.tsv`.
+- **Status, 2026-12-06 00:50 EST:**
+  - 470 of 2,270 frames converged.
+  - 7 frames ended without converging. Each was a silent single-rank death: no QE error message
+    and not out of memory. An example is `r0-bin-Ta27Cr27-sqs01-strain-xx-p010-fm` (job
+    463610, rank 3, rc 202, after 35 SCF iterations and 3,633 s).
+  - No frame or node has failed twice so far.
+  - `label` reruns these frames from the start in a later link, because no restart data exists
+    mid-SCF.
+  - The 7 frames are: `r0-bin-Cr1V53-sub01-rat02-fm`, `r0-bin-Ta1Cr53-sub01-eos-p020-fm`,
+    `r0-bin-Ta27Cr27-sqs01-strain-xx-p010-fm`, `r0-bin-W14Cr40-sqs01-rat01-afm`,
+    `r0-bin-W27Mo27-sqs01-rat02-nm`, `r0-el-Cr54-bcc-disp-v1-a02-afm` and
+    `r0-el-V54-bcc-disp-v3-a01-nm`.
 
 Measured speed: the spin-polarized 54-atom cell on one GPU takes about 150–190 s per SCF
 iteration.
@@ -425,14 +462,19 @@ energies equal to within 0.5 µeV. This is likely the 4×4×4 mesh of the 2-atom
 pilot's Cr54 FM and AFM frames, whose k-spacing equals 12×12×12 on Cr₂, decide whether the
 magnetic states survive at the round's settings.
 
-#### Round-0 k-point and cutoff checks (in progress, 2026-12-05)
+#### Round-0 k-point and cutoff checks (2026-12-05, completed 2026-12-06)
 
 The checks use the round-0 settings and code (d993d883, worktree `matsim-agents-checks`). The
 scripts are in `scripts/datasets/round0_checks/`. Run directory:
 `runs/hydragnn-finetune-WTaCrVHfMo-k444/checks/`. The comparison is written by
-`compare_checks.py <checks dir>` to `checks/compare.json`. The numbers below were read from that
-file and from the `pw.out` files while 462921 and 462924 were still running. Every value marked
-pending has not been measured yet.
+`compare_checks.py <checks dir>` to `checks/compare.json`. The first numbers below were read from
+that file and from the `pw.out` files while 462921 and 462924 were still running. The final values,
+from `compare.json` regenerated on 2026-12-06 after every check job had ended, are in
+**Final values** at the end of this section.
+
+These checks are the evidence behind the owner's decision (180/2160 Ry; 6×6×6 on 54-atom cells,
+3×3×3 on 1,024-atom cells). That decision is final. The checks are not re-run and no further
+cutoff, k-point, smearing or starting-magnetization checks are planned.
 
 **Pseudopotentials.** On Lux, all ten UPF files in `pslibrary-1.0.0-pbe-paw` match
 `SHA256SUMS`. The suggested minimum cutoffs in the UPF headers are the following (Ry):
@@ -461,10 +503,9 @@ sampling of a 54-site cell at 4×4×4.
 - The spread of the element offsets is 4.34 meV/atom. A shift common to all frames cancels in
   labels computed at one cutoff; the spread does not. It enters mixing and formation energies,
   scaled by the composition.
-- What actually reaches a formation-energy label (alloy offset minus the composition-weighted
-  element offsets) is pending: it needs the W27Mo27 and six-element SQS frames at 140/1680.
-- Forces are zero by symmetry in these cells, so the force effect of the cutoff is also pending
-  on the two alloy frames.
+- What actually reaches a formation-energy label is the alloy offset minus the
+  composition-weighted element offsets. Forces are zero by symmetry in the element cells, so the
+  force effect of the cutoff is measured on the two alloy frames. Both are in **Final values**.
 - Against the directive's proposed tolerances (1 meV/atom and 0.1 GPa against a denser
   reference; not yet approved): energy passes only for W, and stress fails for Mo, V and Cr.
 - **User, 2026-12-05: "we cannot compromise the accuracy".** The tolerances are not relaxed to fit
@@ -502,6 +543,36 @@ sampling of a 54-site cell at 4×4×4.
 - `compare_checks.py` before 2026-12-05 19:20 EST compared every mesh with 8×8×8 against itself
   (a leftover loop variable), giving zeros. No numbers from it were recorded; fixed in the same
   commit as this table.
+
+**Final values (2026-12-06).** These come from `checks/compare.json`, regenerated after every check
+job had ended with `.venv/bin/python -I compare_checks.py .`. All values are at 100/1200 Ry and
+degauss 0.010 Ry unless stated.
+
+Cutoff, 140/1680 against 100/1200 Ry, on the 54-atom alloy frames at 4×4×4, NM:
+
+| Frame | ΔE (meV/atom) | ΔF max (meV/Å) | ΔF RMS (meV/Å) | Δσ max (GPa) | Formation offset (meV/atom) |
+|---|---|---|---|---|---|
+| W27Mo27 sqs01 | −2.64 | 0.35 | 0.12 | 0.090 | 0.002 |
+| W9Ta9Cr9V9Hf9Mo9 sqs01 | −3.59 | 0.56 | 0.18 | 0.075 | 0.030 |
+
+- The formation offset is the alloy offset minus the composition-weighted element offsets.
+- The cutoff shift is almost all common to the alloy and its elements. The stress shift reaches
+  0.09 GPa.
+
+k-points against 8×8×8 on the 54-atom cell:
+
+| System | Mesh | ΔE (meV/atom) | ΔF max (meV/Å) | ΔF RMS (meV/Å) | Δσ max (GPa) | Δm max (µB) |
+|---|---|---|---|---|---|---|
+| W27Mo27 eq NM | 4×4×4 | −1.34 | 12.2 | 3.8 | 0.115 | — |
+| W27Mo27 eq NM | 6×6×6 | 1.12 | 3.4 | 1.3 | 0.017 | — |
+| W9Ta9Cr9V9Hf9Mo9 SQS NM | 4×4×4 | 0.78 | 16.6 | 6.1 | 0.048 | — |
+| W9Ta9Cr9V9Hf9Mo9 SQS NM | 6×6×6 | 0.03 | 4.1 | 1.3 | 0.035 | — |
+| Cr54 rattled 0.05 Å AFM | 4×4×4 | −0.76 | 15.5 | 5.5 | 0.149 | 0.006 |
+| Cr54 rattled 0.05 Å AFM | 6×6×6 | −0.33 | 5.0 | 2.0 | 0.029 | 0.007 |
+
+- 4×4×4 fails the 5 meV/Å force rule on all three systems.
+- 6×6×6 passes it on the two NM frames. It is at the limit on Cr54 AFM (max 5.04 meV/Å).
+- Wall time of the 8×8×8 references on one node: W27Mo27 58 min, SQS 106 min, Cr54 74 min.
 
 **SCF behaviour seen in the checks.**
 - The Cr54 AFM frames need 118–150 SCF iterations at `mixing_beta` 0.3. 150 is close to the
@@ -784,7 +855,7 @@ added to the documentation as the justification.
 | Checkpoint/restart for every `pw.x` calculation type | **User**, 2026-12-05 09:04 | A 54-atom spin-polarized frame at 4×4×4 can exceed one job. The Lux builds do not trap SIGTERM, so a frame killed at the wall-time limit saves nothing |
 | 900 s checkpoint margin | Agent | Covers finishing the current k-point and writing the restart files. One k-point of a 54-atom frame takes a few seconds (150–190 s per iteration over 36 k-points), so the margin is generous. The margin itself was not measured |
 | 24 h jobs, `timeout_sec` 86,400 s | Agent | A long job wastes fewer of the frames that are cut off mid-run (one per GPU per job). It also lets most frames finish in one segment |
-| 3,600 s checkpoint segments (`segment_sec`), 48 segments | **User**, 2026-12-05 (chose the short-segment option after round-0 crashes) | `pw.x` writes no restart data during an SCF, so a crash lost the whole run: `r0-bin-W14Cr40-sqs01-rat01-afm` (job 463622) lost 11,245 s. With 1 h segments a crash loses at most one segment. Applies to jobs submitted from a checkout with this change; running round-0 jobs keep their own checkout. The relaunch overhead has not been measured |
+| 3,600 s checkpoint segments (`segment_sec`), 48 segments | **User**, 2026-12-05 (chose the short-segment option after round-0 crashes) | `pw.x` writes no restart data during an SCF, so a crash lost the whole run: `r0-bin-W14Cr40-sqs01-rat01-afm` (job 463622) lost 11,245 s. With 1 h segments a crash loses at most one segment. Applies to jobs submitted from a checkout with this change. Round 0: link 1 ran from bc1a8f58 without the cap; links 2–6 and the relax links were resubmitted from 844b89dc on 2026-12-06 and use it (section 5, *Run record*). The relaunch overhead has not been measured |
 
 ### Magnetism and references
 
@@ -906,3 +977,5 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | **Owner decision, for every campaign calculation (labels and the 1,024-site production):** cutoff 180/2160 Ry, and k-points no coarser than 6×6×6 on the 54-site cell (\|b_i\|/n_i ≤ 0.1105 2π/Å). Round 0 is regenerated at 6×6×6 (check frame 8×8×8) and 180/2160 (`finetune_round0.py`, `job-finetune-round-lux.sh` defaults); every 100/1200 or 4×4×4 label is superseded, smoke tests excepted. Production settings on branch `dft-cutoff-180-kdensity` (`examples/fusion_bcc_1024/dft-parameterization.md`) |
 | 2026-12-05 | **Owner decision, k-points fixed per cell size** (replaces the density wording of the row above): 54-atom (3×3×3 bcc, L 9.48 Å) 6×6×6, n·L 56.9 Å; 1,024-atom (8×8×8 bcc, L 25.28 Å) 3×3×3, n·L 75.8 Å. Every 54-atom frame uses 6×6×6, including the 1,337 of 2,270 round-0 frames whose own n·L is below 57 Å (minimum 48.4 Å, hcp Hf). Set in configuration (`finetune_round0.py` `KPTS`, `examples/fusion_bcc_1024/campaign.yaml` `qe.kpts`), not enforced as a hard stop in code (owner). |
 | 2026-12-05 | QE checkpoint segments capped at 3,600 s (`segment_sec`, user's choice after round-0 crashes: `pw.x` writes no restart data mid-SCF, so a crash lost the whole run). A capped stop is relaunched in the same job from its saved state; `max_segments` 48 in the round job. QE settings and their fingerprint unchanged. Applies to submissions from a checkout with this change only |
+| 2026-12-05 | Round 0 submitted at the owner's settings (6×6×6, 180/2160 Ry) from job worktree `matsim-agents-round0-k666` (bc1a8f58): jobs 463562–463663, dataset root `runs/hydragnn-finetune-WTaCrVHfMo-k666-e180/`. The held 4×4×4 jobs 462488–462541 were cancelled. Smoke tests not re-run |
+| 2026-12-06 | Round 0 moved onto the segment cap (user's go). Running link 1 of the 16 groups was kept. The 84 pending jobs were cancelled and resubmitted with the same chain shape from job worktree `matsim-agents-round0-seg` (844b89dc): label links 2–6 are 464409–464488 and relax links 1–4 are 464489–464492. Fingerprint and pristine `pw.in` unchanged. Scripts in `scripts/datasets/round0/` |
