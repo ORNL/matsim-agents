@@ -201,7 +201,12 @@ are taken as vectors along `z`.
   `magnetizable_elements`. A resume keeps the recorded value and refuses a
   different one. Training refuses a frame whose DFT moment exceeds
   `induced_moment_tolerance` (default 0.5 muB) on an element that is not
-  declared magnetizable, since inference would give that element zero.
+  declared magnetizable, since inference would give that element zero. A
+  moment-size head with induced moments (`moment_head.induced`,
+  `mlip.magnetic.induced_moments`) predicts the moment of every site without a
+  direction, any element, from its neighbours' directions. It trains on those DFT
+  moments, so no frame is refused (`docs/hydragnn-finetune-dataset-protocol.md`,
+  *Moment-size head*, step 5).
 - **Downstream tasks.** Relaxation, MD, NEB, characterization, radiation,
   materials properties, exploration and the LAMMPS ML-IAP bridge all go
   through this rule, so a non-magnetic material needs no moments. The LAMMPS

@@ -971,14 +971,29 @@ How it works:
    This matches DFT, where self-consistency makes dE/dm = 0 and the Hellmann–Feynman forces need no
    moment term.
 3. Training directions come from the QE starting pattern (`qe_start_mag`). A site whose SCF
-   reversed its sign keeps the converged sign. A site started at 0 keeps direction 0, and its
-   induced moment is not trained. Without a starting pattern, the DFT moments of the magnetizable
+   reversed its sign keeps the converged sign. A site started at 0 keeps direction 0; its
+   induced moment is trained by step 5 (without it, it is not trained). Without a starting pattern, the DFT moments of the magnetizable
    elements with |m| ≥ 0.1 μB (`--magnetic-sign-threshold`) set the directions. The energy pass
    trains with the DFT sizes along these directions, and a mean-squared size loss over the sites
    with a direction, weighted by `--moment-size-weight` (1.0), trains the head.
 4. At inference the requested moments are reduced to their directions, and the calculator
    returns the predicted moments as `magmoms`. A requested size, such as the M of
    `mlip_physics_eval --crystal Cr:bcc:a:afm=M`, is then ignored. Only its sign is used.
+5. **Induced moments** (`--magnetic-induced-moments`, record `moment_head.induced`; on for this
+   campaign: variant magnetic = 2 and `examples/mlip/hydragnn-walloy-moment-head.yaml`). HydraGNN
+   is the surrogate of the DFT, so it reproduces the DFT moment on **every** site and no element
+   list is chosen. Round 0 has induced moments up to 0.35 μB on W and 0.40 μB on Mo next to Cr;
+   without this step they were set to 0. A site without a direction (any element, or a site
+   started at 0) gets m_i = Σ_j Σ_k a_ik φ_k(r_ij) |m_j| s_j: its neighbours' predicted moments
+   weighted by invariant coefficients a_i = MLP(h_i) on the radial basis φ_k of the pair
+   features, so a moment that collapses (Cr in FM) induces nothing. The form
+   rotates with the spins, reverses under m → −m, and vanishes in an NM state. Whether the
+   induced moment is parallel or antiparallel to the neighbours is learned from the labels. The
+   head starts at zero, so an untrained model keeps the step-4 behaviour. Training: the DFT
+   moment vectors of those sites join the size loss (one per-site mean of squared errors, in
+   μB²). The energy pass runs at every site's DFT moment, as at inference. The 0.5 μB
+   induced-moment refusal (`--magnetic-induced-tolerance`) then no longer applies, because no
+   element is left at zero. Tests: `tests/test_hydragnn_induced_moments.py`.
 
 Extensions beyond the 2022 work, which used FePt on a fixed BCT lattice at one volume, with collinear
 LSMS moments and no forces: varying volume and strain, forces and stress through the predicted
