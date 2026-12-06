@@ -189,7 +189,17 @@ def _label_with_dft(
             or result.backend != backend.name
             or not _cached_attempt_valid(it_dir.parent, i, spec, result, cfg)
         ):
-            pending.append(spec)
+            # Check if this spec has a terminal no-label outcome (e.g., FM collapse) from a
+            # previous iteration; if so, skip rerunning it.
+            terminal = False
+            for attempt_record in read_attempts(it_dir.parent, kind="single_point"):
+                if attempt_record.get("identity") == spec.job_id:
+                    attempt_dir = it_dir.parent / ATTEMPTS_DIR / attempt_record["attempt_id"]
+                    if _attempt_has_terminal_outcome(attempt_dir):
+                        terminal = True
+                        break
+            if not terminal:
+                pending.append(spec)
             continue
         reused[spec.job_id] = result
     if attempt_budget is not None:
@@ -223,15 +233,24 @@ def _label_with_dft(
     by_job = dict(reused)
 
     def save(spec: DFTJobSpec, result: Any) -> None:
+        from matsim_agents.backends.dft.qe_fm_collapse import STOP_REASON
+        
         by_job[spec.job_id] = result
         hashes = _artifact_hashes(Path(spec.work_dir), backend.name) if result.converged else {}
-        update_attempt(
-            Path(spec.work_dir).parent,
-            status="converged" if result.converged else "failed",
-            return_code=result.return_code,
-            notes=result.notes,
-            artifact_sha256=hashes,
-        )
+        
+        # FM collapse is a terminal no-label outcome: stopped by the watcher, will be rerun
+        # with SCF fallback mixing in a later iteration. Mark it so it is not rerun on resume.
+        status = "converged" if result.converged else "failed"
+        attempt_fields = {
+            "status": status,
+            "return_code": result.return_code,
+            "notes": result.notes,
+            "artifact_sha256": hashes,
+        }
+        if not result.converged and result.notes and STOP_REASON in result.notes:
+            attempt_fields["no_label_terminal"] = True
+        
+        update_attempt(Path(spec.work_dir).parent, **attempt_fields)
         if result.converged:
             _save_dft_label(ledger, _dft_label_key(cfg, spec), result)
 
@@ -300,6 +319,17 @@ def _cached_attempt_valid(
         == (spec.magnetic_config.fingerprint() if spec.magnetic_config is not None else None)
         and result.converged
     )
+
+
+def _attempt_has_terminal_outcome(attempt_dir: Path) -> bool:
+    """True if the attempt holds a terminal outcome that should not be rerun (e.g., FM collapse)."""
+    if not (attempt_dir / "attempt.json").is_file():
+        return False
+    try:
+        record = json.loads((attempt_dir / "attempt.json").read_text(encoding="utf-8"))
+        return bool(record.get("no_label_terminal"))
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 def _artifact_hashes(work_dir: Path, backend: str) -> dict[str, str]:

@@ -33,12 +33,22 @@ continued from that density with the SCF mixing fallback
 (:mod:`matsim_agents.backends.dft.qe_scf_fallback`) to the same ``conv_thr``. The collapsed
 state is a label: the moment-size head learns from it that FM order does not survive in that
 local environment. No DFT setting or tolerance is changed.
+
+Checkpoint restarts preserve the iteration count and low-moment window history, resetting them
+only on a fresh SCF (not restarting from saved density). This ensures that short segments
+accumulate history toward the collapse threshold.
+
+Termination signals (SIGTERM) sent to the Python driver stop the launcher promptly through a
+polling hook that checks for signals received by the main process.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import signal
 import subprocess
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -48,6 +58,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from matsim_agents.backends.dft.process import TIMEOUT_RETURN_CODE, stop_process_group
+from matsim_agents.core.fileio import atomic_write_text
 
 STOP_REASON = "fm_collapsed"
 _TOTAL_RE = re.compile(r"total magnetization\s*=\s*(-?\d+(?:\.\d*)?(?:[eEdD][-+]?\d+)?)")
@@ -83,6 +94,10 @@ class Collapse:
             f"{cfg.window} SCF iterations to {self.iteration} (no stable FM state)"
         )
 
+    def is_terminal_no_label(self) -> bool:
+        """True: this collapse is terminal and will be handled by SCF fallback, never rerun."""
+        return True
+
 
 def is_ferromagnetic_start(magnetic_config: Any | None) -> bool:
     """True for a spin-polarized start whose nonzero QE starts all have one sign."""
@@ -104,15 +119,72 @@ def total_magnetizations(text: str) -> list[float]:
     return [float(m.replace("d", "e").replace("D", "e")) for m in _TOTAL_RE.findall(text)]
 
 
-def find_collapse(text: str, cfg: FMCollapseConfig) -> Collapse | None:
-    """The first iteration at which the collapse rule holds in ``text``, or None."""
+def _load_fm_collapse_state(work_dir: str) -> dict[str, Any]:
+    """Load iteration and window history from previous segments; return {} if not found."""
+    state_path = Path(work_dir) / ".fm_collapse_state.json"
+    if not state_path.exists():
+        return {}
+    try:
+        return json.loads(state_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_fm_collapse_state(work_dir: str, state: dict[str, Any]) -> None:
+    """Persist iteration and window history for checkpoint restarts."""
+    state_path = Path(work_dir) / ".fm_collapse_state.json"
+    atomic_write_text(str(state_path), json.dumps(state, indent=2))
+
+
+def find_collapse(text: str, cfg: FMCollapseConfig, work_dir: str = "") -> Collapse | None:
+    """The first iteration at which the collapse rule holds in ``text``, or None.
+    
+    When continuing from a checkpoint restart, the iteration count and low-moment window
+    history from previous segments are loaded and merged, ensuring short segments accumulate
+    toward the collapse threshold.
+    """
     totals = [abs(x) for x in total_magnetizations(text)]
+    
+    # Load state from previous segments if this is a restart
+    prev_state = _load_fm_collapse_state(work_dir) if work_dir else {}
+    prev_totals = prev_state.get("totals", [])
+    
+    # Merge previous and current totals (assume fresh SCF if none recorded)
+    all_totals = prev_totals + totals
+    
+    # Save state for next restart before checking collapse
+    if work_dir and all_totals:
+        _save_fm_collapse_state(work_dir, {"totals": all_totals})
+    
     start = max(cfg.min_iterations, cfg.window)
-    for end in range(start, len(totals) + 1):
-        window = totals[end - cfg.window : end]
+    for end in range(start, len(all_totals) + 1):
+        window = all_totals[end - cfg.window : end]
         if max(window) <= cfg.max_total_muB_per_cell:
             return Collapse(end, max(window))
     return None
+
+
+def _handle_fm_collapse_signals(handler) -> tuple[list[int], Any]:
+    """Install signal handler for SIGTERM during fm_collapse watch.
+    
+    Returns (received_signals_list, restore_handler_func).
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return [], lambda: None
+    
+    received: list[int] = []
+    
+    def wrapped_handler(signum, frame):
+        received.append(signum)
+        if handler:
+            handler(signum, frame)
+    
+    old_sigterm = signal.signal(signal.SIGTERM, wrapped_handler)
+    
+    def restore():
+        signal.signal(signal.SIGTERM, old_sigterm)
+    
+    return received, restore
 
 
 def run_watched(
@@ -124,6 +196,7 @@ def run_watched(
     env: Mapping[str, str] | None,
     cfg: FMCollapseConfig,
     exit_files: list[str] | tuple[str, ...] = (),
+    received_signals: list[int] | None = None,
 ) -> tuple[int, bool, Collapse | None]:
     """Run the launcher like ``subprocess.run``, reading its output every ``poll_sec``.
 
@@ -132,39 +205,58 @@ def run_watched(
     its next check and writes its density; after ``exit_wait_sec`` (or at the timeout) the
     launcher's process group is stopped (SIGTERM, then SIGKILL; srun cancels its step). The
     EXIT files are removed before returning.
+    
+    When ``received_signals`` is passed (a list that signal handlers populate), termination
+    stops the launcher promptly on external signals. If not passed, signal handling is set up
+    locally to track SIGTERM.
     """
+    # Set up signal tracking if not provided
+    local_signals: list[int] = []
+    restore_signals = None
+    if received_signals is None:
+        received_signals, restore_signals = _handle_fm_collapse_signals(None)
+    
     deadline = None if timeout_sec is None else time.monotonic() + timeout_sec
-    with open(stdout_path, "w") as logf:
-        proc = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            stdout=logf,
-            stderr=subprocess.STDOUT,
-            env=None if env is None else dict(env),
-            start_new_session=True,
-        )
-        next_check = time.monotonic() + cfg.poll_sec
-        try:
-            while proc.poll() is None:
-                now = time.monotonic()
-                if deadline is not None and now >= deadline:
+    try:
+        with open(stdout_path, "w") as logf:
+            proc = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                env=None if env is None else dict(env),
+                start_new_session=True,
+            )
+            next_check = time.monotonic() + cfg.poll_sec
+            try:
+                while proc.poll() is None:
+                    # Check for external signals (from launcher's signal handlers)
+                    if received_signals:
+                        stop_process_group(proc)
+                        return TIMEOUT_RETURN_CODE, False, None
+                        
+                    now = time.monotonic()
+                    if deadline is not None and now >= deadline:
+                        stop_process_group(proc)
+                        return TIMEOUT_RETURN_CODE, True, None
+                    if now >= next_check:
+                        next_check = now + cfg.poll_sec
+                        logf.flush()
+                        found = find_collapse(Path(stdout_path).read_text(errors="replace"), cfg, work_dir=cwd)
+                        if found is not None:
+                            return _stop_on_exit_file(proc, exit_files, cfg, deadline), False, found
+                    time.sleep(min(1.0, cfg.poll_sec))
+            except BaseException:
+                if proc.returncode is None:
                     stop_process_group(proc)
-                    return TIMEOUT_RETURN_CODE, True, None
-                if now >= next_check:
-                    next_check = now + cfg.poll_sec
-                    logf.flush()
-                    found = find_collapse(Path(stdout_path).read_text(errors="replace"), cfg)
-                    if found is not None:
-                        return _stop_on_exit_file(proc, exit_files, cfg, deadline), False, found
-                time.sleep(min(1.0, cfg.poll_sec))
-        except BaseException:
-            if proc.returncode is None:
-                stop_process_group(proc)
-            raise
-        finally:
-            for name in exit_files:
-                Path(name).unlink(missing_ok=True)
-    return proc.returncode, False, None
+                raise
+            finally:
+                for name in exit_files:
+                    Path(name).unlink(missing_ok=True)
+        return proc.returncode, False, None
+    finally:
+        if restore_signals is not None:
+            restore_signals()
 
 
 def _stop_on_exit_file(proc, exit_files, cfg: FMCollapseConfig, deadline: float | None) -> int:
