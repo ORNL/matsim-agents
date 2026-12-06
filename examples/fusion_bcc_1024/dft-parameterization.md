@@ -48,10 +48,8 @@ Not changed: smearing (MV 0.010 Ry, pending the smearing scan), `conv_thr`, and 
 isolated-molecule gas references (Gamma only). Every label computed at 100/1200 or below the k
 floor is superseded and is relabelled, not mixed. Smoke tests are tests and are not rerun.
 
-Cost and memory: 180/2160 has about 2.4x the plane waves and density-grid points of 100/1200.
-The 1,024-site input has not yet been run at 180/2160. Its GPU memory and walltime must be
-measured on one SCF before the campaign is launched (`slurm:` in campaign.yaml is a 2 h debug
-setting).
+180/2160 is the owner's decision for the 1,024-site production campaign. It is not conditional
+on a test run. Cost: about 2.4x the plane waves and density-grid points of 100/1200.
 
 ## Collecting magnetic-state results
 
