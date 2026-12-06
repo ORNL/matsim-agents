@@ -22,6 +22,7 @@ import pytest
 from ase.build import bulk
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.singlepoint import SinglePointCalculator
+from ase.eos import birchmurnaghan
 from ase.neighborlist import neighbor_list
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,3 +156,45 @@ def test_bad_magnetic_states_are_refused_before_any_model_is_built(extra, messag
         gate.main(argv + extra)
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
+
+
+class Constant(Calculator):
+    """E = -1 eV per atom, zero forces: an extensive model on any lattice."""
+
+    implemented_properties = ["energy", "forces"]
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        self.results = {"energy": -float(len(atoms)), "forces": np.zeros((len(atoms), 3))}
+
+
+def test_hcp_series_uses_the_orthorhombic_cell_and_the_given_c_over_a():
+    res = gate._lattice_series(Constant(), "Hf", "hcp", 3.2027, None, 1.5814)
+    assert [c["natoms"] for c in res["cells"]] == [2, 4, 32, 108, 256, 500, 864]
+    assert res["energy_per_atom_spread"] == 0.0
+    cell = gate._cell("Hf", "hcp", 3.2027, None, c_over_a=1.5814)
+    a, _, c = cell.cell.cellpar()[:3]
+    assert len(cell) == 4 and c / a == pytest.approx(1.5814)
+
+
+def test_hcp_eos_a0_is_the_basal_lattice_constant():
+    class Harmonic(Calculator):
+        implemented_properties = ["energy", "forces"]
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            v = atoms.get_volume() / len(atoms)
+            v0 = np.sqrt(3) / 4 * 3.2**3 * 1.58  # hcp volume per atom at a = 3.2, c/a = 1.58
+            e = birchmurnaghan(v, -8.0, 0.7, 4.0, v0)  # the form the gate fits, so a0 is exact
+            self.results = {"energy": len(atoms) * e, "forces": np.zeros((len(atoms), 3))}
+
+    out = gate._eos(Harmonic(), "Hf", "hcp", 3.25, None, 1.58)
+    assert out["a0"] == pytest.approx(3.2, rel=1e-4)
+
+
+def test_c_over_a_is_refused_off_hcp(capsys):
+    argv = ["--logdir", "/nonexistent", "--element", "W", "--lattice", "bcc", "--a", "3.165"]
+    with pytest.raises(SystemExit) as exc:
+        gate.main(argv + ["--c-over-a", "1.6", "--out", "x.json"])
+    assert exc.value.code == 2
+    assert "hcp only" in capsys.readouterr().err
