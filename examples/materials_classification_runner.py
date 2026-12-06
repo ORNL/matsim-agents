@@ -4,7 +4,9 @@ This demonstrates how to call the materials_classification module
 in the context of a campaign stage.
 """
 
+import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -18,31 +20,46 @@ from matsim_agents.workflows.materials_classification import (
 )
 
 
+def _optional_number(section: dict, key: str, where: str) -> float | None:
+    """A measured quantity that may be absent: missing or null means no evidence, never a default."""
+    value = section.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{where}: {key} must be a finite number or null, got {value!r}")
+    return float(value)
+
+
 def parse_cascade_report(report_path: Path) -> DefectProductionMetrics:
-    """Parse cascade defect production from cascades/report.json."""
+    """Parse cascade defect production from cascades/report.json.
+
+    ``statistics.mean_frenkel_pairs`` is required; the other fields are optional (None = the
+    cascade records do not carry them).
+    """
     with open(report_path) as f:
         report = json.load(f)
-    
-    # Require measured fields; fail early on missing data
+
     try:
-        total_fp = report["statistics"]["mean_frenkel_pairs"]
-        vacancies = report["statistics"]["mean_vacancies"]
-        interstitials = report["statistics"]["mean_interstitials"]
-        cluster_frac = report["statistics"]["cluster_fraction"]
-        survival_frac = report["statistics"]["survival_fraction"]
+        stats = report["statistics"]
+        total_fp = stats["mean_frenkel_pairs"]
     except KeyError as e:
         raise ValueError(
             f"Cascade report missing required field: {e}. "
-            f"Expected schema: statistics.{{mean_frenkel_pairs, mean_vacancies, "
-            f"mean_interstitials, cluster_fraction, survival_fraction}}"
+            f"Expected schema: statistics.{{mean_frenkel_pairs, [mean_vacancies, "
+            f"mean_interstitials, cluster_fraction, survival_fraction]}}"
         ) from e
-    
+    if total_fp is None:
+        raise ValueError(
+            f"{report_path}: statistics.mean_frenkel_pairs is null (no usable cascades)"
+        )
+    where = str(report_path)
+
     return DefectProductionMetrics(
         total_frenkel_pairs=total_fp,
-        vacancy_yield=vacancies,
-        interstitial_yield=interstitials,
-        cluster_fraction=cluster_frac,
-        survival_fraction=survival_frac,
+        vacancy_yield=_optional_number(stats, "mean_vacancies", where),
+        interstitial_yield=_optional_number(stats, "mean_interstitials", where),
+        cluster_fraction=_optional_number(stats, "cluster_fraction", where),
+        survival_fraction=_optional_number(stats, "survival_fraction", where),
     )
 
 
@@ -50,27 +67,26 @@ def parse_kinetics_report(report_path: Path) -> ClusterDynamicsMetrics:
     """Parse cluster dynamics predictions from cluster_dynamics/report.json."""
     with open(report_path) as f:
         report = json.load(f)
-    
-    # Require measured fields; fail early on missing data
+
     try:
         temperature = report["temperature_K"]
-        swelling_rate = report["void_swelling_rate_percent_per_dpa"]
-        bubble_density = report["steady_state"]["bubble_density_m3"]
-        bubble_size = report["steady_state"]["mean_bubble_size_nm"]
-        crss = report["crss_increase_mpa"]
     except KeyError as e:
         raise ValueError(
             f"Kinetics report missing required field: {e}. "
-            f"Expected schema: {{temperature_K, void_swelling_rate_percent_per_dpa, "
-            f"steady_state.{{bubble_density_m3, mean_bubble_size_nm}}, crss_increase_mpa}}"
+            f"Expected schema: {{temperature_K, [void_swelling_rate_percent_per_dpa, "
+            f"steady_state.{{bubble_density_m3, mean_bubble_size_nm}}, crss_increase_mpa]}}"
         ) from e
-    
+    steady = report.get("steady_state") or {}
+    where = str(report_path)
+
     return ClusterDynamicsMetrics(
         temperature_K=temperature,
-        void_swelling_rate_percent_dpa=swelling_rate,
-        bubble_density_m3=bubble_density,
-        average_bubble_size_nm=bubble_size,
-        critical_resolved_shear_stress_mpa=crss,
+        void_swelling_rate_percent_dpa=_optional_number(
+            report, "void_swelling_rate_percent_per_dpa", where
+        ),
+        bubble_density_m3=_optional_number(steady, "bubble_density_m3", where),
+        average_bubble_size_nm=_optional_number(steady, "mean_bubble_size_nm", where),
+        critical_resolved_shear_stress_mpa=_optional_number(report, "crss_increase_mpa", where),
     )
 
 
@@ -78,76 +94,95 @@ def parse_ft_bundle(bundle_path: Path) -> FiniteTemperatureMetrics:
     """Parse finite-temperature properties from ft_bundle.json."""
     with open(bundle_path) as f:
         bundle = json.load(f)
-    
-    # Require measured fields; fail early on missing data
+
     try:
         temperature = bundle["temperature_K"]
-        phase = bundle["phase_stability"]
-        cte = bundle["thermal_expansion_percent"]
-        c44 = bundle["elastic_c44_gpa"]
-        sfe = bundle["stacking_fault_energy_mj_m2"]
     except KeyError as e:
         raise ValueError(
             f"FT bundle missing required field: {e}. "
-            f"Expected schema: {{temperature_K, phase_stability, "
-            f"thermal_expansion_percent, elastic_c44_gpa, stacking_fault_energy_mj_m2}}"
+            f"Expected schema: {{temperature_K, [phase_stability, thermal_expansion_percent, "
+            f"elastic_c44_gpa, unstable_gsf_j_m2]}}"
         ) from e
-    
+    phase = bundle.get("phase_stability")
+    if phase not in (None, "stable", "metastable", "unstable"):
+        raise ValueError(
+            f"{bundle_path}: phase_stability must be stable, metastable, unstable or null"
+        )
+    where = str(bundle_path)
+
     return FiniteTemperatureMetrics(
         temperature_K=temperature,
         phase_stability=phase,
-        thermal_expansion_percent=cte,
-        elastic_c44_gpa=c44,
-        stacking_fault_energy_mj_m2=sfe,
+        thermal_expansion_percent=_optional_number(bundle, "thermal_expansion_percent", where),
+        elastic_c44_gpa=_optional_number(bundle, "elastic_c44_gpa", where),
+        unstable_gsf_j_m2=_optional_number(bundle, "unstable_gsf_j_m2", where),
     )
 
 
-def main():
-    """Main entry point for the materials_classification stage."""
-    output_dir = Path(".")  # Modified by launcher to actual output directory
-    
-    # Paths to cascade, kinetics, and FT outputs
-    cascade_report = output_dir / "cascades" / "report.json"
-    kinetics_report = output_dir / "cluster_dynamics" / "report.json"
-    ft_bundle = output_dir / "finite_temperature" / "ft_bundle.json"
-    
+def main(argv=None):
+    """Main entry point for the materials_classification stage.
+
+    With no arguments it reads cascades/report.json, cluster_dynamics/report.json and
+    finite_temperature/ft_bundle.json from the working directory and writes there.
+    """
+    parser = argparse.ArgumentParser(description="Classify a composition from campaign reports.")
+    parser.add_argument("--cascade-report", type=Path, default=Path("cascades/report.json"))
+    parser.add_argument(
+        "--kinetics-report", type=Path, default=Path("cluster_dynamics/report.json")
+    )
+    parser.add_argument("--ft-bundle", type=Path, default=Path("finite_temperature/ft_bundle.json"))
+    parser.add_argument("--out-dir", type=Path, default=Path("."))
+    parser.add_argument(
+        "--composition",
+        default="W0.625Ta0.125Cr0.0625V0.09375Hf0.03125Mo0.0625",
+        help="label of the classified composition (W-Ta-Cr-V-Hf-Mo 1,024-site cell by default)",
+    )
+    args = parser.parse_args(argv)
+    output_dir = args.out_dir
+    cascade_report, kinetics_report, ft_bundle = (
+        args.cascade_report,
+        args.kinetics_report,
+        args.ft_bundle,
+    )
+
     # Check that all inputs exist
     for path in (cascade_report, kinetics_report, ft_bundle):
         if not path.exists():
             print(f"ERROR: required input not found: {path}", file=sys.stderr)
             return 1
-    
+
     # Parse inputs
     cascade_metrics = parse_cascade_report(cascade_report)
     kinetics_metrics = parse_kinetics_report(kinetics_report)
     ft_metrics = parse_ft_bundle(ft_bundle)
-    
+
     # Classify
-    # Composition: W-Ta-Cr-V-Hf-Mo (1024-site cell)
-    composition = "W0.625Ta0.125Cr0.0625V0.09375Hf0.03125Mo0.0625"
-    
+    composition = args.composition
+
     classification = classify_material(
         composition,
         cascade_metrics,
         kinetics_metrics,
         ft_metrics,
     )
-    
+
     # Build and write report
     report = build_classification_report([classification])
     json_file, md_file = write_classification_report(report, output_dir)
-    
+
     print(f"Classification report written to:")
     print(f"  {json_file}")
     print(f"  {md_file}")
-    
+
     # Print classification summary to stdout
     print(f"\nClassification: {composition}")
     print(f"Temperature: {ft_metrics.temperature_K} K")
     print(f"Primary Concern: {classification.primary_concern}")
     print(f"Acceptable at ITER: {classification.acceptable_at_operating_point}")
+    not_assessable = report["classifications"][0]["not_assessable"]
+    print(f"Not assessable (evidence missing): {', '.join(not_assessable) or 'none'}")
     print(f"Needs Validation: {classification.needs_further_validation}")
-    
+
     return 0
 
 

@@ -276,6 +276,9 @@ def run_task(
         "n_frenkel_pairs": s.n_frenkel_pairs,
         "n_vacancies": s.n_vacancies,
         "n_interstitials": s.n_interstitials,
+        # Defects in clusters of two or more (the cluster cutoff above is a modelling choice).
+        "n_vacancies_clustered": sum(len(c) for c in s.vacancy_clusters if len(c) >= 2),
+        "n_interstitials_clustered": sum(len(c) for c in s.interstitial_clusters if len(c) >= 2),
         "n_antisites": s.n_antisites,
         "largest_vacancy_cluster": max((len(c) for c in s.vacancy_clusters), default=0),
         "largest_interstitial_cluster": max((len(c) for c in s.interstitial_clusters), default=0),
