@@ -137,7 +137,11 @@ class DisplacementSpectrum(BaseModel):
 
     @model_validator(mode="after")
     def _emission(self) -> DisplacementSpectrum:
-        emitted = any(s.product_kind == "emitted_light_ion" for s in self.spectrum.spectra)
+        # Only entries with rate are sampled (zero-rate entries keep their spectrum positions).
+        emitted = any(
+            s.product_kind == "emitted_light_ion" and s.total_rate > 0
+            for s in self.spectrum.spectra
+        )
         if emitted and (
             self.channel != "reaction_products"
             or self.emission_offset_A is None
