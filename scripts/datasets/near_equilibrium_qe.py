@@ -232,7 +232,14 @@ def kmesh(atoms, spacing):
 # QE settings that do not change the result: the binary (CPU or GPU build), its wrapper, the
 # timeout and the checkpoint/restart policy (a resumed SCF reaches the same conv_thr). ``kpts``
 # is per frame and part of the structure fingerprint instead.
-_NON_PHYSICS_QE_FIELDS = {"pw_bin", "pw_wrapper", "timeout_sec", "kpts", "checkpoint"}
+_NON_PHYSICS_QE_FIELDS = {
+    "pw_bin",
+    "pw_wrapper",
+    "timeout_sec",
+    "kpts",
+    "checkpoint",
+    "fm_collapse",
+}
 
 
 def _frame_kpts(f) -> tuple[int, int, int]:
@@ -345,6 +352,57 @@ def reusable_result(path, structure_sha256: str, qe_settings_sha256: str) -> boo
     )
 
 
+def collapsed_result(path, structure_sha256: str, qe_settings_sha256: str) -> bool:
+    """True when ``path`` records a ferromagnetic start of this structure and these settings
+    that was stopped because its total moment collapsed (backends/dft/qe_fm_collapse.py).
+
+    Such a frame is final: it is not rerun and gives no label.
+    """
+    from matsim_agents.backends.dft.qe_fm_collapse import STOP_REASON
+
+    rec = _read_result(path)
+    return (
+        rec is not None
+        and rec.get("stop_reason") == STOP_REASON
+        and rec.get("structure_sha256") == structure_sha256
+        and rec.get("qe_settings_sha256") == qe_settings_sha256
+    )
+
+
+def _classify_collapsed(path, f, structure_sha256, settings_sha, cfg) -> bool:
+    """Mark an unconverged result of a ferromagnetic start as collapsed when its ``pw.out``
+    already shows the collapse (runs from before the watch existed); True when it did."""
+    from matsim_agents.backends.dft.qe_fm_collapse import (
+        STOP_REASON,
+        find_collapse,
+        is_ferromagnetic_start,
+    )
+    from matsim_agents.core.fileio import atomic_write_text
+
+    if not cfg.enabled:
+        return False
+    rec = _read_result(path)
+    if (
+        rec is None
+        or rec.get("converged")
+        or rec.get("structure_sha256") != structure_sha256
+        or rec.get("qe_settings_sha256") != settings_sha
+    ):
+        return False
+    magnetic = magnetic_config(f)
+    if magnetic is None or not is_ferromagnetic_start(magnetic[1]):
+        return False
+    out = Path(path).parent / "pw.out"
+    found = find_collapse(out.read_text(errors="replace"), cfg) if out.is_file() else None
+    if found is None:
+        return False
+    rec["stop_reason"] = STOP_REASON
+    note = f"{found.note(cfg)}; classified from the existing pw.out"
+    rec["notes"] = f"{note}; {rec['notes']}" if rec.get("notes") else note
+    atomic_write_text(Path(path), json.dumps(rec, indent=1) + "\n")
+    return True
+
+
 def _foreign_result(workdir, f, settings_sha) -> bool:
     """True when the frame's run dir holds a result of another structure or QE protocol."""
     rec = _read_result(Path(workdir) / f.info["frame_id"] / "result.json")
@@ -412,13 +470,18 @@ def label(args) -> int:
         raise SystemExit(f"{args.slots} slots x {args.gpus_per_slot} GPUs > {args.node_devices}")
     workdir = Path(args.workdir).resolve()
     settings_sha = qe_settings_fingerprint(base_cfg)
-    todo = [
-        f
-        for f in frames
-        if not reusable_result(
-            workdir / f.info["frame_id"] / "result.json", structure_fingerprint(f), settings_sha
-        )
-    ]
+    todo, collapsed = [], []
+    for f in frames:
+        path = workdir / f.info["frame_id"] / "result.json"
+        sha = structure_fingerprint(f)
+        if reusable_result(path, sha, settings_sha):
+            continue
+        if collapsed_result(path, sha, settings_sha) or _classify_collapsed(
+            path, f, sha, settings_sha, base_cfg.fm_collapse
+        ):
+            collapsed.append(f.info["frame_id"])
+            continue
+        todo.append(f)
     if getattr(args, "refuse_stale", False):
         # A run directory belongs to one structure and one QE protocol: a result written for
         # another one is not overwritten (move the run to superseded/ first).
@@ -429,7 +492,8 @@ def label(args) -> int:
             return 2
     if args.limit is not None:
         todo = todo[: args.limit]
-    print(f"[label] {len(frames)} frames in range, {len(todo)} to run, {args.slots} slots")
+    print(f"[label] {len(frames)} frames in range, {len(todo)} to run, {args.slots} slots, "
+          f"{len(collapsed)} collapsed FM starts not rerun")  # fmt: skip
 
     def run(slot_frame):
         slot, f = slot_frame
@@ -468,6 +532,7 @@ def label(args) -> int:
             "kpts": list(kpts),
             "wall_time_sec": res.wall_time_sec,
             "notes": res.notes,
+            "stop_reason": res.stop_reason,
         }
         atomic_write_text(wd / "result.json", json.dumps(rec, indent=1) + "\n")
         print(f"[label] {fid} converged={res.converged} t={res.wall_time_sec:.0f}s", flush=True)
@@ -479,8 +544,10 @@ def label(args) -> int:
 
     with ThreadPoolExecutor(max_workers=args.slots) as pool:
         results = [r for rs in pool.map(worker, range(args.slots)) for r in rs]
-    failed = [r["frame_id"] for r in results if not r["converged"]]
-    print(f"[label] done: {len(results) - len(failed)} converged, failed: {failed}")
+    stopped = [r["frame_id"] for r in results if r.get("stop_reason")]
+    failed = [r["frame_id"] for r in results if not r["converged"] and not r.get("stop_reason")]
+    print(f"[label] done: {len(results) - len(failed) - len(stopped)} converged, "
+          f"collapsed FM starts (no label): {stopped}, failed: {failed}")  # fmt: skip
     return 1 if failed else 0
 
 
@@ -510,6 +577,7 @@ def collect(args) -> int:
 
     frames = read(args.structures, index=":", format="extxyz")
     out, missing, failed, stale, settings = [], [], [], [], set()
+    collapsed = []
     records = {}
     for f in frames:
         fid = f.info["frame_id"]
@@ -518,6 +586,13 @@ def collect(args) -> int:
             missing.append(fid)
             continue
         rec = _read_result(path)
+        if (
+            rec is not None
+            and rec.get("stop_reason")
+            and rec.get("structure_sha256") == structure_fingerprint(f)
+        ):
+            collapsed.append(fid)  # stopped on purpose (qe_fm_collapse): final, no label
+            continue
         if rec is None or not _complete(rec):
             failed.append(fid)
             continue
@@ -577,7 +652,14 @@ def collect(args) -> int:
     write(args.out, out, format="extxyz")
     print(
         json.dumps(
-            {"written": len(out), "missing": missing, "failed": failed, "stale": stale}, indent=1
+            {
+                "written": len(out),
+                "missing": missing,
+                "failed": failed,
+                "stale": stale,
+                "collapsed_fm_no_label": collapsed,
+            },
+            indent=1,
         )
     )
     return 0 if not (failed or stale) else 1

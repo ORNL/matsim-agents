@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 from ase.io import read as ase_read
 
-from matsim_agents.backends.dft import qe_checkpoint
+from matsim_agents.backends.dft import qe_checkpoint, qe_fm_collapse
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
 from matsim_agents.backends.dft.process import TIMEOUT_RETURN_CODE
 from matsim_agents.backends.dft.qe_relax import (
@@ -165,6 +165,10 @@ class QEBackend:
         # The checkpoint deadline is read from the environment pw.x is launched with.
         env = launch.environment()
         stdout_path = os.path.join(spec.work_dir, "pw.out")
+        # A ferromagnetic start is watched and stopped once its total moment has collapsed.
+        watch_fm = cfg.fm_collapse.enabled and qe_fm_collapse.is_ferromagnetic_start(
+            spec.magnetic_config
+        )
         result: DFTResult | None = None
         # One launch per checkpoint segment. A segment that stopped at checkpoint.segment_sec is
         # relaunched here, in the same job, from its saved state (qe_checkpoint.relaunch_in_place).
@@ -197,20 +201,31 @@ class QEBackend:
 
             t0 = time.time()
             timed_out = False
-            with open(stdout_path, "w") as logf:
-                try:
-                    proc = subprocess.run(
-                        argv,
-                        cwd=spec.work_dir,
-                        stdout=logf,
-                        stderr=subprocess.STDOUT,
-                        timeout=cfg.timeout_sec,
-                        check=False,
-                        env=env,
-                    )
-                    rc = proc.returncode
-                except subprocess.TimeoutExpired:
-                    rc, timed_out = TIMEOUT_RETURN_CODE, True
+            collapse = None
+            if watch_fm:
+                rc, timed_out, collapse = qe_fm_collapse.run_watched(
+                    argv,
+                    cwd=spec.work_dir,
+                    stdout_path=stdout_path,
+                    timeout_sec=cfg.timeout_sec,
+                    env=env,
+                    cfg=cfg.fm_collapse,
+                )
+            else:
+                with open(stdout_path, "w") as logf:
+                    try:
+                        proc = subprocess.run(
+                            argv,
+                            cwd=spec.work_dir,
+                            stdout=logf,
+                            stderr=subprocess.STDOUT,
+                            timeout=cfg.timeout_sec,
+                            check=False,
+                            env=env,
+                        )
+                        rc = proc.returncode
+                    except subprocess.TimeoutExpired:
+                        rc, timed_out = TIMEOUT_RETURN_CODE, True
             elapsed = time.time() - t0
 
             result = _parse_pw_out(
@@ -220,6 +235,11 @@ class QEBackend:
                 elapsed_sec=elapsed,
                 backend_name=self.name,
             )
+            if collapse is not None:
+                result.converged = False
+                result.stop_reason = qe_fm_collapse.STOP_REASON
+                note = collapse.note(cfg.fm_collapse)
+                result.notes = f"{note}; {result.notes}" if result.notes else note
             if plan is None:
                 return result
             status = qe_checkpoint.finish(plan, rc, timed_out=timed_out)
@@ -227,7 +247,7 @@ class QEBackend:
                 result.converged = False
             note = qe_checkpoint.status_note(plan, status)
             result.notes = f"{result.notes}; {note}" if result.notes else note
-            if not qe_checkpoint.relaunch_in_place(plan, status):
+            if collapse is not None or not qe_checkpoint.relaunch_in_place(plan, status):
                 return result
 
 

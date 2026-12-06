@@ -19,6 +19,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from matsim_agents.backends.dft.qe_checkpoint import QECheckpointConfig
+from matsim_agents.backends.dft.qe_fm_collapse import FMCollapseConfig
 
 # Placement settings that moved to the ``resources:`` plan (docs/resource-dispatch.md).
 _MOVED_TO_RESOURCES = {
@@ -164,6 +165,8 @@ class QEBackendConfig(BaseModel):
     timeout_sec: int = 7200
     # Stop pw.x cleanly before the timeout / job end and resume it on rerun (qe_checkpoint).
     checkpoint: QECheckpointConfig = Field(default_factory=QECheckpointConfig)
+    # Stop a ferromagnetic start whose total moment collapsed (qe_fm_collapse); no label.
+    fm_collapse: FMCollapseConfig = Field(default_factory=FMCollapseConfig)
 
     @model_validator(mode="after")
     def _check_hubbard(self) -> QEBackendConfig:

@@ -79,6 +79,21 @@ finely than 4×4×4 on 54 atoms.
   element with the same start into one atomic type (`backends/dft/qe_magnetic.py`).
 - The pilot checks that AFM starts stay AFM.
 - Each magnetic state is a separate calculation in its own directory (section 3).
+- A ferromagnetic start (every nonzero start of one sign: FM and the Cr-free FM screen; not
+  AFM, random-sign or DLM starts) is watched while `pw.x` runs
+  (`backends/dft/qe_fm_collapse.py`, `dft.qe.fm_collapse`). Once `|total magnetization|` is at
+  most 0.1 µB per cell on each of 20 consecutive SCF iterations, from iteration 40 on, the run is
+  stopped and recorded with `stop_reason: fm_collapsed`. It gives no label and is never rerun;
+  `collect` lists it under `collapsed_fm_no_label`, and the 0-I relaxation does not wait for it.
+  The reason: bcc Cr has no stable ferromagnetic state (it orders as an antiferromagnet or
+  spin-density wave; Fawcett, Rev. Mod. Phys. 60, 209, 1988). An FM start in a Cr-rich cell
+  therefore ends nonmagnetic, which repeats the NM label. In a rattled or disordered cell it can
+  also wander among weak-moment states without converging. In round 0, 20 FM runs stopped at
+  `electron_maxstep` 300 after 8–10 h each. No DFT setting or tolerance changes. The threshold is
+  per cell, so a dilute moment of about 1 µB (Cr in Ta53Cr1) is kept. On the round-0 output the
+  rule stops all 20 non-converging FM runs, at iterations 67–107, and none of the runs that keep
+  a moment. `label` also marks an existing unconverged FM result whose `pw.out` already shows the
+  collapse, instead of rerunning it.
 
 ### Formation-energy references
 HydraGNN is fine-tuned on formation energies `E_QE − Σ n_Z ε_Z`
@@ -1062,3 +1077,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-06 | DLM spin-flip time for HydraGNN MD set to 5 fs (`md.dlm_spin_flip_fs`), from Steneteg et al. (PRB 85, 144404, 2012; 5–100 fs scanned, plateau at short times), Mozafari et al. (PRB 94, 054111, 2016) and AbdulHameed and Beeler (Comput. Mater. Sci., 2025), who use 5 fs. Ordered runs at ≤ 311 K (bcc-Cr T_N), DLM above it; no run temperature is near 311 K (user: decide from the literature and document) |
 | 2026-12-06 | Second QE start (`magnetism.second_start_qe_magnetization`, opt-in, not set for round 1): 0.30 (about 4.2 µB, near the largest physical Cr moment, batch-3 upper value) next to the campaign's 0.10; the lower-energy converged run is the label. DLM-MD frames are labelled in their sampled pattern first (user: choose the two starting sizes) |
 | 2026-12-06 | Every fine-tune of this campaign uses the moment-size-head model (variant magnetic = 2; training sets built with `--moment-head`); the magnetic-0 control stays, variant 1 is not used. Active-learning fine-tunes use `examples/mlip/hydragnn-walloy-moment-head.yaml` (user's decision) |
+| 2026-12-06 | Collapsed ferromagnetic starts are stopped and give no label (`dft.qe.fm_collapse`: \|total magnetization\| ≤ 0.1 µB/cell on 20 consecutive SCF iterations from iteration 40). Round 0 had 20 Cr-rich FM runs that never converged (8–10 h each, 300 iterations); bcc Cr has no stable FM state (Fawcett 1988). No DFT tolerance changed; settings fingerprint unchanged (user: apply the recommended fix) |

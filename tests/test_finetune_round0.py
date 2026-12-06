@@ -322,6 +322,52 @@ def test_relax_refuses_a_relaxation_of_another_start_frame_or_protocol(tmp_path,
         assert not r0.relax_record_matches({**good, key: "other"}, ground, frames[-1], sha)
 
 
+def test_relax_does_not_wait_for_a_collapsed_fm_start(tmp_path, monkeypatch, capsys):
+    from ase.build import bulk
+    from ase.io import write
+
+    from matsim_agents.backends.dft import qe_relax
+    from matsim_agents.backends.dft.config import QEBackendConfig
+    from matsim_agents.backends.dft.qe_fm_collapse import STOP_REASON
+    from matsim_agents.core.yamlio import load_yaml_mapping
+
+    monkeypatch.setattr(qe_relax, "run_pw", lambda *a, **k: None)
+    round_dir = tmp_path / "round-0"
+    cands = dict(r0.relax_targets())["W27Cr27-sqs01"]
+    frames = []
+    for i, fid in enumerate(cands):
+        a = bulk("W", "bcc", a=3.2 + 0.01 * i, cubic=True)
+        a.info.update(frame_id=fid, mag=fid.rsplit("-", 1)[1], kpts=" ".join(map(str, r0.KPTS)))
+        frames.append(a)
+    round_dir.mkdir()
+    write(round_dir / "structures.extxyz", frames, format="extxyz")
+    qe_yaml = _qe_yaml(tmp_path)
+    cfg = QEBackendConfig(**load_yaml_mapping(qe_yaml)).model_copy(update={"kpts": r0.KPTS})
+    sha = nq.qe_settings_fingerprint(cfg)
+    for i, a in enumerate(frames):
+        d = round_dir / "runs" / a.info["frame_id"]
+        d.mkdir(parents=True)
+        rec = {
+            "converged": True,
+            "energy_eV": -1.0 - i,
+            "forces_eV_per_A": [[0.0] * 3] * len(a),
+            "stress_eV_per_A3": [0.0] * 6,
+            "structure_sha256": nq.structure_fingerprint(a),
+            "qe_settings_sha256": sha,
+        }
+        if a.info["mag"] == "fm":
+            rec = {**rec, "converged": False, "energy_eV": None, "stop_reason": STOP_REASON}
+        (d / "result.json").write_text(json.dumps(rec))
+    # a stale relaxation of the ground (afm) makes relax stop after selecting the targets
+    relax_dir = round_dir / "runs" / cands[-1].replace("-eq-", "-relax-")
+    relax_dir.mkdir()
+    (relax_dir / "result.json").write_text(json.dumps({"from_frame": "other"}))
+    args = argparse.Namespace(round_dir=str(round_dir), qe_config=str(qe_yaml), shard=None)
+    assert r0.relax(args) == 2
+    out = capsys.readouterr().out
+    assert "[relax] 1 ready," in out and "W27Cr27-sqs01'" not in out.split("refusing")[0]
+
+
 def test_smoke_frames_label_and_collect(tmp_path, fake_qe):
     from ase.io import read
 
