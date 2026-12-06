@@ -27,6 +27,7 @@ from matsim_agents.backends.dft.config import DFTConfig
 from matsim_agents.backends.dft.qe_neb import QENebConfig
 from matsim_agents.backends.mlip.config import MLIPBackendConfig, MLIPConfig
 from matsim_agents.execution.placement import ResourcePlan
+from matsim_agents.science.magnetism.config import ZERO_TOLERANCE
 from matsim_agents.science.magnetism.survey import MagneticSurvey
 from matsim_agents.science.neb.contracts import NebTransition
 
@@ -598,7 +599,7 @@ class ALMagnetismConfig(BaseModel):
     )
     second_start_qe_magnetization: float | None = Field(
         None,
-        gt=0,
+        gt=ZERO_TOLERANCE,
         le=1,
         allow_inf_nan=False,
         description=(

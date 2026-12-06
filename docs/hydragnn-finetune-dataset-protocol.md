@@ -804,7 +804,9 @@ DLM labels do. Positions and velocities are kept, and so is the thermostat noise
 the run started from, and with the moment-size head only the signs enter the model. Sampled frames
 carry the pattern they were evaluated at. The AL expansion labels each such frame first in that
 pattern (`<id>-md-dlm`, QE started from ±0.10 with the sampled signs), then in the requested
-states. The option needs `magnetism` in the AL config. The basis:
+states. A requested state with the same QE start (e.g. the AFM order) is not run twice: the label
+carries both ids in `magnetic_state_tags`. Moments on an element without a QE start in
+`magnetism.survey.elements` are refused. The option needs `magnetism` in the AL config. The basis:
 
 - Steneteg, Alling and Abrikosov (PRB **85**, 144404, 2012), who introduced the method, scanned
   the spin-flip time from 5 to 100 fs in paramagnetic CrN. The potential energy has a plateau at
@@ -839,8 +841,8 @@ spin-polarized label (FM, AFM, DLM patterns, the `md-dlm` frames) is run a secon
 same state, with the same signs, from |starting_magnetization| 0.30 instead of 0.10. Of the two
 converged runs the lower-energy one is the label. Both runs are the same collinear state, so the
 lower SCF energy is the better solution. The kept frame records both energies
-(`magnetic_start_energies_eV`) and which start it is (`magnetic_start_kept`). If only one start
-converged, it is the label. The choice of pair:
+(`magnetic_start_energies_eV`) and which start it is (`magnetic_start_kept`). Only usable runs compete:
+finite energy and forces and one moment per site. If only one start is usable, it is the label. The choice of pair:
 
 - 0.10 (about 1.4 µB per Cr site) is the campaign start, as in round 0.
 - 0.30 (about 4.2 µB) is near the largest physically possible Cr moment. It is also the upper value

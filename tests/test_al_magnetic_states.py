@@ -524,7 +524,13 @@ def test_second_start_runs_each_polarized_state_twice_and_keeps_the_lower_energy
 
     def frame(cid, energy):
         atoms = by_id[cid].atoms.copy()
-        return SimpleNamespace(atoms=atoms, energy_eV=energy, source_work_dir=f"/x/{cid}")
+        return SimpleNamespace(
+            atoms=atoms,
+            energy_eV=energy,
+            forces_eV_per_A=np.zeros((len(atoms), 3)),
+            magmoms_muB=np.zeros(len(atoms)),
+            source_work_dir=f"/x/{cid}",
+        )
 
     frames = [
         frame("c0-nonmagnetic", -1.0),
@@ -544,3 +550,46 @@ def test_second_start_runs_each_polarized_state_twice_and_keeps_the_lower_energy
     }
     assert kept[2].atoms.info["magnetic_start_kept"] == "c0-antiferromagnetic"
     assert "magnetic_start_kept" not in kept[0].atoms.info
+
+    # A lower energy without usable moments does not win; both finite energies are recorded.
+    broken = frame("c0-ferromagnetic-start2", -9.0)
+    broken.magmoms_muB = np.zeros(2)
+    kept = keep_lower_energy_starts([frame("c0-ferromagnetic", -2.0), broken], out)
+    assert [f.source_work_dir for f in kept] == ["/x/c0-ferromagnetic"]
+    assert kept[0].atoms.info["magnetic_start_energies_eV"] == {
+        "c0-ferromagnetic": -2.0,
+        "c0-ferromagnetic-start2": -9.0,
+    }
+
+
+def test_a_tiny_second_start_is_refused_at_load():
+    with pytest.raises(ValidationError):
+        ALMagnetismConfig(
+            survey=SURVEY,
+            states=ALL_STATES,
+            nn_cutoff_A=bcc_nn_cutoff(A),
+            second_start_qe_magnetization=1e-10,
+        )
+
+
+def test_md_dlm_moments_on_an_unsurveyed_element_are_refused():
+    cand, signs = _md_dlm_candidate()
+    m = cand.atoms.get_initial_magnetic_moments()
+    m[np.flatnonzero(signs == 0)[0]] = 0.2  # a W site with a moment, W not in the survey
+    cand.atoms.set_initial_magnetic_moments(m)
+    with pytest.raises(ValueError, match=r"\['W'\].*magnetism.survey.elements"):
+        expand_magnetic_states([cand], _cfg())
+
+
+def test_md_dlm_pattern_matching_a_requested_state_is_run_once():
+    atoms = _cell(["Cr", "Cr", "W", "W"])
+    afm = [c for c in expand_magnetic_states([Candidate("a", atoms.copy())], _cfg())][-1]
+    m = afm.atoms.get_initial_magnetic_moments() * 0.7  # same signs, MD sizes
+    atoms.set_initial_magnetic_moments(m)
+    out = expand_magnetic_states(
+        [Candidate("md1", atoms, metadata={"dlm_spin_flip_fs": 5.0})], _cfg()
+    )
+    ids = [c.candidate_id for c in out]
+    assert ids == ["md1-nonmagnetic", "md1-ferromagnetic", "md1-antiferromagnetic"]
+    assert out[-1].metadata["magnetic_state_tags"] == ["md1-antiferromagnetic", "md1-md-dlm"]
+    assert out[-1].metadata["magnetic_md_dlm_pattern"]
