@@ -593,10 +593,8 @@ and 463387 (0.05 and 0.30) were still running, and only rat03 FM was missing fro
 - 0.020 Ry is ruled out on energy, stress and forces.
 - Between 0.005 and 0.010, energy agrees within 1 meV/atom. Two values exceed the tolerances: the
   V₂ stress (0.15 GPa against 0.1) and the Cr54 force (12.4 meV/Å max against 5).
-- These runs use coarser k sampling than production. n·L (mesh × cell edge) is 34.2 Å (Cr) to
-  39.8 Å (Ta) for the 2-atom cells at 12×12×12 (V 36.0, Mo 38.0, W 38.2, Hf hcp 38.4 in-plane and
-  60.8 along c), and 34.2 Å for Cr54 at 4×4×4 (L 8.538 Å). At the production 6×6×6 mesh the same
-  Cr54 cell has n·L 51.2 Å (56.9 Å for the 54-atom W cell). At a fixed mesh, the difference
+- These runs are not at production k-points: the 2-atom cells used 12×12×12 and Cr54 used
+  4×4×4, while every 54-atom production frame uses 6×6×6. At a fixed mesh, the difference
   between two smearings includes k-sampling error
   that the larger smearing hides. These numbers therefore do not measure the smearing error at
   the production meshes.
