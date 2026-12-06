@@ -217,6 +217,22 @@ def test_label_passes_the_magnetic_start_and_collect_keeps_the_moments(tmp_path,
     np.testing.assert_allclose(labelled_moments(got[nm]), 0.0)
 
 
+def test_collect_fails_spin_polarized_frames_without_moments(tmp_path, fake_qe, capsys):
+    from ase.io import read
+
+    structures, frames = _frames(tmp_path)
+    assert nq.label(_args(tmp_path, structures)) == 0
+    nm, afm = (f.info["frame_id"] for f in frames)
+    path = tmp_path / "runs" / afm / "result.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "magmoms_muB": None}))
+    out = tmp_path / "labelled.extxyz"
+    argv = ["collect", "--structures", str(structures), "--workdir", str(tmp_path / "runs")]
+    capsys.readouterr()
+    assert nq.main([*argv, "--out", str(out)]) == 1
+    assert json.loads(capsys.readouterr().out)["failed"] == [afm]
+    assert [a.info["frame_id"] for a in read(out, index=":")] == [nm]
+
+
 def test_frames_file_selects_and_rejects_unknown_ids(tmp_path, fake_qe):
     structures, frames = _frames(tmp_path)
     ids = tmp_path / "ids.txt"
@@ -249,6 +265,61 @@ def test_relax_targets_cover_the_15_equiatomic_binaries():
         "r0-bin-W27Mo27-sqs01-eq-nm",
         "r0-bin-W27Mo27-sqs01-eq-fm",
     ]
+
+
+def test_relax_refuses_a_relaxation_of_another_start_frame_or_protocol(tmp_path, monkeypatch):
+    from ase.build import bulk
+    from ase.io import write
+
+    from matsim_agents.backends.dft import qe_relax
+
+    calls = []
+    monkeypatch.setattr(qe_relax, "run_pw", lambda *a, **k: calls.append(a))
+    round_dir = tmp_path / "round-0"
+    cands = dict(r0.relax_targets())["W27Cr27-sqs01"]
+    frames = []
+    for i, fid in enumerate(cands):
+        a = bulk("W", "bcc", a=3.2 + 0.01 * i, cubic=True)
+        a.info.update(frame_id=fid, mag=fid.rsplit("-", 1)[1], kpts=" ".join(map(str, r0.KPTS)))
+        frames.append(a)
+    round_dir.mkdir()
+    write(round_dir / "structures.extxyz", frames, format="extxyz")
+    qe_yaml = _qe_yaml(tmp_path)
+    from matsim_agents.backends.dft.config import QEBackendConfig
+    from matsim_agents.core.yamlio import load_yaml_mapping
+
+    cfg = QEBackendConfig(**load_yaml_mapping(qe_yaml)).model_copy(update={"kpts": r0.KPTS})
+    sha = nq.qe_settings_fingerprint(cfg)
+    for i, a in enumerate(frames):
+        d = round_dir / "runs" / a.info["frame_id"]
+        d.mkdir(parents=True)
+        rec = {
+            "converged": True,
+            "energy_eV": -1.0 - i,
+            "forces_eV_per_A": [[0.0] * 3] * len(a),
+            "stress_eV_per_A3": [0.0] * 6,
+            "structure_sha256": nq.structure_fingerprint(a),
+            "qe_settings_sha256": sha,
+        }
+        (d / "result.json").write_text(json.dumps(rec))
+    ground = cands[-1]
+    good = {
+        "converged": True,
+        "from_frame": ground,
+        "start_structure_sha256": nq.structure_fingerprint(frames[-1]),
+        "qe_settings_sha256": sha,
+    }
+    assert r0.relax_record_matches(good, ground, frames[-1], sha)
+    relax_dir = round_dir / "runs" / ground.replace("-eq-", "-relax-")
+    relax_dir.mkdir()
+    stale = {**good, "qe_settings_sha256": "old protocol"}
+    (relax_dir / "result.json").write_text(json.dumps(stale))
+    args = argparse.Namespace(round_dir=str(round_dir), qe_config=str(qe_yaml), shard=None)
+    assert r0.relax(args) == 2
+    assert calls == []
+    assert json.loads((relax_dir / "result.json").read_text()) == stale
+    for key in ("from_frame", "start_structure_sha256"):
+        assert not r0.relax_record_matches({**good, key: "other"}, ground, frames[-1], sha)
 
 
 def test_smoke_frames_label_and_collect(tmp_path, fake_qe):

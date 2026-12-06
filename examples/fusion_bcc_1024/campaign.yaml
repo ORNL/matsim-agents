@@ -56,13 +56,19 @@ qe:
   #     degauss 0.010 are provisional and NOT shown converged.
   #  3. Numerically qualified production values: none yet. Every protocol in
   #     deployments/common/qe-protocols.yaml is unqualified.
-  # Fixed by decision (2026-12-04): 100/1200 Ry, mv 0.010 Ry and 3x3x3 on the 1,024-atom cell are the
-  # campaign settings. They are not scanned further. The MLIP labels use the same cutoff and smearing
-  # (docs/hydragnn-stress-and-phonons.md).
+  # Fixed by decision (2026-12-04): 100/1200 Ry, mv 0.010 Ry and 3x3x3 on the 1,024-atom cell.
+  # Superseded by owner decision (2026-12-05) for every campaign calculation, labels included:
+  #   cutoff 180/2160 Ry. On 2-atom cells at 12x12x12, 140/1680 - 100/1200 was -1.1 to -5.4
+  #     meV/atom (spread 4.3) and up to 0.18 GPa, above the 1 meV/atom and 0.1 GPa criteria.
+  #   k-points: at least the density of 6x6x6 on the 54-site cell (k-spacing <= 0.1105 2pi/A, W at a = 3.16 A). On a
+  #     six-element 54-site SQS, 4x4x4 differed from 8x8x8 by 16.6 meV/A in force (6x6x6: 4.1).
+  #     3x3x3 here is spacing 0.083, denser than that, so it stays.
+  # Evidence: docs/hydragnn-finetune-dataset-protocol.md, "Round-0 k-point and cutoff checks".
+  # mv 0.010 Ry stays until the smearing scan reports.
   # The former 51/650 Ry sat below the Os wfc recommendation and is diagnostic-only; the former
   # 60/720 Ry, 2x2x2, degauss 0.02, conv_thr 1e-6 pre-dated the scans.
-  ecutwfc_ry: 100.0
-  ecutrho_ry: 1200.0
+  ecutwfc_ry: 180.0
+  ecutrho_ry: 2160.0
   smearing: mv
   degauss_ry: 0.010
   kpts: [3, 3, 3]

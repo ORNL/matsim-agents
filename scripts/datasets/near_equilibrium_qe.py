@@ -59,6 +59,8 @@ from pathlib import Path
 
 import numpy as np
 
+from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY
+
 VOIGT = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)]
 EOS_STRAINS = (-0.04, -0.03, -0.02, -0.01, -0.005, 0.0, 0.005, 0.01, 0.02, 0.03, 0.04)
 ELASTIC_AMPS = (-0.01, -0.005, 0.005, 0.01)
@@ -67,7 +69,7 @@ RATTLE_VOLUME_STRAINS = (-0.01, 0.0, 0.01)
 RATTLE_SIGMAS = (0.02, 0.05, 0.10)
 KREF_FAMILY = "kref"  # unit cells for the k-point correction of the rattled supercells
 # Per-atom QE starting_magnetization of a spin-polarized frame (absent or all zero: NM).
-START_MAG_ARRAY = "qe_start_mag"
+START_MAG_ARRAY = STARTING_MOMENTS_ARRAY
 
 
 def _strained(atoms, eps):
@@ -559,8 +561,14 @@ def collect(args) -> int:
             results["magmoms"] = np.asarray(rec["magmoms_muB"], dtype=float)
         elif _start_magnetization(f) is None:
             results["magmoms"] = np.zeros(len(a))
+        else:
+            failed.append(fid)  # spin-polarized run whose site moments were not parsed
+            continue
         a.calc = SinglePointCalculator(a, **results)
         a.info["dft_backend"] = "qe"
+        # The settings fingerprint becomes the dataset's DFT method signature
+        # (scripts/datasets/finetune_training_set.py).
+        a.info["qe_settings_sha256"] = rec["qe_settings_sha256"]
         out.append(a)
     if len(settings) > 1:
         error = {"error": "results use different QE settings", "settings": sorted(settings)}

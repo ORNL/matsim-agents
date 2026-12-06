@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from matsim_agents.backends.dft.qe_checkpoint import QECheckpointConfig
 from matsim_agents.backends.mlip.config import MLIPConfig
@@ -97,10 +97,21 @@ class DFTBackendConfig(BaseModel):
     checkpoint: QECheckpointConfig = Field(
         default_factory=QECheckpointConfig,
         description=(
-            "QE only: stop pw.x cleanly before timeout_sec or the job end and continue the "
-            "relaxation when the same run directory is relaxed again."
+            "Must stay disabled: each relaxation writes a new run directory, so a pw.x run "
+            "stopped at its checkpoint could not be resumed."
         ),
     )
+
+    @field_validator("checkpoint")
+    @classmethod
+    def _checkpoint_not_resumable(cls, value: QECheckpointConfig) -> QECheckpointConfig:
+        if value.enabled:
+            raise ValueError(
+                "QE checkpointing is not supported in the relaxation workflow: every run "
+                "creates a new run directory, so a stopped pw.x segment cannot be resumed"
+            )
+        return value
+
     launch: ProcessLaunch | None = Field(
         None,
         description=(
@@ -452,11 +463,6 @@ def _dft_stage(
         converged=result.converged,
         failure_reason=None
         if result.converged
-        else (
-            "QE stopped at max_seconds before the job end; rerun the same run directory to "
-            "resume from its checkpoint"
-        )
-        if result.checkpoint_status == "stopped"
         else _not_converged("QE", result.return_code, stdout, result.scf_iterations_total > 0),
         return_code=result.return_code,
         scf_converged=_qe_scf_converged(stdout),

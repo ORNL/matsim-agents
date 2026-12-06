@@ -35,10 +35,12 @@ from typing import Annotated, Any, ClassVar, Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from matsim_agents.backends.mlip.hydragnn_magnetic import (
+    DEFAULT_HEAD_HIDDEN_DIM,
     DEFAULT_HIDDEN_DIM,
     DEFAULT_INDUCED_TOLERANCE,
     DEFAULT_MOMENT_SCALE,
     DEFAULT_NUM_RADIAL,
+    DEFAULT_SIGN_THRESHOLD,
 )
 
 UMATask = Literal["omat", "omol", "oc20", "odac", "omc"]
@@ -330,8 +332,28 @@ class HydraGNNMagneticFineTune(BaseModel):
         ge=0,
         description="Largest DFT moment (muB) allowed on an element not declared magnetizable.",
     )
+    moment_head: bool = Field(
+        False,
+        description=(
+            "Predict the moment sizes from the sign pattern and the local environment "
+            "(multi-task HydraGNN, Lupo Pasini et al. 2022); requests then set only directions."
+        ),
+    )
+    head_hidden_dim: int = Field(DEFAULT_HEAD_HIDDEN_DIM, ge=1)
+    sign_threshold: float = Field(
+        DEFAULT_SIGN_THRESHOLD,
+        ge=0,
+        description="DFT moment (muB) from which a converged sign overrides the starting sign.",
+    )
+    moment_size_weight: float = Field(1.0, gt=0, description="Moment-size loss weight per muB^2.")
 
     def fine_tune_args(self) -> list[str]:
+        head = [
+            "--magnetic-moment-head",
+            "--magnetic-head-hidden-dim", str(self.head_hidden_dim),
+            "--magnetic-sign-threshold", str(self.sign_threshold),
+            "--moment-size-weight", str(self.moment_size_weight),
+        ] if self.moment_head else []  # fmt: skip
         return [
             "--magnetic-cutoff", str(self.cutoff),
             "--magnetic-elements", *self.magnetizable_elements,
@@ -339,6 +361,7 @@ class HydraGNNMagneticFineTune(BaseModel):
             "--magnetic-hidden-dim", str(self.hidden_dim),
             "--magnetic-moment-scale", str(self.moment_scale),
             "--magnetic-induced-tolerance", str(self.induced_moment_tolerance),
+            *head,
         ]  # fmt: skip
 
 

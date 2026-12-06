@@ -43,7 +43,7 @@ The jobs that were producing the last two were cancelled on 2026-12-05.
 | Hubbard U | none |
 | ecutwfc / ecutrho | 100 / 1200 Ry |
 | Occupations | smearing, Marzari–Vanderbilt, degauss 0.01 Ry |
-| SCF | conv_thr 1e-9 Ry, mixing_beta 0.3, electron_maxstep 200 |
+| SCF | conv_thr 1e-9 Ry, mixing_beta 0.3, electron_maxstep 300 (200 in round-0 jobs at d993d883 and in the checks) |
 | k-points | **4×4×4 Monkhorst–Pack on every cell**, with no correction of any kind. H₂ and He gas references: Γ point in a 10 Å box |
 | Cell size | 54 sites (3×3×3 conventional BCC) unless stated; elements are also run as 54-site cells so all frames have the same k-point sampling; round 2-A (planned) uses 128-atom cells |
 | Labels | total energy, forces, stress, per-site magnetic moments, each used as computed |
@@ -89,6 +89,10 @@ HydraGNN is fine-tuned on formation energies `E_QE − Σ n_Z ε_Z`
 - BCC Hf is also computed.
 
 All references are computed in set 0-A with exactly the settings above.
+`scripts/datasets/finetune_training_set.py` does not assume this list: it takes, per element,
+the lowest-energy structure and magnetic state among the 0-A `eq`/`eos-*` frames (the
+Birch–Murnaghan minimum when at least 5 volumes are labelled, else the lowest frame). It writes
+every candidate to `references/audit.json`, so a different ground state shows up there.
 
 ### Lattice constants used to build cells
 - The cells use PBE constants from `scripts/datasets/validation_sets.py:A_PBE`, mixed by Vegard's law.
@@ -273,18 +277,37 @@ Per round:
    - Then the round's sets are submitted as sharded jobs, after approval.
    - Each job's sbatch script and log go to `round-N/jobs/`.
 3. **Collect:** run `collect` over `round-N/runs/`, which gives the training frames with energy,
-   forces, stress and `magmoms`.
-4. **Fine-tune:**
-   - `finetune_hydragnn_newhead` from branch-7 (`newhead.json` with `head_index: 7`).
-   - Magnetic inputs on.
-   - Formation-energy labels.
-   - Per-atom energy, force and stress loss.
-   - Trained on all rounds so far.
-5. **Check:**
+   forces, stress, `magmoms` and the `qe_settings_sha256` of the settings they were computed with.
+4. **Training set:** `scripts/datasets/finetune_training_set.py build --round
+   round-N/labelled.extxyz round-N/manifest.json` (once per round so far)
+   `[--validation-sets …] [--moment-head] --out training/ft<N>`. With `--moment-head` the duplicate
+   key includes the starting moment directions, so an FM/AFM start that collapsed to zero is kept
+   as a sample beside the NM label of the same geometry. The fine-tune job refuses magnetic
+   variant 2 on a set built without it. Labels in both splits are kept in validation only.
+   It writes:
+   - `train.extxyz` and `validation.extxyz`, each with a dataset sidecar whose method signature
+     is the shared `qe_settings_sha256` (mixed settings are refused);
+   - the elemental reference manifest (`references/`);
+   - `physics-reference.yaml` and `eval-crystals.txt`: the references' QE `a`, `c/a` and `B`, and
+     the `mlip_physics_eval.py` crystal specs in the same magnetic state (Cr `afm=M`).
+5. **Fine-tune:** `deployments/lux/jobs/job-hydragnn-formation-ft-lux.sh` with
+   `FT_DATA=training/ft<N>`:
+   - `finetune_hydragnn_newhead` from branch-7 (`newhead.json` with `head_index: 7`);
+   - formation-energy labels, node-sum readout, energy, force and stress loss;
+   - variants `name:stress_weight:magnetic`. Magnetic 1 adds the moment inputs
+     (`FT_MAGNETIC_ELEMENTS`, cutoff 4.5 Å), and 0 is the control without them;
+   - `FT_DRY_RUN=1` runs one forward and loss per variant first;
+   - trained on all rounds so far.
+6. **Check:**
    - After round 0: the entry check.
    - After round 1: the held-out higher-order check.
    - After round 2: the full qualification gate.
    - Results are written to the round's README and to this document's history.
+   - The job evaluates each model with `mlip_physics_eval.py` on `eval-crystals.txt`, against both
+     `pbe.yaml` and the round's QE `physics-reference.yaml`. Magnetic variants are gated with
+     `benchmarks/refractory_physics/gate-magnetic.yaml`: Cr is evaluated AFM, so its PBE B and
+     C_ij (AFM values) are gated, and its NM PBE lattice constant is not. The other variants are
+     gated with `gate.yaml`.
 
 ## 5. Calculations per round
 
@@ -388,6 +411,171 @@ energies equal to within 0.5 µeV. This is likely the 4×4×4 mesh of the 2-atom
 pilot's Cr54 FM and AFM frames, whose k-spacing equals 12×12×12 on Cr₂, decide whether the
 magnetic states survive at the round's settings.
 
+#### Round-0 k-point and cutoff checks (in progress, 2026-12-05)
+
+The checks use the round-0 settings and code (d993d883, worktree `matsim-agents-checks`). The
+scripts are in `scripts/datasets/round0_checks/`. Run directory:
+`runs/hydragnn-finetune-WTaCrVHfMo-k444/checks/`. The comparison is written by
+`compare_checks.py <checks dir>` to `checks/compare.json`. The numbers below were read from that
+file and from the `pw.out` files while 462921 and 462924 were still running. Every value marked
+pending has not been measured yet.
+
+**Pseudopotentials.** On Lux, all ten UPF files in `pslibrary-1.0.0-pbe-paw` match
+`SHA256SUMS`. The suggested minimum cutoffs in the UPF headers are the following (Ry):
+
+| | W | Ta | Cr | V | Hf | Mo | Re | Os | H | He |
+|---|---|---|---|---|---|---|---|---|---|---|
+| wfc | 50 | 43 | 48 | 48 | 46 | 49 | 51 | 54 | 46 | 46 |
+| rho | 475 | 264 | 457 | 645 | 264 | 306 | 274 | 268 | 221 | 203 |
+
+100/1200 Ry clears all of them. In a cutoff scan, 60 Ry at density ratio 8 or 10 (480 or
+600 Ry) and 80 Ry at ratio 8 (640 Ry) are below the V density minimum. Those points must not be
+run.
+
+**Cutoff, 140/1680 against 100/1200 Ry.** Two-atom element cells at 12×12×12, which is the
+sampling of a 54-site cell at 4×4×4.
+
+| Element | E(140) − E(100), meV/atom | max \|Δσ\|, GPa |
+|---|---|---|
+| W | −1.06 | 0.005 |
+| Ta | −2.87 | 0.007 |
+| Hf (hcp) | −3.36 | 0.026 |
+| Mo | −4.23 | 0.178 |
+| V | −4.82 | 0.166 |
+| Cr (AFM, ±0.904 µB at both cutoffs) | −5.40 | 0.117 |
+
+- The spread of the element offsets is 4.34 meV/atom. A shift common to all frames cancels in
+  labels computed at one cutoff; the spread does not. It enters mixing and formation energies,
+  scaled by the composition.
+- What actually reaches a formation-energy label (alloy offset minus the composition-weighted
+  element offsets) is pending: it needs the W27Mo27 and six-element SQS frames at 140/1680.
+- Forces are zero by symmetry in these cells, so the force effect of the cutoff is also pending
+  on the two alloy frames.
+- Against the directive's proposed tolerances (1 meV/atom and 0.1 GPa against a denser
+  reference; not yet approved): energy passes only for W, and stress fails for Mo, V and Cr.
+- **User, 2026-12-05: "we cannot compromise the accuracy".** The tolerances are not relaxed to fit
+  100/1200. If the alloy frames confirm the element result, the label cutoff is raised.
+- 140/1680 has only been compared with 100/1200. Whether 140/1680 itself meets the tolerances is
+  not known: that needs a denser reference (for example 180/2160) on the same cells. The
+  replacement cutoff is chosen from that scan, not assumed.
+
+**k-points, 4×4×4 and 6×6×6 against 8×8×8 (54 sites).**
+- Converged so far:
+  - W27Mo27 NM at 8×8×8 (35 SCF iterations);
+  - the six-element SQS NM at 8×8×8 (92);
+  - Cr54 rattled AFM at 4×4×4 (150) and 6×6×6 (118).
+- Still running: Cr54 at 8×8×8, the reference for both Cr frames, and the SQS at 4×4×4 and
+  6×6×6.
+- The 6×6×6 W27Mo27 point is job 462540.
+- First differences against 8×8×8 (2026-12-05 19:20 EST, 100/1200, degauss 0.010):
+
+  | System | Mesh | ΔE (meV/atom) | ΔF max (meV/Å) | ΔF RMS (meV/Å) | Δσ max (GPa) |
+  |---|---|---|---|---|---|
+  | W9Ta9Cr9V9Hf9Mo9 SQS NM | 4×4×4 | 0.78 | 16.6 | 6.1 | 0.048 |
+  | W9Ta9Cr9V9Hf9Mo9 SQS NM | 6×6×6 | 0.03 | 4.1 | 1.3 | 0.035 |
+  | W27Mo27 NM | 6×6×6 | 1.12 | 3.4 | 1.3 | 0.017 |
+
+  - The SQS force RMS at 8×8×8 is 741 meV/Å: the frame sits on ideal bcc sites and is not
+    relaxed.
+  - At 4×4×4 the six-element SQS fails the 5 meV/Å force rule, on both the max and the RMS
+    difference. 6×6×6 passes it.
+  - The SQS energy and stress at 4×4×4 are within 1 meV/atom and 0.1 GPa.
+  - Wall time on one node: SQS 4×4×4 25 min, 6×6×6 51 min, 8×8×8 106 min.
+  - Still running: W27Mo27 at 4×4×4, and Cr54 at 8×8×8 (the reference for both Cr54 meshes;
+    its SCF is slow).
+  - Changing the round-0 mesh (4×4×4 to 6×6×6, roughly 2–3× the label cost) is the owner's
+    decision. Round 0 stays on hold.
+- `compare_checks.py` before 2026-12-05 19:20 EST compared every mesh with 8×8×8 against itself
+  (a leftover loop variable), giving zeros. No numbers from it were recorded; fixed in the same
+  commit as this table.
+
+**SCF behaviour seen in the checks.**
+- The Cr54 AFM frames need 118–150 SCF iterations at `mixing_beta` 0.3. 150 is close to the
+  200-step limit. The accuracy plateaus near 1e-3 Ry for several tens of iterations before
+  falling.
+- The moments hold at about 0.88 µB per Cr with near-zero net moment.
+- Cr54 at 8×8×8 takes about 140 s per iteration on 8 GPUs.
+
+**Job history.**
+- The 100/1200 element job 462923 hit its 1 h limit. QE stopped at `max_seconds` with `JOB DONE`
+  and a restart file. Cr₂ AFM had reached 1.7e-2 Ry after 7 iterations and V₂ 7e-7 Ry after 14.
+- The continuation 462998 resumed both with `restart_mode='restart'` and converged them, V₂ in
+  544 s and Cr₂ in 687 s.
+- In the first job, Cr₂ took about 300 s per iteration. After the restart it took about 30 s.
+  The cause was not investigated.
+- Lesson: one GPU per 2-atom cell at 12×12×12 needs more than 1 h. A failure caused by the time
+  limit is not an SCF failure.
+
+**Batch 2: denser cutoff reference and smearing scan (submitted 2026-12-05 18:53 EST).**
+
+| Set | Frames | Setting | Jobs (l1, continuation) |
+|---|---|---|---|
+| `ecut180/` | the six 2-atom element cells at 12×12×12 | 180/2160 Ry | 463341, 463342 |
+| `ecut180-alloy/` | W27Mo27 sqs01 eq NM at 4×4×4, 8 GPUs | 180/2160 Ry | 463343, 463344 |
+| `smear0005/`, `smear0020/` | the element cells | degauss 0.005 and 0.020 Ry, at 100/1200 | 463345–463348 |
+| `smear0005-cr54/`, `smear0020-cr54/` | Cr54 rat03 AFM at 4×4×4, 8 GPUs | degauss 0.005 and 0.020 Ry | 463349–463352 |
+
+- The user approved the batch with "get them done and submitted immediately".
+- Scripts: `build_checks2.py` and `submit-checks2.sh`. The frames are copied unchanged from
+  `ecut100/` and `kpts/`, so their extxyz headers are identical and `checks2.json` records the
+  fingerprints.
+- Same worktree, job script and QE settings (d993d883). Only the cutoff or the smearing changes.
+- `compare_checks.py` reports 100/1200 and 140/1680 against 180/2160 in `ecut180`, and each
+  smearing against the 0.010 Ry result in `smearing`.
+- Worst case if every job ran to its limit: 44 node-hours. Continuations exit within minutes
+  when the first job has finished every frame.
+- Not yet submitted:
+  - the k-point recheck at the final cutoff, which waits for the cutoff choice;
+  - the six-element SQS at 180/2160, to be added only if its 140/1680 force differences are
+    large.
+
+**Batch 3: Cr starting-magnetization sensitivity (submitted 2026-12-05 19:02 EST).**
+
+QE `starting_magnetization` is a fraction of the valence charge. For Cr (z_valence 14) the
+round-0 value ±0.10 is about 1.4 μB per site, already above the converged commensurate AFM
+moment (about 0.9 μB). Labels are classified by their final moments, so the check is whether the
+final state depends on the starting magnitude. The user asked for 0.05 (about 0.7 μB) and 0.30
+(about 4.2 μB, near the largest physically possible moment).
+
+| Set | Frames | Starting magnetization | Jobs (l1, continuation) |
+|---|---|---|---|
+| `startmag005/` | Cr54 bcc eq and rat03, FM and AFM, at 4×4×4 | ±0.05 | 463383, 463384 |
+| `startmag010/` | the same four | ±0.10 (reference) | 463385, 463386 |
+| `startmag030/` | the same four | ±0.30 | 463387, 463388 |
+
+- Scripts: `build_checks3.py` and `submit-checks3.sh`. The positions, cells and frame ids are
+  those of `round-0/structures.extxyz`. Only the `qe_start_mag` array is rescaled, with its
+  signs (FM all +, AFM the round-0 pattern) kept. `checks3.json` records the fingerprints.
+- Run from worktree `matsim-agents-checks3`, detached at 71ce33d5 (electron_maxstep 300). The
+  QE code and settings are otherwise those of batches 1–2: 100/1200, degauss 0.010, conv_thr
+  1e-9.
+- The ±0.10 runs are repeated from this commit, so all three magnitudes share one SCF limit.
+  The batch-1 result for rat03 AFM (`kpts/`, maxstep 200) is compared with it as a
+  cross-check (`010_vs_batch1`); the two should agree to the SCF tolerance.
+- Each set uses 4 nodes, one frame per node on 8 GPUs; the batch-1 Cr54 AFM frame took 59 min.
+- `compare_checks.py` reports, in `startmag`, 0.05 and 0.30 against 0.10 for energy, forces,
+  stress and moments, plus each run's final magnetic state, mean |m| and total moment.
+- If a magnitude reaches a different final state (for example FM collapsing to NM, or a
+  lower-energy state), that result goes to the owner. The round-0 starting values are not
+  changed without approval.
+
+**Settings that differ from the 2026-12-05 DFT implementation directive.**
+- The directive gives provisional values of `conv_thr` 1e-7, `mixing_beta` 0.1 and
+  `electron_maxstep` 150.
+- The dataset uses 1e-9, 0.3 and 200 (section 2).
+- The checks deliberately keep the dataset values, so that they test the labels actually
+  produced. Reconciling the two sets is open.
+
+**Cell size and composition.**
+- `science.structures.composition.apportion_composition` is on branch
+  `alloy-composition-apportionment`, ee3d83dc.
+- With it, the campaign target (W 62.5, Ta 12.5, Cr 6.25, V 9.375, Hf 3.125, Mo 6.25 at.%) is
+  exact only on multiples of 32 sites.
+- A 54-site cell gets W34 Ta7 Cr3 V5 Hf2 Mo3, which is off by up to 0.69 at.%. So a 54-vs-128
+  comparison at the target mixes a composition change into the size effect.
+- The round-0 frames are binaries and equiatomic cells, not the target. This matters for round
+  2-A and for any 54-vs-128 test.
+
 **Fine-tune 1.** HydraGNN with magnetic inputs, trained on formation-energy labels. Before it may
 drive round 1 it must pass the entry check:
 - lattice constants within 1 %;
@@ -410,6 +598,37 @@ drive round 1 it must pass the entry check:
 | | **Round 1 total** | | | **~2,700** | **~41,500 (~5,200 node-h)** |
 
 **Fine-tune 2**, then the held-out higher-order check.
+
+### Magnetic moments in HydraGNN MD (rounds 1–2 and the campaign)
+
+Approved by the user on 2026-12-05. The MD sets only the moment **directions**. The moment-size head
+(section 6, *Moment-size head*) predicts the **sizes** at every step from the current geometry, so
+they follow volume, chemistry and neighbours. The model never chooses directions itself: it was
+trained only at self-consistent moments for the imposed directions, not on dE/dm, so minimizing
+the energy over the directions is not defined for it.
+
+- **Below the Néel temperature** (bcc Cr: T_N = 311 K, `benchmarks/refractory_physics/README.md`):
+  three runs of each Cr-containing cell, NM, FM and two-sublattice (B2) AFM. The signs come from
+  the same sublattice colouring as the round-0 labels (`finetune_round0.start_moments`). In
+  round 1 this is the 300 K run.
+- **Above the Néel temperature** (the 1000 K and 1500 K runs, round 2 up to 2000 K, and the campaign
+  MD): long-range AFM order is gone. Use disordered local moments: random collinear signs on the
+  Cr sites, re-drawn at a fixed interval during the MD. This is the method of Steneteg, Alling and
+  Abrikosov, *Phys. Rev. B* **85**, 144404 (2012), doi:10.1103/PhysRevB.85.144404, for paramagnetic
+  CrN. Shulumba et al., *Phys. Rev. B* **89**, 174108 (2014), doi:10.1103/PhysRevB.89.174108, use
+  it for the vibrational free energy, which is the QHA case. An NM run is kept next to each
+  disordered run. If the predicted sizes collapse, the two runs agree, and that shows the local
+  moments vanish at that temperature and volume.
+- **Moments follow the atoms**, and directions are stored per frame (`qe_start_mag`) so that a
+  sampled frame is labelled by QE from the same pattern.
+- **Every sampled frame is relabelled by QE**, which finds the true moments. A wrong pattern
+  biases which geometries are sampled, not the labels.
+
+Open points (**not set**): the re-draw interval of the disordered runs, and the temperature at
+which an alloy switches from ordered to disordered. Alloying lowers T_N, and no alloy T_N of this
+element set has been measured here. Only 0-H (60 calcs) trains random-sign states, so sizes
+predicted in disordered runs are the least tested. Sample those frames with a higher quota in
+round 1. Not implemented yet: the MD driver does not re-draw signs.
 
 ### Round 2: campaign-like active learning and the final gate
 
@@ -462,9 +681,10 @@ added to the documentation as the justification.
 |---|---|---|
 | PBE, no Hubbard U | Agent (campaign QE settings, 2026-12-04) | Literature: all 13 studies use PBE without U for these metals, so the labels stay comparable with published W–Ta–Cr–V–Hf–Mo data |
 | PAW pslibrary 1.0.0 with semicore (`spn`, V `spnl`) | Agent (campaign QE settings) | Semicore states matter under compression and for the early 5d metals. Literature: Byggmästar 2021/2025 use `_pv`/`_sv` sets and El Atwani 2023 leaves the p semicore out, so this choice is at the conservative end |
-| ecutwfc / ecutrho 100 / 1200 Ry | **User**, 2026-12-05 02:42 ("we should use 100/1200 Ry") | 100 Ry clears every pslibrary suggested cutoff of the element set (largest: wfc 53.8 Ry for Os, rho 645 Ry for V; `docs/quantum-espresso-frontier.md`). Stress converges more slowly with cutoff than energy, and stress is a target. Measured: 80/960 Ry differs from 100/1200 Ry by 3.5 meV/atom and 0.10 GPa on 54-site W |
+| ecutwfc / ecutrho 100 / 1200 Ry | **User**, 2026-12-05 02:42 ("we should use 100/1200 Ry") | 100 Ry clears every pslibrary suggested cutoff of the element set (largest: wfc 53.8 Ry for Os, rho 645 Ry for V; `docs/quantum-espresso-frontier.md`). Stress converges more slowly with cutoff than energy, and stress is a target. Measured: 80/960 Ry differs from 100/1200 Ry by 3.5 meV/atom and 0.10 GPa on 54-site W. Against 140/1680 (2-atom cells, 2026-12-05): −1.1 to −5.4 meV/atom per element (spread 4.3), stress up to 0.18 GPa (Mo, V, Cr), section 5 *Round-0 k-point and cutoff checks*. The UPF headers on Lux give 54 Ry (Os) and 645 Ry (V) |
 | Marzari–Vanderbilt smearing, 0.01 Ry | Agent (campaign QE settings) | Cold smearing keeps the energy close to the zero-smearing value and avoids the negative occupations of Methfessel–Paxton. Literature: 0.01 Ry (0.136 eV) is about the width of the published Methfessel–Paxton 0.1 eV. Not scanned |
-| conv_thr 1e-9 Ry, mixing_beta 0.3, electron_maxstep 200 | Agent | A tight SCF so that forces and stress are converged labels. A low mixing is used for spin-polarized transition-metal cells. Not scanned, and no failure rate was recorded at other values |
+| conv_thr 1e-9 Ry, mixing_beta 0.3 | Agent | A tight SCF so that forces and stress are converged labels. A low mixing is used for spin-polarized transition-metal cells. Not scanned, and no failure rate was recorded at other values |
+| electron_maxstep 300 (was 200) | **User**, 2026-12-05 ("increase the number of maximum allowed iterations to 300. Do NOT relax the accuracy for converged") | The Cr54 AFM check frames needed 118–150 SCF iterations. conv_thr stays 1e-9 Ry. A frame that still does not converge in 300 iterations is a failed SCF: it is recorded, never used as a label, and not retried with looser settings |
 | Settings fixed, not chosen from a convergence scan | Agent | Only spot checks were run: the cutoff check above and the k-mesh check below. One fixed set keeps every frame comparable |
 | 4×4×4 on every dataset cell, no k-point correction | **User**, 2026-12-05 08:40, rejecting the agent's 3×3×3 + dense-mesh correction ("can we simply run 4x4x4 for all calculations?") | Measured: on 54 sites, 4×4×4 equals 12×12×12 on the 2-atom cell. For W at −1 % strain that is within 1.0 meV/atom and 0.06 GPa of 24×24×24 (1.5 meV/atom and 0.11 GPa of 18×18×18). A label that needs no correction is computed and stored as one QE run. Cost: about 2.8× the SCF time of 3×3×3. The 6×6×6 check frame (job 462540) tests 4×4×4 on a 54-atom alloy cell |
 | 1,024-atom production cells keep 3×3×3 | **User**, 2026-12-05 08:52 (confirming the agent's campaign setting) | A 1,024-atom cell at 3×3×3 samples more finely than a 54-atom cell at 4×4×4 |
@@ -489,6 +709,12 @@ added to the documentation as the justification.
 | Magnetic moments become a HydraGNN input; data first, model change afterwards | **User**, 2026-12-05 08:10 | Labels are needed before the input can be trained |
 | Formation-energy labels | Agent, prompted by the user's question at 2026-12-05 08:20 about how formation energy is obtained | `E_QE − Σ n_Z ε_Z` removes the large per-element constants from the target |
 | Cr reference = BCC AFM; Hf reference = HCP; others BCC NM | Agent | Each reference is the ground state of the element with these settings: Cr from job 461651, Hf being HCP. BCC Hf is also computed because it is the end member of the BCC alloy |
+| References selected from the labels (lowest E0 per element), not from a fixed list | Agent | The ground state at these settings is then measured, not assumed. The audit file shows every candidate |
+| Method signature = `qe_settings_sha256` of the labels | Agent | `prepare_formation_training_dataset` refuses data and references of different signatures, so one fine-tune cannot mix QE protocols |
+| Moment-input cutoff 4.5 Å | Agent | Covers the first three neighbour shells of BCC Cr (2.5, 2.9, 4.1 Å) and stays inside the 5 Å graph radius of BEST6. **Not tuned** |
+| A non-magnetic control variant in each fine-tune | Agent | Separates the effect of the moment inputs from that of the new data |
+| Magnetic models evaluated with Cr AFM, against PBE and the campaign's QE | Agent | The PBE Cr B and C_ij are AFM values (`pbe.yaml`), and the QE values use exactly the training settings |
+| Moment sizes predicted by a HydraGNN head from the local environment (option (a)), not constrained-moment DFT with dE/dm training (option (b), the mMTP route) | **User**, 2026-12-05 ~20:20 ("let's go ahead with (a)") | The user's own approach. It was first shown to work with HydraGNN in M. Lupo Pasini, P. Zhang, S. T. Reeve and J. Y. Choi, "Multi-task graph neural networks for simultaneous prediction of global and atomic properties in ferromagnetic systems", *Mach. Learn.: Sci. Technol.* **3**, 025007 (2022), doi:10.1088/2632-2153/ac6a51. That paper trained one HydraGNN (PNA layers, hard parameter sharing) to predict the mixing enthalpy, the charge transfer per atom and the magnetic moment per atom of FePt from 28,033 LSMS configurations. Learning the moments together with the enthalpy lowered the enthalpy error compared with learning it alone. Option (b) needs extra constrained-moment DFT for every frame, and option (a) reuses the moments the round-0 labels already contain. The agent's earlier note calling (a) "our own idea, no precedent found" was wrong and is corrected here. Design and limitations: section 6, *Moment-size head* |
 
 ### Sampling
 
@@ -499,6 +725,7 @@ added to the documentation as the justification.
 | Earlier Nb–Ta–V and Ta–V data not used | **User**, 2026-12-05 08:07 | Different element set and settings |
 | Older labels of this campaign not used in any fine-tuning | **User**, 2026-12-05 08:52 | They differ from this protocol in cutoff, k-mesh or correction (section 1) |
 | HydraGNN drives the relaxations and MD of rounds 1–2 (not QE relaxations or AIMD, not MACE) | **User**, 2026-12-05 08:18 ("No, I want to use HydraGNN") | The model being fine-tuned is the one sampled from |
+| MD moment directions imposed (NM/FM/AFM below T_N; disordered local moments re-drawn above it, plus NM); sizes from the moment-size head | **User** approved the agent's revised proposal, 2026-12-05 ~20:45 | The model is trained only at self-consistent moments for imposed directions, so it cannot choose directions (no dE/dm labels). Above T_N, fixed AFM order is unphysical; disordered local moments are the established MD treatment of a paramagnet (Steneteg et al., PRB 85, 144404, 2012). Re-draw interval **not set** |
 | Active learning labels only frames sampled at an interval from the trajectories | **User**, 2026-12-05 07:13 | Avoids redundant, correlated frames and the cost of labelling every MD step |
 | Random orderings in addition to SQS | **User**, 2026-12-05 08:27 | SQS cells represent only the ideal random alloy. Random orderings add the short-range-order variation that MD will visit |
 | SQS objective α = 0 in shells 1 and 2 | Agent | The standard SQS target (Zunger et al., *Phys. Rev. Lett.* 65, 353, 1990). Two shells are what a 54-site cell can constrain |
@@ -518,6 +745,45 @@ added to the documentation as the justification.
 | Pilot first in every shard, with no separate gate; 8-node groups of 6 chained 24 h jobs; one GPU per frame | Agent, to meet the all-at-once submission | The pilot is labelled first and reviewed while the round continues. One GPU per frame keeps eight frames running per node. Smoke job 462355 measured this setup |
 | Round 0 before any MLIP-driven sampling | Agent | The base model fails the gate, so its trajectories cannot be trusted (section 1) |
 
+### Moment-size head
+
+Chosen by the user on 2026-12-05 (table above). The approach is from Lupo Pasini, Zhang, Reeve and
+Choi, *Mach. Learn.: Sci. Technol.* **3**, 025007 (2022), doi:10.1088/2632-2153/ac6a51. That
+paper was the first to show it with HydraGNN: one message-passing backbone with several heads
+learns the global energy and the per-atom magnetic moments together, and the shared training
+improves the energy. Code: `backends/mlip/hydragnn_magnetic.py` (`MagneticConditioning`,
+`moment_pattern`, `evaluate_with_predicted_moments`), trained by
+`finetune_hydragnn_newhead --magnetic-moment-head`, run by variant magnetic = 2 of
+`deployments/lux/jobs/job-hydragnn-formation-ft-lux.sh`.
+
+How it works:
+
+1. The input gives each site only a moment direction s_i: +1, −1 or 0 for collinear moments, or a
+   unit vector. A pass of the backbone with moments s_i gives node features h_i, and the size head
+   gives |m_i| = softplus(MLP(h_i)), so the size depends on the local chemistry, the volume and
+   the magnetic order around the site.
+2. A second pass with m_i = |m_i| s_i gives the energy. Forces and stress are derivatives of this
+   energy, including the dependence through the predicted sizes, so the model stays conservative.
+   This matches DFT, where self-consistency makes dE/dm = 0 and the Hellmann–Feynman forces need no
+   moment term.
+3. Training directions come from the QE starting pattern (`qe_start_mag`). A site whose SCF
+   reversed its sign keeps the converged sign. A site started at 0 keeps direction 0, and its
+   induced moment is not trained. Without a starting pattern, the DFT moments of the magnetizable
+   elements with |m| ≥ 0.1 μB (`--magnetic-sign-threshold`) set the directions. The energy pass
+   trains with the DFT sizes along these directions, and a mean-squared size loss over the sites
+   with a direction, weighted by `--moment-size-weight` (1.0), trains the head.
+4. At inference the requested moments are reduced to their directions, and the calculator
+   returns the predicted moments as `magmoms`. A requested size, such as the M of
+   `mlip_physics_eval --crystal Cr:bcc:a:afm=M`, is then ignored. Only its sign is used.
+
+Extensions beyond the 2022 work, which used FePt on a fixed BCT lattice at one volume, with collinear
+LSMS moments and no forces: varying volume and strain, forces and stress through the predicted
+sizes, and dependence on the imposed magnetic order (NM, FM, AFM). Limitations: the head width
+(64), the sign threshold and the loss weight are **not tuned**. The unit tests use a stand-in
+backbone (`tests/test_hydragnn_moment_head.py`: conservative forces by finite differences,
+time-reversal and spin-rotation symmetry, the NM limit, size dependence on the order). No model
+with the head has been trained on Lux yet, and none will be until round-0 labels exist.
+
 ## 7. Decision log
 
 | Date | Decision |
@@ -534,4 +800,15 @@ added to the documentation as the justification.
 | 2026-12-05 | Checkpoint/restart on for every `pw.x` calculation type; NEB keeps its staged restarts |
 | 2026-12-05 | Round 0 generated as specified in section 5 (2,270 calcs, 954 spin-polarized, + 15 relaxations); starting magnitude 0.1; AFM sign from the ideal cell; NM frames carry zero moments |
 | 2026-12-05 | The user asked for all of round 0 to be submitted at once: 8-node 24 h chains behind the smoke test, pilot first in every shard |
+| 2026-12-05 | Pending round-0 jobs given `TimeMin=04:00:00` to fit before reservation `ces-dec8` (user approved) |
+| 2026-12-05 | Fine-tune path: `finetune_training_set.py` → `job-hydragnn-formation-ft-lux.sh` → AFM-aware evaluation and `gate-magnetic.yaml` (user approved items 1–3; the MD moment policy is a proposal) |
 | 2026-12-05 | Smoke test passed on Lux (462355, 462487) after two checker fixes; round 0 queued as 462488–462541 |
+| 2026-12-05 | Moment policy for HydraGNN MD (section 5): directions imposed (NM/FM/AFM below T_N, disordered local moments re-drawn above it, plus NM), sizes from the moment-size head. Re-draw interval and alloy switch temperature open |
+| 2026-12-05 | After the W-ALLOY-LUX report: round-0 jobs held; k-point check (4/6/8 on W27Mo27, a six-element SQS, Cr54 AFM; jobs 462921–462922) and cutoff check (140/1680 against 100/1200; 462923–462925) submitted from worktree `matsim-agents-checks` (d993d883); scripts in `scripts/datasets/round0_checks/`. Round 0 to be resubmitted with 16 OpenMP threads per frame after the k-point result |
+| 2026-12-05 | Moment sizes: option (a), a HydraGNN head predicting them from the local environment, as in Lupo Pasini et al., *Mach. Learn.: Sci. Technol.* 3, 025007 (2022) (user's decision). Implemented as `--magnetic-moment-head` (job variant magnetic = 2); not yet trained on Lux |
+| 2026-12-05 | Cutoff check, element cells done (462923 timed out, continued by 462998): 140/1680 − 100/1200 = −1.1 to −5.4 meV/atom, spread 4.3 meV/atom, stress up to 0.18 GPa. Alloy frames and the k-point result pending. User: "we cannot compromise the accuracy", so tolerances are not relaxed; if confirmed, the cutoff is raised, to a value chosen from a scan against a denser reference |
+| 2026-12-05 | SCF limit raised to electron_maxstep 300 in `job-finetune-round-lux.sh` (user); conv_thr 1e-9 Ry unchanged. Changes the QE settings fingerprint, so round 0 is labelled afresh at the resubmission. Smoke tests are tests: not re-run, not labels |
+| 2026-12-05 | Batch 2 submitted (user: "get them done and submitted immediately"): 180/2160 element cells and W27Mo27 (463341–463344); smearing 0.005/0.020 Ry on the element cells and Cr54 AFM (463345–463352) |
+| 2026-12-05 | Batch 3 submitted (user request): Cr54 starting magnetization ±0.05, ±0.10 (reference) and ±0.30 on bcc eq and rat03, FM and AFM, 4×4×4, 100/1200, from worktree `matsim-agents-checks3` (71ce33d5, maxstep 300); jobs 463383–463388 |
+| 2026-12-05 | k-point check, first result: the six-element SQS at 4×4×4 differs from 8×8×8 by 16.6 meV/Å (max) and 6.1 meV/Å (RMS) in force, failing the 5 meV/Å rule; 6×6×6 passes (4.1, 1.3). Energy 0.78 meV/atom, stress 0.05 GPa at 4×4×4. W27Mo27 4×4×4 and Cr54 8×8×8 pending. Mesh change is the owner's decision; round 0 stays held. Fixed a `compare_checks.py` bug that had reported zero k-point differences |
+| 2026-12-05 | **Owner decision, for every campaign calculation (labels and the 1,024-site production):** cutoff 180/2160 Ry, and k-points no coarser than 6×6×6 on the 54-site cell (\|b_i\|/n_i ≤ 0.1105 2π/Å). Round 0 is regenerated at 6×6×6 (check frame 8×8×8) and 180/2160 (`finetune_round0.py`, `job-finetune-round-lux.sh` defaults); every 100/1200 or 4×4×4 label is superseded, smoke tests excepted. Production settings on branch `dft-cutoff-180-kdensity` (`examples/fusion_bcc_1024/dft-parameterization.md`) |

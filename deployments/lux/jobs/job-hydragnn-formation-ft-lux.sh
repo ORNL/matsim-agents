@@ -1,0 +1,158 @@
+#!/bin/bash
+#SBATCH -J hydragnn-formation-ft
+#SBATCH -o %x-%j.out
+#SBATCH -e %x-%j.err
+#SBATCH -t 04:00:00
+#SBATCH -N 1
+#SBATCH -p batch
+#SBATCH --gpus-per-node=8
+#SBATCH --exclusive
+# =============================================================================
+# Fine-tune HydraGNN branch-7 on campaign QE labels (formation energies, forces, stress, and
+# optionally the DFT moments as inputs) on one Lux node, one variant per GPU, then evaluate each
+# result for elasticity, phonons and QHA against the PBE literature and the campaign's own QE.
+#
+#   FT_DATA=<finetune_training_set.py output> FT_INIT=<GFM or model logdir> FT_OUT=<dir> \
+#   FT_VARIANTS="name:stress_weight:magnetic ..." FT_MAGNETIC_ELEMENTS="Cr" \
+#     sbatch -A <account> deployments/lux/jobs/job-hydragnn-formation-ft-lux.sh
+#
+# FT_DATA holds train.extxyz, validation.extxyz (optional), references/manifest.json,
+# physics-reference.yaml and eval-crystals.txt (scripts/datasets/finetune_training_set.py build).
+# A variant with magnetic 1 adds the moment inputs (--magnetic-cutoff FT_MAGNETIC_CUTOFF,
+# --magnetic-elements FT_MAGNETIC_ELEMENTS); with 0 it trains the same data without them, as the
+# control. With magnetic 2 it also trains the moment-size head (--magnetic-moment-head): the
+# model takes only moment directions and predicts the sizes from the local environment, the
+# multi-task approach of Lupo Pasini et al., Mach. Learn.: Sci. Technol. 3, 025007 (2022),
+# doi:10.1088/2632-2153/ac6a51 (see docs/hydragnn-finetune-dataset-protocol.md). FT_MOMENT_WEIGHT
+# (1.0) weights its loss and FT_MAGNETIC_SIGN_THRESHOLD (0.1 muB) sets which DFT moments keep a
+# direction. Training refuses a frame whose moment on an element outside FT_MAGNETIC_ELEMENTS
+# exceeds the induced tolerance (0.5 muB): add that element rather than raise the tolerance.
+#
+# Optional: FT_READOUT (node_sum: extensive, needed for E(V), stress and phonons; graph keeps
+# branch-7's pretrained graph head), FT_STRATEGY (unfrozen), FT_EPOCHS (60), FT_LR (1e-4),
+# FT_BATCH (8), FT_SEED (0), FT_MAX_NEIGHBOURS (80), FT_HEAD_ACTIVATION / FT_BACKBONE_ACTIVATION
+# (silu), FT_MAGNETIC_CUTOFF (4.5 A: the first three shells of BCC Cr, 2.5, 2.9 and 4.1 A),
+# FT_EVAL_CRYSTALS (default FT_DATA/eval-crystals.txt), FT_EVAL_ARGS (extra mlip_physics_eval
+# arguments), FT_EVAL_INIT=1 (evaluate FT_INIT too, as the baseline), FT_DRY_RUN=1 (one forward
+# and loss per variant, no evaluation: checks data, moments and model before a long run).
+# The magnetic thresholds (benchmarks/refractory_physics/gate-magnetic.yaml) apply to magnetic
+# variants and gate.yaml to the others; both against pbe.yaml. Results go to
+# FT_OUT/eval-<name>/ (physics-eval.json, qualification.json).
+# The trainer saves only at the end: size the epochs to the wall time.
+# =============================================================================
+set -euo pipefail
+REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
+[[ -f "${REPO}/pyproject.toml" ]] || { echo "run from the repository root" >&2; exit 2; }
+cd "${REPO}"
+DATA=${FT_DATA:?set FT_DATA to the finetune_training_set.py output directory}
+INIT=${FT_INIT:?set FT_INIT to the GFM or model logdir to start from}
+OUT=${FT_OUT:?set FT_OUT}
+VARIANTS=${FT_VARIANTS-}
+MAG_ELEMENTS=${FT_MAGNETIC_ELEMENTS-}
+MAG_CUTOFF=${FT_MAGNETIC_CUTOFF:-4.5}
+MOMENT_WEIGHT=${FT_MOMENT_WEIGHT:-1.0}; SIGN_THRESHOLD=${FT_MAGNETIC_SIGN_THRESHOLD:-0.1}
+READOUT=${FT_READOUT:-node_sum}; STRATEGY=${FT_STRATEGY:-unfrozen}
+EPOCHS=${FT_EPOCHS:-60}; LR=${FT_LR:-1e-4}; BATCH=${FT_BATCH:-8}
+SEED=${FT_SEED:-0}; MAX_NEIGHBOURS=${FT_MAX_NEIGHBOURS:-80}
+HEAD_ACT=${FT_HEAD_ACTIVATION:-silu}; BACKBONE_ACT=${FT_BACKBONE_ACTIVATION:-silu}
+CRYSTALS_FILE=${FT_EVAL_CRYSTALS:-${DATA}/eval-crystals.txt}
+read -r -a EVAL_EXTRA <<< "${FT_EVAL_ARGS:-}"
+EVAL_INIT=${FT_EVAL_INIT:-0}; DRY_RUN=${FT_DRY_RUN:-0}
+PBE=benchmarks/refractory_physics/pbe.yaml
+for f in train.extxyz references/manifest.json physics-reference.yaml; do
+  [[ -f "${DATA}/${f}" ]] || { echo "missing ${DATA}/${f}" >&2; exit 2; }
+done
+[[ -f "${CRYSTALS_FILE}" ]] || { echo "missing ${CRYSTALS_FILE}" >&2; exit 2; }
+[[ -n "${VARIANTS}" || "${EVAL_INIT}" == 1 ]] || { echo "nothing to do: set FT_VARIANTS" >&2; exit 2; }
+for v in ${VARIANTS}; do
+  IFS=: read -r _ _ mag <<< "${v}"
+  [[ "${mag}" == 0 || "${mag}" == 1 || "${mag}" == 2 ]] || {
+    echo "variant ${v}: magnetic must be 0, 1 or 2" >&2; exit 2; }
+  if [[ "${mag}" != 0 && -z "${MAG_ELEMENTS}" ]]; then
+    echo "variant ${v} is magnetic: set FT_MAGNETIC_ELEMENTS" >&2; exit 2
+  fi
+  # The moment head needs collapsed FM/AFM starts kept as separate samples (build --moment-head).
+  if [[ "${mag}" == 2 ]] && ! grep -q '"moment_head": true' "${DATA}/summary.json" 2>/dev/null; then
+    echo "variant ${v}: ${DATA} was not built with finetune_training_set.py build --moment-head" >&2
+    exit 2
+  fi
+done
+mkdir -p "${OUT}"
+
+source /sw/lux/init/profile
+module reset
+module load rocm/7.14.0 gcc/14.4.0 mpich/5.0.1 miniforge3/26.3.2-3
+source "${REPO}/deployments/common/hydragnn-env.sh"
+hydragnn_export_pythonpath
+export PYTHONPATH="${REPO}/src${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1
+export MIOPEN_USER_DB_PATH=/tmp/miopen-${SLURM_JOB_ID:-local}; mkdir -p "${MIOPEN_USER_DB_PATH}"
+PY="${REPO}/.venv/bin/python"
+
+echo "[Lux HydraGNN formation fine-tune] $(date) job ${SLURM_JOB_ID:-N/A} on $(hostname)"
+echo "data ${DATA}  init ${INIT}  variants '${VARIANTS}'  readout ${READOUT}  epochs ${EPOCHS}"
+echo "magnetic elements '${MAG_ELEMENTS}'  cutoff ${MAG_CUTOFF}  moment weight ${MOMENT_WEIGHT}  dry_run ${DRY_RUN}"
+
+evaluate() {  # evaluate NAME LOGDIR MAGNETIC
+  local name=$1 model=$2 mag=$3 dest=${OUT}/eval-$1
+  mkdir -p "${dest}"
+  printf 'mlip:\n  backend: hydragnn\n  logdir: %s\n  device: cpu\n  precision: fp64\n  max_neighbours: %s\n' \
+    "${model}" "${MAX_NEIGHBOURS}" > "${dest}/mlip-eval.yaml"
+  local cargs=()
+  while read -r c; do [[ -n "${c}" ]] && cargs+=(--crystal "${c}"); done < "${CRYSTALS_FILE}"
+  srun -N 1 -n 1 -c 8 --gpus=0 --exact \
+    "${PY}" scripts/diagnostics/mlip_physics_eval.py --mlip-config "${dest}/mlip-eval.yaml" \
+      "${cargs[@]}" --reference "${PBE}" --reference "${DATA}/physics-reference.yaml" \
+      --out "${dest}/physics-eval.json" "${EVAL_EXTRA[@]}" > "${dest}/eval.log" 2>&1 || return 1
+  local limits=benchmarks/refractory_physics/gate.yaml
+  [[ "${mag}" != 0 ]] && limits=benchmarks/refractory_physics/gate-magnetic.yaml
+  # A model that is not qualified is a result, not a job failure.
+  if "${PY}" scripts/diagnostics/mlip_qualification_gate.py --physics-eval "${dest}/physics-eval.json" \
+      --thresholds "${limits}" --out "${dest}/qualification.json" \
+      > "${dest}/qualification.log" 2>&1; then
+    echo "${name}: QUALIFIED (${limits##*/})"
+  else
+    echo "${name}: NOT QUALIFIED (${limits##*/}; see ${dest}/qualification.log)"
+  fi
+}
+
+variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
+  local name=$1 sw=$2 mag=$3 model=${OUT}/model-$1
+  local extra=()
+  [[ -f "${DATA}/validation.extxyz" ]] && extra+=(--validation-dataset "${DATA}/validation.extxyz")
+  if [[ "${mag}" != 0 ]]; then
+    read -r -a elements <<< "${MAG_ELEMENTS}"
+    extra+=(--magnetic-cutoff "${MAG_CUTOFF}" --magnetic-elements "${elements[@]}")
+  fi
+  [[ "${mag}" == 2 ]] && extra+=(--magnetic-moment-head \
+    --magnetic-sign-threshold "${SIGN_THRESHOLD}" --moment-size-weight "${MOMENT_WEIGHT}")
+  [[ "${DRY_RUN}" == 1 ]] && extra+=(--dry-run)
+  srun -N 1 -n 1 -c 8 --gpus-per-task=1 --exact \
+    "${PY}" -m matsim_agents.backends.mlip.training.finetune_hydragnn_newhead \
+      --dataset "${DATA}/train.extxyz" \
+      --elemental-reference-manifest "${DATA}/references/manifest.json" \
+      --energy-labels formation --readout "${READOUT}" --strategy "${STRATEGY}" \
+      --max-neighbours "${MAX_NEIGHBOURS}" \
+      --head-activation "${HEAD_ACT}" --backbone-activation "${BACKBONE_ACT}" \
+      --gfm-logdir "${INIT}" --output-dir "${model}" \
+      --epochs "${EPOCHS}" --lr "${LR}" --batch-size "${BATCH}" --seed "${SEED}" \
+      --stress-weight "${sw}" "${extra[@]}" > "${OUT}/train-${name}.log" 2>&1 || return 1
+  [[ "${DRY_RUN}" == 1 ]] && return 0
+  evaluate "${name}" "${model}" "${mag}"
+}
+
+declare -A PIDS=()
+if [[ "${EVAL_INIT}" == 1 && "${DRY_RUN}" != 1 ]]; then
+  evaluate init "${INIT}" 0 &
+  PIDS[init]=$!
+fi
+for v in ${VARIANTS}; do
+  IFS=: read -r name sw mag <<< "${v}"
+  variant "${name}" "${sw}" "${mag}" &
+  PIDS[${name}]=$!
+done
+status=0
+for name in "${!PIDS[@]}"; do
+  if wait "${PIDS[${name}]}"; then echo "[$(date)] ${name}: done"; else echo "[$(date)] ${name}: FAILED"; status=1; fi
+done
+exit "${status}"
