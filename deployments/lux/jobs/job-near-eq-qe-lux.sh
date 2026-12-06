@@ -17,7 +17,7 @@
 #   sbatch -A <account> deployments/lux/jobs/job-near-eq-qe-lux.sh <data_root> <element>...
 #
 # <data_root>/<element>/structures.extxyz comes from `near_equilibrium_qe.py build`.
-# Environment: PSEUDO_DIR (required), ECUTWFC_RY=100 ECUTRHO_RY=1200 DEGAUSS_RY=0.01,
+# Environment: PSEUDO_DIR (required), ECUTWFC_RY=180 ECUTRHO_RY=2160 DEGAUSS_RY=0.01,
 # CONV_THR_RY=1e-9, CPU_SLOTS=8 CPU_RANKS=12 CPU_MAX_ATOMS=16, GPU_SLOTS=8 GPU_THREADS=4,
 # GPUS_PER_FRAME=1 (one rank and one k-point pool per GPU), POOLS=both|cpu|gpu,
 # LIMIT (frames per element and pool, for a smoke test), EXTRA_ELEMENTS (e.g. "Re Os H He":
@@ -55,8 +55,8 @@ $(for el in ${EXTRA_ELEMENTS:-}; do
     *) echo "  ${el}: ${el}.pbe-spn-kjpaw_psl.1.0.0.UPF" ;;
   esac
 done)
-ecutwfc_ry: ${ECUTWFC_RY:-100.0}
-ecutrho_ry: ${ECUTRHO_RY:-1200.0}
+ecutwfc_ry: ${ECUTWFC_RY:-180.0}
+ecutrho_ry: ${ECUTRHO_RY:-2160.0}
 occupations: smearing
 smearing: mv
 degauss_ry: ${DEGAUSS_RY:-0.01}

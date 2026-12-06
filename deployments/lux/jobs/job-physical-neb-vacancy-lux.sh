@@ -12,8 +12,9 @@
 # Steps: unit-cell vc-relax for the lattice constant, fixed-cell relaxation of both hop endpoints,
 # then a climbing-image neb.x run. Lux port of deployments/frontier/jobs/job-physical-neb-vacancy-frontier.sh.
 #
-# Default: bcc W in a 2x2x2 conventional supercell (15 atoms), PAW pslibrary 1.0.0, 100/1200 Ry,
-# mv 0.01 Ry (the W-alloy campaign settings), 18^3 unit-cell and 5^3 supercell k-meshes,
+# Default: bcc W in a 2x2x2 conventional supercell (15 atoms), PAW pslibrary 1.0.0, 180/2160 Ry,
+# mv 0.01 Ry (the W-alloy campaign settings, 2026-12-05), 18^3 unit-cell and 9^3 supercell
+# k-meshes (at least the density of 6x6x6 on the 54-site cell),
 # all 8 GPUs per image (8 k-pools). The result is a single-setting barrier in this cell: supercell
 # and image-count convergence are not tested. It serves as the DFT reference for an MLIP NEB in
 # the same cell.
@@ -59,8 +60,8 @@ echo "vacancy NEB: ${ELEMENT} ${STRUCTURE} on $(hostname), job ${SLURM_JOB_ID:-l
   --workdir "${WORK_DIR}" --pseudo-dir "${PSEUDO_DIR}" --pseudo-file "${PSEUDO_FILE}" \
   --pw-bin "${PW_BIN}" --neb-bin "${NEB_BIN}" \
   --element "${ELEMENT}" --structure "${STRUCTURE}" --lattice-guess "${LATTICE_GUESS}" \
-  --repeats 2 2 2 --kpts-unit 18 --kpts-super 5 \
-  --ecutwfc 100 --ecutrho 1200 --degauss 0.01 \
+  --repeats 2 2 2 --kpts-unit 18 --kpts-super 9 \
+  --ecutwfc 180 --ecutrho 2160 --degauss 0.01 \
   --nimage 1 --npool "${QE_NPOOL}" --pw-timeout-sec 7200 --neb-timeout-sec 18000 \
   --pw-launcher bash "${PW_LAUNCHER}" "{work_dir}" "${PW_BIN}" "{input}" 1 "${RANKS}" "${THREADS}" \
   --neb-launcher bash "${NEB_LAUNCHER}" "${RANKS}" "${THREADS}" \

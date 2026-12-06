@@ -21,8 +21,8 @@ provisional_recommendation:
   protocol: point_defects
   status: unqualified
   basis: qualification cell, 54 sites, W, PBE, PSlibrary 1.0.0 PAW, Marzari-Vanderbilt smearing
-  ecutwfc_ry: 100.0
-  ecutrho_ry: 1200.0
+  ecutwfc_ry: 180.0
+  ecutrho_ry: 2160.0
   kspacing_inv_A: 0.10
   smearing: mv
   degauss_ry: 0.010
@@ -30,7 +30,8 @@ provisional_recommendation:
   parameter_status:
     conv_thr_ry: qualified
     kspacing_inv_A: densest mesh tested; 0.12 qualified against it, no independent plateau
-    ecut_ry: not_converged, 90/1080 is 1.09 meV/atom from 100/1200 against a 1.0 limit
+    ecut_ry: owner decision 2026-12-05, 180/2160 (140/1680 vs 100/1200 up to 5.4 meV/atom, 0.18 GPa on the element cells); not shown converged against a denser cutoff
+    kspacing_owner_floor: 6x6x6 on the 54-site W cell (0.1105 at a = 3.16 A) is the coarsest allowed (2026-12-05)
     degauss_ry: not_converged, scanned only at a 3x3x3 mesh
 scans:
   smearing_degauss_ry: [0.005, 0.010, 0.020, 0.030]
