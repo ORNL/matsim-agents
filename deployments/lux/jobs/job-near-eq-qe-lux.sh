@@ -23,7 +23,9 @@
 # LIMIT (frames per element and pool, for a smoke test), EXTRA_ELEMENTS (e.g. "Re Os H He":
 # pseudopotentials added to the six alloy elements; off by default, because every listed UPF
 # enters the settings fingerprint and would invalidate existing labels), SHARD (i/n: this job
-# labels frames i, i+n, ... of each pool, so n jobs can share one data root; collect is skipped).
+# labels frames i, i+n, ... of each pool, so n jobs can share one data root; collect is skipped),
+# QE_CHECKPOINT=true QE_CHECKPOINT_MARGIN_SEC=900 (stop pw.x before the job end and resume the
+# frame in the next job on the same data root; does not enter the settings fingerprint).
 # =============================================================================
 set -euo pipefail
 [[ $# -ge 2 ]] || { echo "usage: $0 <data_root> <element>..." >&2; exit 2; }
@@ -63,8 +65,15 @@ degauss_ry: ${DEGAUSS_RY:-0.01}
 functional: PBE
 extra_electrons: {conv_thr: ${CONV_THR_RY:-1.0e-9}, mixing_beta: 0.3, electron_maxstep: 200}
 timeout_sec: 21600
+checkpoint: {enabled: ${QE_CHECKPOINT:-true}, margin_sec: ${QE_CHECKPOINT_MARGIN_SEC:-900}}
 EOF
 }
+# pw.x stops cleanly at min(timeout_sec, job end) - margin and the next job resumes the frame
+# (backends/dft/qe_checkpoint.py). The job end comes from SLURM_JOB_END_TIME; derive it if unset.
+if [[ -n "${SLURM_JOB_ID:-}" && -z "${SLURM_JOB_END_TIME:-}" ]]; then
+  SLURM_JOB_END_TIME="$(date -d "$(squeue -h -j "${SLURM_JOB_ID}" -o %e)" +%s)" \
+    && export SLURM_JOB_END_TIME || unset SLURM_JOB_END_TIME
+fi
 qe_config "${CPU_PW}" "${REPO}/deployments/lux/launchers/_qe-step-cpu-lux.sh" "${DATA_ROOT}/qe-cpu.yaml"
 qe_config "${GPU_PW}" "${REPO}/deployments/lux/launchers/_qe-step-lux.sh" "${DATA_ROOT}/qe-gpu.yaml"
 

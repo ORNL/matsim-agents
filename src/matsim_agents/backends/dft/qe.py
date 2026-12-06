@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 from ase.io import read as ase_read
 
+from matsim_agents.backends.dft import qe_checkpoint
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
 from matsim_agents.backends.dft.qe_relax import (
     QESettings,
@@ -160,6 +161,28 @@ class QEBackend:
             *launch.wrapper_args(),
         ]
 
+        plan = None
+        if cfg.checkpoint.enabled:
+            try:
+                plan = qe_checkpoint.prepare(
+                    spec.work_dir, input_path, cfg.checkpoint, cfg.timeout_sec
+                )
+            except qe_checkpoint.CheckpointError as exc:
+                return DFTResult(
+                    backend=self.name,
+                    work_dir=os.path.abspath(spec.work_dir),
+                    return_code=-1,
+                    converged=False,
+                    energy_eV=None,
+                    forces_eV_per_A=None,
+                    stress_eV_per_A3=None,
+                    n_atoms=len(spec.atoms),
+                    wall_time_sec=0.0,
+                    final_atoms=None,
+                    magmoms_muB=None,
+                    notes=f"checkpoint refused: {exc}",
+                )
+
         stdout_path = os.path.join(spec.work_dir, "pw.out")
         t0 = time.time()
         with open(stdout_path, "w") as logf:
@@ -178,13 +201,20 @@ class QEBackend:
                 rc = 124
         elapsed = time.time() - t0
 
-        return _parse_pw_out(
+        result = _parse_pw_out(
             stdout_path=stdout_path,
             work_dir=spec.work_dir,
             return_code=rc,
             elapsed_sec=elapsed,
             backend_name=self.name,
         )
+        if plan is not None:
+            status = qe_checkpoint.finish(plan, rc)
+            if status != "done":
+                result.converged = False
+            note = qe_checkpoint.status_note(plan, status)
+            result.notes = f"{result.notes}; {note}" if result.notes else note
+        return result
 
 
 # --------------------------------------------------------------------------- #

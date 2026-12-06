@@ -111,6 +111,19 @@ def test_settings_fingerprint_ignores_the_binary_but_not_the_physics(tmp_path):
     assert _settings(_qe_yaml(tmp_path, "cut.yaml", ecutwfc_ry=90.0)) != base
 
 
+def test_settings_fingerprint_ignores_the_checkpoint_policy(tmp_path):
+    # Turning checkpoint/restart on must not make earlier labels look stale.
+    base = _settings(_qe_yaml(tmp_path))
+    on = "{enabled: true, margin_sec: 900}"
+    assert _settings(_qe_yaml(tmp_path, "ck.yaml", checkpoint=on)) == base
+
+
+def test_lux_job_enables_qe_checkpoints_with_a_job_end():
+    text = (ROOT / "deployments/lux/jobs/job-near-eq-qe-lux.sh").read_text()
+    assert "checkpoint: {enabled: ${QE_CHECKPOINT:-true}" in text
+    assert "export SLURM_JOB_END_TIME" in text
+
+
 def test_settings_fingerprint_follows_template_and_pseudopotential_contents(tmp_path):
     template = tmp_path / "pw.tmpl"
     template.write_text("ecutwfc = 80\n")
