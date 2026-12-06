@@ -145,7 +145,7 @@ class QEControls(BaseModel):
         default="default",
         description=(
             "Named SCF-solver profile (matsim_agents.backends.dft.qe_scf_profiles): sets "
-            "mixing_beta / mixing_ndim / electron_maxstep. 'default' changes nothing."
+            "mixing_beta / mixing_ndim. 'default' changes nothing."
         ),
     )
     neb_images: StrictInt = 5

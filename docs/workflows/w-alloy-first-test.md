@@ -99,7 +99,7 @@ records `input_sha256`. `INPUT_BLOCKED: missing pseudopotentials` means `MATSIM_
    ```
 
    Optional: `--scf-profile hard-metal-conservative` selects a named SCF-solver profile
-   (`mixing_beta 0.1`, `mixing_ndim 12`, `electron_maxstep 150`; see
+   (`mixing_beta 0.1`, `mixing_ndim 12`; `electron_maxstep` stays at the writer default 200; see
    `src/matsim_agents/backends/dft/qe_scf_profiles.py`) for large magnetic metallic cells whose SCF
    diverges or stalls with the default mixing, as seen with the Lux GPU pw.x. For the full campaign set
    `qe.scf_profile` in the config, or call `cfg.with_scf_profile(name)` before `prepare_campaign`.

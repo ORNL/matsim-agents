@@ -12,7 +12,7 @@
 """Named Quantum ESPRESSO SCF-solver profiles.
 
 A profile bundles the *solver-stability* knobs of the ``&ELECTRONS`` namelist
-(``mixing_beta``, ``mixing_ndim``, ``electron_maxstep``) under a reviewed name, so a
+(``mixing_beta``, ``mixing_ndim``) under a reviewed name, so a
 deployment can select them by name from the campaign config (``qe.scf_profile``) instead of
 rewriting generated ``pw.in`` files. A profile never touches the physics or the
 pseudopotential set (cutoffs, k-points, smearing, functional, species, magnetism).
@@ -27,7 +27,8 @@ Built-in profiles
     left to the pw.x default (8), ``electron_maxstep`` stays at the writer default (200).
 
 ``hard-metal-conservative``
-    ``mixing_beta = 0.1``, ``mixing_ndim = 12``, ``electron_maxstep = 150``.
+    ``mixing_beta = 0.1``, ``mixing_ndim = 12``. ``electron_maxstep`` is not set by the profile,
+    so it stays at the writer default (200), exactly as for ``default``.
 
     Rationale: large (128-1,025 atom) metallic alloy cells with a magnetic element (Cr
     starting magnetization) and Mo/V/Ta/Hf/W semicore PAW on the OLCF Lux GPU pw.x build.
@@ -36,11 +37,6 @@ Built-in profiles
     cell (k4: 42 SCF iterations, k6: 41) and is the AI4Science Studio Lux W-alloy default.
     These are solver-stability settings, not physics: the converged energy is set by the
     convergence threshold, not by the mixing path.
-
-    NOTE for review: ``electron_maxstep = 150`` is LOWER than the writer default of 200. The
-    successful runs needed about 42 iterations so 150 is not limiting there, but if a harder
-    cell is cut off at 150 iterations the limit may be raised (e.g. to 200); the value is kept
-    at 150 here so that the profile reproduces the settings those runs used.
 """
 
 from __future__ import annotations
@@ -71,9 +67,9 @@ SCF_PROFILES: dict[str, SCFProfile] = {
     "hard-metal-conservative": SCFProfile(
         "hard-metal-conservative",
         "Slow Broyden mixing for large magnetic metallic alloys on the Lux GPU pw.x: "
-        "mixing_beta 0.1, mixing_ndim 12, electron_maxstep 150.",
+        "mixing_beta 0.1, mixing_ndim 12 (electron_maxstep stays at the writer default).",
         mixing_beta=0.1,
-        extra_electrons={"mixing_ndim": 12, "electron_maxstep": 150},
+        extra_electrons={"mixing_ndim": 12},
     ),
 }
 

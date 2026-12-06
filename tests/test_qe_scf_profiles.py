@@ -87,7 +87,7 @@ def test_default_profile_has_no_overrides():
 
 def test_lux_profile_values():
     p = get_scf_profile(PROFILE)
-    assert (p.mixing_beta, p.extra_electrons) == (0.1, {"mixing_ndim": 12, "electron_maxstep": 150})
+    assert (p.mixing_beta, p.extra_electrons) == (0.1, {"mixing_ndim": 12})
     assert set(SCF_PROFILES) == {"default", PROFILE}
 
 
@@ -114,7 +114,7 @@ def test_profile_matches_the_old_post_generation_patch(tmp_path):
     assert manifest["scf_profile"] == PROFILE
     kv = _kv(_electrons((out / "k4/pw.in").read_text()))
     assert float(kv["mixing_beta"].replace("d", "e")) == 0.1
-    assert (kv["mixing_ndim"], kv["electron_maxstep"]) == ("12", "150")
+    assert (kv["mixing_ndim"], kv["electron_maxstep"]) == ("12", "200")
 
 
 def test_profile_selected_by_name_overrides_the_files_beta(tmp_path):
@@ -218,11 +218,10 @@ def test_lux_profile_1024_pristine_differs_only_in_the_three_solver_lines(pristi
     a, b = none.replace("/none/", "/lux/").splitlines(), lux.splitlines()
     removed = [x for x in a if x not in b]
     added = [x for x in b if x not in a]
-    assert removed == ["  mixing_beta      = 2.00000000d-01", "  electron_maxstep = 200"]
+    assert removed == ["  mixing_beta      = 2.00000000d-01"]
     assert added == [
         "  mixing_beta      = 1.00000000d-01",
-        "  electron_maxstep = 150",
         "  mixing_ndim      = 12",
     ]
     assert entry["settings"]["scf_profile"] == PROFILE
-    assert entry["settings"]["extra_electrons"] == {"mixing_ndim": 12, "electron_maxstep": 150}
+    assert entry["settings"]["extra_electrons"] == {"mixing_ndim": 12}
