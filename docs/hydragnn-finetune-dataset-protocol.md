@@ -559,6 +559,80 @@ final state depends on the starting magnitude. The user asked for 0.05 (about 0.
   lower-energy state), that result goes to the owner. The round-0 starting values are not
   changed without approval.
 
+**Results of batches 2 and 3 (read from `checks/compare.json` on 2026-12-06).** Batch 2 has
+finished except continuation 463342; every `ecut180/` frame has converged. In batch 3, 463383
+and 463387 (0.05 and 0.30) were still running, and only rat03 FM was missing from them.
+
+*Cutoff against 180/2160 Ry* (2-atom element cells at 12×12×12; ΔE = E(lower) − E(180)):
+
+| Element | 100/1200: ΔE (meV/atom) | max \|Δσ\| (GPa) | 140/1680: ΔE (meV/atom) | max \|Δσ\| (GPa) |
+|---|---|---|---|---|
+| W | 1.34 | 0.01 | 0.28 | 0.00 |
+| Ta | 3.51 | 0.02 | 0.65 | 0.01 |
+| Hf (hcp) | 4.81 | 0.08 | 1.45 | 0.05 |
+| Mo | 6.07 | 0.19 | 1.84 | 0.01 |
+| V | 5.99 | 0.19 | 1.16 | 0.02 |
+| Cr (AFM) | 6.24 | 0.11 | 0.83 | 0.01 |
+
+- The element-offset spread is 4.89 meV/atom at 100/1200 and 1.56 meV/atom at 140/1680. It is
+  consistent with batch 1: E(140) − E(100) = 1.84 − 6.07 = −4.23 meV/atom for Mo, as measured.
+- 140/1680 passes 0.1 GPa but not 1 meV/atom: its spread is 1.56, and Hf, Mo and V each exceed
+  1 meV/atom. This supports 180/2160 over 140/1680.
+- 180/2160 was not compared with a denser cutoff. It is the owner's decision, and no further
+  cutoff checks are planned.
+- The W27Mo27 force reference at 180/2160 has converged, but the 100/1200 and 140/1680 runs of
+  that frame have not, so it has no comparison yet.
+
+*Smearing against 0.010 Ry* (MV, 100/1200; 2-atom cells at 12×12×12, Cr54 rat03 AFM at 4×4×4):
+
+| degauss | ΔE range, elements (meV/atom) | max \|Δσ\| (GPa) | Cr54 rat03 AFM: ΔF max / RMS (meV/Å) | ΔE (meV/atom) | ΔM max (µB) |
+|---|---|---|---|---|---|
+| 0.005 | −0.57 (V) to +0.45 (Hf) | 0.15 (V) | 12.4 / 3.8 | −0.10 | 0.02 |
+| 0.020 | −0.65 (Mo) to +2.47 (Ta) | 0.50 (Cr) | 26.7 / 9.7 | 1.65 | 0.07 |
+
+- 0.020 Ry is ruled out on energy, stress and forces.
+- Between 0.005 and 0.010, energy agrees within 1 meV/atom. Two values exceed the tolerances: the
+  V₂ stress (0.15 GPa against 0.1) and the Cr54 force (12.4 meV/Å max against 5).
+- These runs use coarser k sampling than production: n·L is 38 Å for the 2-atom cells and about
+  50 Å for Cr54, against 56.9 Å for the production 54-atom 6×6×6 mesh. At a fixed mesh, the difference between two smearings includes k-sampling error
+  that the larger smearing hides. These numbers therefore do not measure the smearing error at
+  the production meshes.
+- MV 0.010 Ry is the owner's decision and is used by round 0. No smearing check at production
+  settings is planned.
+- These are not run-to-run noise. The batch-3 repeat of Cr54 rat03 AFM at ±0.10 reproduces the
+  batch-1 run exactly: ΔE, ΔF, Δσ and ΔM are all 0.0.
+
+*Starting magnetization* (Cr54, 4×4×4, 100/1200; ±0.05 and ±0.30 against ±0.10):
+- On bcc eq AFM, bcc eq FM and rat03 AFM, ΔE is 0.00 meV/atom, ΔF max ≤ 0.19 meV/Å and ΔM ≤
+  0.0003 µB. The final state does not depend on the starting magnitude.
+- AFM converges to a mean |m| of 0.904 µB (eq) and 0.801 µB (rat03), with a total moment ≤
+  0.03 µB.
+- Every FM start collapses to a nonmagnetic solution, with mean |m| ≤ 0.0004 µB. The result
+  still carries `magnetic_state: fm`, its starting label. This is the collapsed-start case that
+  `finetune_training_set.py build --moment-head` keeps as a separate sample.
+- rat03 FM at ±0.05 (463383) and ±0.30 (463387) did not converge: both hit `electron_maxstep`
+  300 after about 6,800 s, with the estimated SCF accuracy stuck between 1e-8 and 3e-7 Ry
+  (conv_thr 1e-9). Both were collapsing towards NM, with absolute magnetization 0.02 and
+  0.27 µB/cell. From ±0.10 the same frame converged in 207 iterations, to 0.02 µB/cell.
+  - So a rattled FM start of Cr54 converges slowly, not to a different state.
+  - A run that ends at `electron_maxstep` is checkpointed as `done`, not `stopped`. The next
+    link therefore reruns it from scratch with the same input and does not continue from its
+    saved state.
+  - The second links (463384, 463388) were rerunning the frame from scratch. They were cancelled
+    on 2026-12-05 after about 1 h 22 min, before converging, so the check ends here.
+
+*Round-0 k-point check at production settings* (`r0-bin-W27Mo27-sqs01`, eq, NM, 180/2160;
+job 463662, `k666-e180/round-0/runs/`). The positions, cell and QE settings are identical to the
+round-0 label; only `kpts` differs.
+
+| Mesh vs 8×8×8 | ΔE (meV/atom) | ΔF max / RMS (meV/Å) | max \|Δσ\| (GPa) |
+|---|---|---|---|
+| 6×6×6 | 1.12 | 3.41 / 1.35 | 0.017 |
+
+This agrees with the same comparison at 100/1200 (1.12, 3.4 / 1.3, 0.017), so the k-point error
+does not depend on the cutoff. Forces and stress are within tolerance. Energy is 0.12 meV/atom
+above 1 meV/atom, as already measured before the owner's 6×6×6 decision.
+
 **Settings that differ from the 2026-12-05 DFT implementation directive.**
 - The directive gives provisional values of `conv_thr` 1e-7, `mixing_beta` 0.1 and
   `electron_maxstep` 150.
@@ -812,3 +886,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | Batch 3 submitted (user request): Cr54 starting magnetization ±0.05, ±0.10 (reference) and ±0.30 on bcc eq and rat03, FM and AFM, 4×4×4, 100/1200, from worktree `matsim-agents-checks3` (71ce33d5, maxstep 300); jobs 463383–463388 |
 | 2026-12-05 | k-point check, first result: the six-element SQS at 4×4×4 differs from 8×8×8 by 16.6 meV/Å (max) and 6.1 meV/Å (RMS) in force, failing the 5 meV/Å rule; 6×6×6 passes (4.1, 1.3). Energy 0.78 meV/atom, stress 0.05 GPa at 4×4×4. W27Mo27 4×4×4 and Cr54 8×8×8 pending. Mesh change is the owner's decision; round 0 stays held. Fixed a `compare_checks.py` bug that had reported zero k-point differences |
 | 2026-12-05 | **Owner decision, for every campaign calculation (labels and the 1,024-site production):** cutoff 180/2160 Ry, and k-points no coarser than 6×6×6 on the 54-site cell (\|b_i\|/n_i ≤ 0.1105 2π/Å). Round 0 is regenerated at 6×6×6 (check frame 8×8×8) and 180/2160 (`finetune_round0.py`, `job-finetune-round-lux.sh` defaults); every 100/1200 or 4×4×4 label is superseded, smoke tests excepted. Production settings on branch `dft-cutoff-180-kdensity` (`examples/fusion_bcc_1024/dft-parameterization.md`) |
+| 2026-12-05 | **Owner decision, k-points fixed per cell size** (replaces the density wording of the row above): 54-atom (3×3×3 bcc, L 9.48 Å) 6×6×6, n·L 56.9 Å; 1,024-atom (8×8×8 bcc, L 25.28 Å) 3×3×3, n·L 75.8 Å. Every 54-atom frame uses 6×6×6, including the 1,337 of 2,270 round-0 frames whose own n·L is below 57 Å (minimum 48.4 Å, hcp Hf). Set in configuration (`finetune_round0.py` `KPTS`, `examples/fusion_bcc_1024/campaign.yaml` `qe.kpts`), not enforced as a hard stop in code (owner). |

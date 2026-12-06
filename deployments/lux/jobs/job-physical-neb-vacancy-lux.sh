@@ -14,7 +14,8 @@
 #
 # Default: bcc W in a 2x2x2 conventional supercell (15 atoms), PAW pslibrary 1.0.0, 180/2160 Ry,
 # mv 0.01 Ry (the W-alloy campaign settings, 2026-12-05), 18^3 unit-cell and 9^3 supercell
-# k-meshes (at least the density of 6x6x6 on the 54-site cell),
+# k-meshes (the meshes chosen at the 54-atom 6x6x6 density; owner table 2026-12-05 fixes 54-atom
+# 6x6x6 and 1,024-atom 3x3x3),
 # all 8 GPUs per image (8 k-pools). The result is a single-setting barrier in this cell: supercell
 # and image-count convergence are not tested. It serves as the DFT reference for an MLIP NEB in
 # the same cell.
