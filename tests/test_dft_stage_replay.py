@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """run_relaxation's DFT stage end to end, with the DFT code replaced by a recorded run."""
 
 from __future__ import annotations
@@ -369,3 +380,10 @@ def test_spinor_relaxation_needs_vasp_and_an_explicit_launcher(tmp_path, potcar_
     assert "LNONCOLLINEAR = .TRUE." in incar and "MAGMOM = 1 0 0  0 1 0" in incar
     assert "ISPIN = 2" not in incar
     assert stage.site_moments_muB is None
+
+
+def test_qe_checkpointing_is_refused_because_a_relaxation_cannot_resume(tmp_path):
+    # Every relaxation writes a new run directory, so a stopped pw.x segment has no resume path.
+    with pytest.raises(ValueError, match="cannot be resumed"):
+        DFTBackendConfig(backend="qe", pseudo_dir=str(tmp_path), checkpoint={"enabled": True})
+    assert not DFTBackendConfig(backend="qe", pseudo_dir=str(tmp_path)).checkpoint.enabled

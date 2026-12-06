@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """The ONLY HydraGNN fine-tune: keep pretrained branch-7 (OMat24) as the single head.
 
 matsim-agents uses only HydraGNN branch-7 (OMat24). The other 15 heads are
@@ -56,6 +67,7 @@ import argparse
 import copy
 import json
 import logging
+import math
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,15 +83,21 @@ from matsim_agents.backends.mlip.config import (
 from matsim_agents.backends.mlip.devices import ACCELERATOR_TYPES, default_torch_device
 from matsim_agents.backends.mlip.hydragnn_checkpoint import load_hydragnn_state_dict
 from matsim_agents.backends.mlip.hydragnn_magnetic import (
+    DEFAULT_HEAD_HIDDEN_DIM,
     DEFAULT_HIDDEN_DIM,
     DEFAULT_INDUCED_TOLERANCE,
     DEFAULT_MOMENT_SCALE,
     DEFAULT_NUM_RADIAL,
+    DEFAULT_SIGN_THRESHOLD,
     MAGNETIC_FEATURES_KEY,
+    check_induced_sources,
     check_magnetic_spec,
     check_training_moments,
     install_magnetic_conditioning,
     magnetic_spec,
+    moment_head,
+    predict_moment_parts,
+    predicts_induced,
 )
 from matsim_agents.backends.mlip.hydragnn_newhead import (
     ACTIVATIONS,
@@ -205,6 +223,17 @@ def _resume_single_head_model(model, state_dict, newhead, *, ft_repo, freeze_mod
     return model
 
 
+def _split_training_only(graphs, supplement_graphs, val_fraction, seed):
+    """Random hold-out over the subset graphs; ``supplement_graphs`` join the train split only.
+
+    Splitting after appending supplements would let ``supplement_repeat`` copies of one
+    structure land in both splits and contaminate the validation loss that selects the best
+    checkpoint.
+    """
+    train_graphs, val_graphs = _split(graphs, val_fraction, seed)
+    return list(train_graphs) + list(supplement_graphs), val_graphs
+
+
 def _frame_conditioning(frames, charge: float, spin: float, *, per_frame: bool):
     """The one ``(charge, spin)`` the frames were labelled with.
 
@@ -309,6 +338,7 @@ def _batch_loss_single_head(
     s_scale=1.0,
     autocast_dtype=None,
     readout=GRAPH_READOUT,
+    m_w=0.0,
 ):
     from matsim_agents.backends.mlip.hydragnn_precision import hydragnn_autocast
 
@@ -323,6 +353,7 @@ def _batch_loss_single_head(
             s_w=s_w,
             s_scale=s_scale,
             readout=readout,
+            m_w=m_w,
         )
 
 
@@ -337,8 +368,15 @@ def _batch_loss_single_head_impl(
     s_w=0.0,
     s_scale=1.0,
     readout=GRAPH_READOUT,
+    m_w=0.0,
 ):
     """Energy (per-atom) + force MSE, plus stress MSE when ``s_w > 0``, for the ``branch-0`` head.
+
+    ``m_w > 0`` (a moment-size model) adds the MSE (muB^2) of the predicted moment sizes on
+    the sites with a direction, from a first pass at ``batch.moment_direction``; the energy
+    pass then runs at the DFT sizes along those directions (``batch.magmom``). With induced
+    moments the other sites' squared vector errors against ``batch.moment_induced`` join the
+    same mean, and ``batch.magmom`` holds every site's DFT moment.
 
     ``f_scale``/``e_scale``/``s_scale`` normalise the residuals to ``O(1)`` so the objective
     is well-conditioned and balanced (see :func:`_target_scales`); with the
@@ -359,6 +397,23 @@ def _batch_loss_single_head_impl(
     else:
         inputs = (batch.pos,)
 
+    m_loss = None
+    if m_w > 0:
+        trained_moments = batch.magmom
+        batch.magmom = batch.moment_direction
+        sizes, induced = predict_moment_parts(model, batch)
+        batch.magmom = trained_moments
+        on = torch.linalg.norm(batch.moment_direction, dim=-1) > 0
+        # Per-site squared errors (muB^2): sizes where a direction is imposed and, with
+        # induced moments, the moment vectors of every other site.
+        errors = [(sizes[on] - batch.moment_size[on].to(sizes.dtype)) ** 2]
+        if induced is not None:
+            target = batch.moment_induced.to(induced.dtype)
+            errors.append(((induced[~on] - target[~on]) ** 2).sum(-1))
+        errors = torch.cat(errors)
+        if errors.numel():
+            m_loss = errors.mean()
+
     pred = model(batch)
     energy = structure_energies(pred, batch.batch, num_graphs, readout)
 
@@ -376,15 +431,17 @@ def _batch_loss_single_head_impl(
     f_loss = F.mse_loss(forces_pred / f_scale, batch.forces / f_scale)
     loss = e_w * e_loss + f_w * f_loss
     if use_stress:
-        mask = batch.stress_mask.view(num_graphs)
         cells = batch.cell.view(num_graphs, 3, 3).to(grads[1].dtype)
         volume = torch.linalg.det(cells).abs().view(num_graphs, 1, 1)
-        # Apply mask before division to avoid 0/0 NaN in backward pass on unlabelled frames
-        masked_volume = volume.clone()
-        masked_volume[~mask.view(-1, 1, 1)] = 1.0  # Safe denominator for masked-out frames
-        stress_pred = grads[1] / masked_volume
+        mask = batch.stress_mask.view(num_graphs)
+        # Unlabelled (non-periodic) frames have a zero cell: dividing by their volume gives 0/0 and
+        # a NaN gradient even though the loss selects them out, so give them a unit volume.
+        volume = torch.where(mask.view(-1, 1, 1), volume, torch.ones_like(volume))
+        stress_pred = grads[1] / volume
         target = batch.stress.view(num_graphs, 3, 3)
         loss = loss + s_w * F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
+    if m_loss is not None:
+        loss = loss + m_w * m_loss
     return loss
 
 
@@ -400,6 +457,7 @@ class _LossSpec:
     readout: str = GRAPH_READOUT
     s_w: float = 0.0
     s_scale: float = 1.0
+    m_w: float = 0.0
 
     def __call__(self, model, batch):
         return _batch_loss_single_head(
@@ -413,6 +471,7 @@ class _LossSpec:
             s_scale=self.s_scale,
             autocast_dtype=self.autocast_dtype,
             readout=self.readout,
+            m_w=self.m_w,
         )
 
 
@@ -624,6 +683,22 @@ def _save_single_head_logdir(
 # --------------------------------------------------------------------------- #
 
 
+def _check_magnetic_training(
+    magnetic_features: dict | None, energy_labels: str, moment_size_weight: float
+) -> None:
+    """Refuse magnetic inputs on moment-free labels and a moment-size head without size loss."""
+    if magnetic_features is not None and energy_labels == "pretraining":
+        raise ValueError(
+            "pretraining subsets carry no per-atom moments; magnetic features need DFT magmoms"
+        )
+    if moment_head(magnetic_features) is not None and not (
+        moment_size_weight > 0 and math.isfinite(moment_size_weight)
+    ):
+        raise ValueError(
+            f"a moment-size head needs moment_size_weight > 0; got {moment_size_weight}"
+        )
+
+
 def finetune_hydragnn_newhead(
     dataset_path: str | Path,
     output_dir: str | Path,
@@ -661,6 +736,7 @@ def finetune_hydragnn_newhead(
     backbone_activation: str | None = None,
     magnetic_features: dict | None = None,
     magnetic_induced_tolerance: float = DEFAULT_INDUCED_TOLERANCE,
+    moment_size_weight: float = 1.0,
     supplement_datasets: list[str | Path] | None = None,
     supplement_offsets: str | Path | None = None,
     supplement_repeat: int = 1,
@@ -676,7 +752,9 @@ def finetune_hydragnn_newhead(
     only) are ``"pretrained"`` (default) or ``"silu"``. ``magnetic_features`` (a
     ``magnetic_spec`` record) adds the frames' DFT moments as node inputs; a frame with a
     moment above ``magnetic_induced_tolerance`` (muB) on an element outside its
-    ``magnetizable_elements`` is refused.
+    ``magnetizable_elements`` is refused. A record with a ``moment_head`` trains the
+    moment sizes too, weighted by ``moment_size_weight`` (> 0) per muB^2
+    (:mod:`~matsim_agents.backends.mlip.hydragnn_magnetic`).
     ``supplement_datasets`` (pretraining labels only) adds labelled extxyz frames from
     another DFT code to the training split, converted with the per-element
     ``supplement_offsets`` record (:mod:`.hydragnn_supplement`) and repeated
@@ -697,10 +775,7 @@ def finetune_hydragnn_newhead(
         if value is not None and value not in ACTIVATIONS:
             raise ValueError(f"{name} must be one of {ACTIVATIONS}; got {value!r}")
     magnetic_features = check_magnetic_spec(magnetic_features)
-    if magnetic_features is not None and energy_labels == "pretraining":
-        raise ValueError(
-            "pretraining subsets carry no per-atom moments; magnetic features need DFT magmoms"
-        )
+    _check_magnetic_training(magnetic_features, energy_labels, moment_size_weight)
     code_record = matsim_agents_source_record()  # the code that trains, before any work
     load_pretrained, freeze_mode = _STRATEGY_SPEC[strategy]
     head_index = _resolve_head_index(head)
@@ -748,32 +823,10 @@ def finetune_hydragnn_newhead(
         per_frame=energy_labels == "pretraining",
     )
     charge, spin = conditioning
-    
-    # Convert to graphs BEFORE adding supplement frames (to keep them train-only)
-    graphs = [
-        g
-        for g in (
-            _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
-            for a in frames
-        )
-        if g is not None
-    ]
-    
-    if validation_frames is not None:
-        train_graphs = graphs
-        val_graphs = [
-            g
-            for g in (
-                _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
-                for a in validation_frames
-            )
-            if g is not None
-        ]
-    else:
-        train_graphs, val_graphs = _split(graphs, val_fraction, seed)
-    
-    # Add supplement frames ONLY to training set, after split
     supplement_record = None
+    # Kept apart from ``frames``: supplement frames (and their repeats) are training-only and
+    # never enter the random validation hold-out.
+    extra_frames = []
     if supplement_datasets:
         if energy_labels != "pretraining" or supplement_offsets is None:
             raise ValueError("supplement datasets need pretraining labels and an offsets record")
@@ -791,16 +844,6 @@ def finetune_hydragnn_newhead(
             conditioning,
             repeat=supplement_repeat,
         )
-        # Convert supplement frames to graphs and append only to training
-        supplement_graphs = [
-            g
-            for g in (
-                _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
-                for a in extra_frames
-            )
-            if g is not None
-        ]
-        train_graphs = train_graphs + supplement_graphs
         supplement_record = {
             "datasets": [
                 {"path": str(Path(p).resolve()), "sha256": sha256_file(p)}
@@ -859,6 +902,8 @@ def finetune_hydragnn_newhead(
                 f"cannot resume as {magnetic_features!r}"
             )
         magnetic_features = resumed_magnetic
+        # The resumed record may add a moment-size head the arguments did not name.
+        _check_magnetic_training(magnetic_features, energy_labels, moment_size_weight)
     readout = readout or GRAPH_READOUT
     if readout == NODE_SUM_READOUT:
         node_head_layers = [int(d) for d in (node_head_layers or DEFAULT_NODE_HEAD_LAYERS)]
@@ -935,12 +980,69 @@ def finetune_hydragnn_newhead(
     # --- build graphs ---
     add_edges_pbc = get_radius_graph_pbc(radius=radius, max_neighbours=max_neighbours)
     magnetic = magnetic_features is not None
+    moment_spec = magnetic_features if moment_head(magnetic_features) is not None else None
+    # With induced moments every site's DFT moment is a target, so no element is refused;
+    # a frame with moments but no directed site is, as the head would predict zero there.
     if magnetic:
-        check_training_moments(
-            [*frames, *(validation_frames or [])], magnetic_features, magnetic_induced_tolerance
+        if predicts_induced(magnetic_features):
+            check = check_induced_sources
+        else:
+            check = check_training_moments
+        check(
+            [*frames, *extra_frames, *(validation_frames or [])],
+            magnetic_features,
+            magnetic_induced_tolerance,
         )
-    if len(train_graphs) < 2:
-        raise ValueError(f"Only {len(train_graphs)} usable frames (need >=2 with energy+forces).")
+    graphs = [
+        _atoms_to_data(
+            a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic, moment_spec=moment_spec
+        )
+        for a in frames
+    ]
+    graphs = [g for g in graphs if g is not None]
+    supplement_graphs = [
+        g
+        for g in (
+            _atoms_to_data(
+                a,
+                add_edges_pbc,
+                param_dtype,
+                charge,
+                spin,
+                magnetic=magnetic,
+                moment_spec=moment_spec,
+            )
+            for a in extra_frames
+        )
+        if g is not None
+    ]
+    if len(graphs) + len(supplement_graphs) < 2:
+        raise ValueError(
+            f"Only {len(graphs) + len(supplement_graphs)} usable frames "
+            "(need >=2 with energy+forces)."
+        )
+    if validation_frames is not None:
+        train_graphs = graphs + supplement_graphs
+        val_graphs = [
+            g
+            for g in (
+                _atoms_to_data(
+                    a,
+                    add_edges_pbc,
+                    param_dtype,
+                    charge,
+                    spin,
+                    magnetic=magnetic,
+                    moment_spec=moment_spec,
+                )
+                for a in validation_frames
+            )
+            if g is not None
+        ]
+    else:
+        train_graphs, val_graphs = _split_training_only(
+            graphs, supplement_graphs, val_fraction, seed
+        )
     log.info("Graphs: %d train / %d val", len(train_graphs), len(val_graphs))
 
     # Force/energy normalisation scales (train split only); 1.0 disables it.
@@ -949,6 +1051,7 @@ def finetune_hydragnn_newhead(
     else:
         f_scale, e_scale = 1.0, 1.0
     s_w = float(stress_weight)
+    m_w = float(moment_size_weight) if moment_spec is not None else 0.0
     if s_w < 0:
         raise ValueError(f"stress_weight must be >= 0; got {s_w}")
     s_scale = 1.0
@@ -1002,6 +1105,7 @@ def finetune_hydragnn_newhead(
             "e_scale": e_scale,
             "stress_weight": s_w,
             "s_scale": s_scale,
+            "moment_size_weight": m_w,
             "n_train_stress_frames": n_stress,
             "supplement": supplement_record,
             "protocol": f"newhead-finetune-{strategy}",
@@ -1014,7 +1118,7 @@ def finetune_hydragnn_newhead(
         },
     )
 
-    loss_spec = _LossSpec(e_w, f_w, f_scale, e_scale, autocast_dtype, readout, s_w, s_scale)
+    loss_spec = _LossSpec(e_w, f_w, f_scale, e_scale, autocast_dtype, readout, s_w, s_scale, m_w)
     if not run:
         loader = DataLoader(train_graphs, batch_size=min(batch_size, len(train_graphs)))
         batch = next(iter(loader)).to(dev)
@@ -1079,6 +1183,7 @@ def finetune_hydragnn_newhead(
             "e_scale": e_scale,
             "stress_weight": s_w,
             "s_scale": s_scale,
+            "moment_size_weight": m_w,
             "energy_convention": (
                 HYDRAGNN_PRETRAINING_LABEL
                 if energy_labels == "pretraining"
@@ -1168,6 +1273,31 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_MOMENT_SCALE,
         help="Moments are divided by this (Bohr magnetons) before entering the model.",
     )
+    parser.add_argument(
+        "--magnetic-moment-head",
+        action="store_true",
+        help="Predict the moment sizes from the sign pattern and the environment (needs "
+        "--magnetic-cutoff); a request then sets only each site's direction.",
+    )
+    parser.add_argument("--magnetic-head-hidden-dim", type=int, default=DEFAULT_HEAD_HIDDEN_DIM)
+    parser.add_argument(
+        "--magnetic-sign-threshold",
+        type=float,
+        default=DEFAULT_SIGN_THRESHOLD,
+        help="DFT moment (muB) from which a converged sign overrides the starting sign.",
+    )
+    parser.add_argument(
+        "--magnetic-induced-moments",
+        action="store_true",
+        help="With --magnetic-moment-head: also predict the moments induced on every site "
+        "without a direction (all elements), trained on their DFT moments.",
+    )
+    parser.add_argument(
+        "--moment-size-weight",
+        type=float,
+        default=1.0,
+        help="Weight of the moment-size MSE (per muB^2) for a moment-head model.",
+    )
     parser.add_argument("--output-dir", required=True, help="Output logdir.")
     parser.add_argument("--gfm-logdir", required=True, help="GFM dir (config.json + .pk).")
     parser.add_argument("--strategy", default="unfrozen", choices=list(STRATEGIES))
@@ -1191,7 +1321,8 @@ def main(argv: list[str] | None = None) -> int:
         "--stress-weight",
         type=float,
         default=0.0,
-        help="Weight of the stress MSE (frames with an info['stress'] label); 0 disables it.",
+        help="Weight of the stress MSE (frames with a stress label in info['stress'] or their "
+        "calculator results); 0 disables it.",
     )
     parser.add_argument(
         "--supplement-dataset",
@@ -1227,6 +1358,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if (args.magnetic_cutoff is None) != (args.magnetic_elements is None):
         parser.error("--magnetic-cutoff and --magnetic-elements go together")
+    if args.magnetic_moment_head and args.magnetic_cutoff is None:
+        parser.error("--magnetic-moment-head needs --magnetic-cutoff and --magnetic-elements")
+    if args.magnetic_induced_moments and not args.magnetic_moment_head:
+        parser.error("--magnetic-induced-moments needs --magnetic-moment-head")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     finetune_hydragnn_newhead(
@@ -1272,11 +1407,21 @@ def main(argv: list[str] | None = None) -> int:
                 hidden_dim=args.magnetic_hidden_dim,
                 moment_scale=args.magnetic_moment_scale,
                 magnetizable_elements=args.magnetic_elements,
+                moment_head=(
+                    {
+                        "hidden_dim": args.magnetic_head_hidden_dim,
+                        "sign_threshold": args.magnetic_sign_threshold,
+                        **({"induced": True} if args.magnetic_induced_moments else {}),
+                    }
+                    if args.magnetic_moment_head
+                    else None
+                ),
             )
             if args.magnetic_cutoff is not None
             else None
         ),
         magnetic_induced_tolerance=args.magnetic_induced_tolerance,
+        moment_size_weight=args.moment_size_weight,
     )
     return 0
 

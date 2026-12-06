@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Application configuration: what a scientific application asks the framework to do.
 
 An application (a campaign, a study, a demo) lives outside the package, under ``examples/``

@@ -1,14 +1,30 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """DFT magnetic-moment labels on ASE frames, and model probes evaluated at them.
 
 A labelled frame carries its DFT site moments (Bohr magnetons) as ``magmoms``: in its
 calculator's results (how ASE reads an extxyz ``magmoms`` column) or as a per-atom array.
-They are collinear ``(N,)`` or vector ``(N, 3)``.
+They are collinear ``(N,)`` or vector ``(N, 3)``. A spin-polarized frame also carries the
+starting pattern its DFT run was given, per atom in :data:`STARTING_MOMENTS_ARRAY` (QE
+``starting_magnetization``, a fraction in [-1, 1]; its sign is the requested direction).
 """
 
 from __future__ import annotations
 
 import numpy as np
 from ase import Atoms
+
+# Per-atom starting moments of a spin-polarized DFT frame (absent or all zero: NM).
+STARTING_MOMENTS_ARRAY = "qe_start_mag"
 
 
 def dft_moments(atoms: Atoms) -> np.ndarray | None:
@@ -51,4 +67,4 @@ def evaluation_probe(atoms: Atoms) -> Atoms:
     return probe
 
 
-__all__ = ["dft_moments", "evaluation_probe", "validated_moments"]
+__all__ = ["STARTING_MOMENTS_ARRAY", "dft_moments", "evaluation_probe", "validated_moments"]

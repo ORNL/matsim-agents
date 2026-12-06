@@ -23,7 +23,8 @@
 #
 # Override at submit time: PROJECT_ROOT, QE_PREFIX, MATSIM_PSEUDO_DIR, PHYS_NEB_DIR,
 # MATSIM_NEB_STRUCTURE, MATSIM_NEB_ELEMENT, MATSIM_NEB_PSEUDO_FILE, MATSIM_NEB_LATTICE_GUESS,
-# MATSIM_NEB_ARGS (extra arguments for the driver).
+# MATSIM_NEB_ARGS (extra arguments for the driver), PHYS_NEB_RANKS (8), PHYS_NEB_NPOOL (k-point
+# pools; default RANKS). A rerun in the same PHYS_NEB_DIR reuses finished relaxations.
 # ---------------------------------------------------------------------------
 
 set -euo pipefail
@@ -38,6 +39,9 @@ PSEUDO_DIR="${MATSIM_PSEUDO_DIR:-${PROJ}/cache/pseudopotentials/sssp-1.3.0-pbe-p
 WORK_DIR="${PHYS_NEB_DIR:-${REPO}/.hpc-build/frontier/physical-neb-vacancy/${SLURM_JOB_ID:-local}}"
 export MATSIM_QE_GPU_TELEMETRY_DIR="${WORK_DIR}/qe-gpu-telemetry"
 RANKS="${PHYS_NEB_RANKS:-8}"
+# k-point pools for pw.x (via QE_NPOOL in _qe-step-frontier.sh) and neb.x (--npool). Without
+# them all ranks split one k-point's FFT, which is several times slower for these small cells.
+export QE_NPOOL="${PHYS_NEB_NPOOL:-${RANKS}}"
 THREADS="${OMP_NUM_THREADS:-7}"
 STRUCTURE="${MATSIM_NEB_STRUCTURE:-fcc}"
 ELEMENT="${MATSIM_NEB_ELEMENT:-Al}"
@@ -76,6 +80,7 @@ export PYTHONPATH="${REPO}/src${PYTHONPATH:+:${PYTHONPATH}}"
   --element "${ELEMENT}" \
   --structure "${STRUCTURE}" \
   --lattice-guess "${LATTICE_GUESS}" \
+  --npool "${QE_NPOOL}" \
   --pw-launcher bash "${PW_LAUNCHER}" "{work_dir}" "${PW_BIN}" "{input}" 1 "${RANKS}" "${THREADS}" \
   --neb-launcher bash "${NEB_LAUNCHER}" "${RANKS}" "${THREADS}" \
   ${MATSIM_NEB_ARGS:-}

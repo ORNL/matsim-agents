@@ -20,9 +20,12 @@
 # A variant with supplement_repeat 0 trains on the subset only. Optional: NODEHEAD_EPOCHS (60),
 # NODEHEAD_LR (1e-4), NODEHEAD_BATCH (8), NODEHEAD_SEED (0), NODEHEAD_MAX_NEIGHBOURS (80),
 # NODEHEAD_HEAD_ACTIVATION / NODEHEAD_BACKBONE_ACTIVATION (silu), NODEHEAD_EVAL_ARGS (extra
-# mlip_physics_eval arguments), NODEHEAD_GATE ("W:bcc:3.165": extensivity gate and the subset's
-# test-split errors), NODEHEAD_EVAL_INIT=1 (evaluate NODEHEAD_INIT itself with the same settings,
-# as the baseline; the variant list may then be empty). Results go to NODEHEAD_OUT/eval-<name>/.
+# mlip_physics_eval arguments), NODEHEAD_GATE ("W:bcc:3.165[:MAG]": extensivity gate and the subset's
+# test-split errors; MAG nm|fm=M|afm=M is the gate's --magnetic state, e.g. "Cr:bcc:2.885:afm=0.8"), NODEHEAD_EVAL_INIT=1 (evaluate NODEHEAD_INIT itself with the same settings,
+# as the baseline; the variant list may then be empty), NODEHEAD_QUALIFY_THRESHOLDS (pass/fail
+# limits for scripts/diagnostics/mlip_qualification_gate.py; defaults to
+# benchmarks/refractory_physics/gate.yaml when NODEHEAD_REFERENCE is pbe.yaml, empty disables).
+# Results go to NODEHEAD_OUT/eval-<name>/ (physics-eval.json, qualification.json).
 # The trainer saves only at the end: size the epochs to the wall time.
 # =============================================================================
 set -euo pipefail
@@ -31,9 +34,10 @@ REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 cd "${REPO}"
 INIT=${NODEHEAD_INIT:?set NODEHEAD_INIT to the model logdir to continue}
 SUBSET=${NODEHEAD_SUBSET:?set NODEHEAD_SUBSET to the hydragnn_adios_subset output directory}
-OUT="$(cd "${NODEHEAD_OUT:?set NODEHEAD_OUT}" 2>/dev/null && pwd || mkdir -p "${NODEHEAD_OUT}" && cd "${NODEHEAD_OUT}" && pwd)"
-INIT="$(cd "${INIT}" && pwd)"
-SUBSET="$(cd "${SUBSET}" && pwd)"
+OUT=${NODEHEAD_OUT:?set NODEHEAD_OUT}
+# The eval configs are written below OUT, so a relative logdir would resolve against them.
+mkdir -p "${OUT}"
+INIT="$(cd "${INIT}" && pwd)"; SUBSET="$(cd "${SUBSET}" && pwd)"; OUT="$(cd "${OUT}" && pwd)"
 VARIANTS=${NODEHEAD_VARIANTS-}
 CRYSTALS=${NODEHEAD_EVAL_CRYSTALS:?set NODEHEAD_EVAL_CRYSTALS, e.g. \"W:bcc:3.184\"}
 SUPPLEMENT=${NODEHEAD_SUPPLEMENT:-}
@@ -44,6 +48,11 @@ SEED=${NODEHEAD_SEED:-0}; MAX_NEIGHBOURS=${NODEHEAD_MAX_NEIGHBOURS:-80}
 HEAD_ACT=${NODEHEAD_HEAD_ACTIVATION:-silu}; BACKBONE_ACT=${NODEHEAD_BACKBONE_ACTIVATION:-silu}
 read -r -a EVAL_EXTRA <<< "${NODEHEAD_EVAL_ARGS:-}"
 GATE=${NODEHEAD_GATE:-}; EVAL_INIT=${NODEHEAD_EVAL_INIT:-0}
+# The qualification limits are relative to PBE: by default they apply only with the PBE reference.
+QUALIFY=${NODEHEAD_QUALIFY_THRESHOLDS-}
+if [[ -z "${NODEHEAD_QUALIFY_THRESHOLDS+x}" && "${REFERENCE}" == *pbe.yaml ]]; then
+  QUALIFY=benchmarks/refractory_physics/gate.yaml
+fi
 [[ -n "${VARIANTS}" || "${EVAL_INIT}" == 1 ]] || { echo "nothing to do: set NODEHEAD_VARIANTS" >&2; exit 2; }
 mkdir -p "${OUT}"
 
@@ -64,11 +73,11 @@ evaluate() {  # evaluate NAME LOGDIR: extensivity gate + subset test split, then
   local name=$1 model=$2 dest=${OUT}/eval-$1
   mkdir -p "${dest}"
   if [[ -n "${GATE}" ]]; then
-    local gel glat ga
-    IFS=: read -r gel glat ga <<< "${GATE}"
+    local gel glat ga gmag
+    IFS=: read -r gel glat ga gmag <<< "${GATE}"
     srun -N 1 -n 1 -c 8 --gpus=0 --exact \
       "${PY}" scripts/diagnostics/hydragnn_extensivity_gate.py --logdir "${model}" \
-        --element "${gel}" --lattice "${glat}" --a "${ga}" \
+        --element "${gel}" --lattice "${glat}" --a "${ga}" ${gmag:+--magnetic "${gmag}"} \
         --test-split "${SUBSET}/testset.extxyz" --out "${dest}/extensivity-gate.json" \
         > "${dest}/gate.log" 2>&1 || return 1
   fi
@@ -80,7 +89,18 @@ evaluate() {  # evaluate NAME LOGDIR: extensivity gate + subset test split, then
   srun -N 1 -n 1 -c 8 --gpus=0 --exact \
     "${PY}" scripts/diagnostics/mlip_physics_eval.py --mlip-config "${dest}/mlip-eval.yaml" \
       "${cargs[@]}" "${ref[@]}" --out "${dest}/physics-eval.json" "${EVAL_EXTRA[@]}" \
-      > "${dest}/eval.log" 2>&1
+      > "${dest}/eval.log" 2>&1 || return 1
+  [[ -n "${QUALIFY}" ]] || return 0
+  local ext=()
+  [[ -f "${dest}/extensivity-gate.json" ]] && ext=(--extensivity "${dest}/extensivity-gate.json")
+  # A model that is not qualified is a result, not a job failure.
+  if "${PY}" scripts/diagnostics/mlip_qualification_gate.py --physics-eval "${dest}/physics-eval.json" \
+      "${ext[@]}" --thresholds "${QUALIFY}" --out "${dest}/qualification.json" \
+      > "${dest}/qualification.log" 2>&1; then
+    echo "${name}: QUALIFIED"
+  else
+    echo "${name}: NOT QUALIFIED (see ${dest}/qualification.log)"
+  fi
 }
 
 variant() {  # variant NAME STRESS_WEIGHT REPEAT

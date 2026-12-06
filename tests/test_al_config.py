@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Unit tests for the active-learning configuration loader.
 
 Covers:
@@ -636,3 +647,13 @@ def test_top_level_hydragnn_vasp_and_seed_structures_are_rejected(
         ALConfig.from_yaml(cfg_path)
     missing = {error["loc"] for error in excinfo.value.errors() if error["type"] == "missing"}
     assert {("mlip",), ("dft",), ("md", "seed_source")} <= missing
+
+
+def test_dlm_spin_flips_need_magnetism(tmp_path, required_paths, monkeypatch):
+    body = _minimal_yaml().replace("__SEED_PATH__", required_paths["seed_path"])
+    body = body.replace("  n_steps: 50\n", "  n_steps: 50\n  dlm_spin_flip_fs: 5.0\n")
+    for k, v in required_paths.items():
+        if k != "seed_path":
+            monkeypatch.setenv(k, v)
+    with pytest.raises(ValidationError, match="dlm_spin_flip_fs needs magnetism"):
+        ALConfig.from_yaml(_write(tmp_path, "al.yaml", body))

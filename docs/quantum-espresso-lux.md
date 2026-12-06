@@ -125,9 +125,12 @@ remain installed.
   turns on Open MPI's locks. Open MPI 5.0.10's `pml/ucx` then clears the Fortran
   handles of requests from Fortran `MPI_ISEND` (LAXlib's matrix redistribution)
   after it has destroyed their table. QE calls MPI from threads only inside
-  `!$omp single`, so `serialized` is enough.
+  `!$omp single`, so `serialized` is enough, and it costs no time: the 128-atom
+  W-alloy takes 583 s (128×1) and 785 s (64×2), against 581 s and 781 s at
+  `MPI_THREAD_MULTIPLE`.
   `validation/harness/cpu-thread-level-check.sh` reproduces the abort and checks
-  the setting.
+  the setting (job 461105: the three ScaLAPACK runs abort at `multiple`; all
+  four runs exit 0 at `serialized`).
 
 ## Toolchain (pinned)
 
@@ -433,6 +436,20 @@ srun -n 4 "$CPU_BIN/epw.x" -nk 4 -in epw.in
 
 `epw.x` reads the `pw.x` and `ph.x` results of either build; give it as many
 k-point pools as MPI ranks.
+
+`bands.x` on large low-symmetry cells: set `lsym=.false.` in `&bands` unless you need the
+band-symmetry labels (`filband.rap`). The band energies (`filband`) are identical either way.
+On the 128-atom W-alloy (`deployments/lux/benchmarks/qe-walloy128-pw.in`, point group C_1,
+1046 bands, 21 k-points), the symmetry analysis dominates and does not scale with ranks:
+
+| `bands.x` | default (`lsym=.true.`) | `lsym=.false.` |
+|---|---|---|
+| 1 GPU | 829 s | — |
+| 1 CPU rank | 824 s | 232 s |
+| 16 CPU ranks | 2356 s | 59 s |
+
+The GPU build gives no speedup for `bands.x`; run it on CPU ranks (jobs 461048, 461176;
+`deployments/lux/validation/harness/perf-walloy128-bands.sh`).
 
 ### Environment module
 

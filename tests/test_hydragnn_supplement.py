@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Per-element DFT-code offsets and the supplement-frame label conversion."""
 
 from __future__ import annotations
@@ -88,3 +99,17 @@ def test_offsets_record_schema_is_checked(tmp_path):
     p.write_text('{"schema": "other"}')
     with pytest.raises(ValueError, match="not a"):
         load_offsets(p)
+
+
+def test_supplement_repeats_stay_out_of_the_random_validation_split():
+    pytest.importorskip("torch")
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import (
+        _split_training_only,
+    )
+
+    subset = [f"subset-{i}" for i in range(10)]
+    supplement = ["supp-0", "supp-0", "supp-1", "supp-1"]  # supplement_repeat=2
+    train, val = _split_training_only(subset, supplement, 0.2, seed=0)
+    assert val and all(g.startswith("subset-") for g in val)
+    assert sorted(train + val) == sorted(subset + supplement)
+    assert train[-len(supplement) :] == supplement

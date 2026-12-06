@@ -8,13 +8,56 @@ numbers behind each choice. It covers the measured evidence only. No protocol is
 | Parameter | Value for the campaign | Status | Evidence in one line |
 |---|---|---|---|
 | Functional and pseudopotentials | PBE, PSlibrary 1.0.0 PAW (`W.pbe-spn-kjpaw_psl.1.0.0.UPF`, Re, He) | fixed | Chosen before the scans; the scans test numerics, not this choice |
-| `conv_thr` | 1e-7 Ry | qualified | 1e-6 fails on forces (0.0073 eV/A); 1e-7 and 1e-8 agree within every limit |
-| k-mesh | 7x7x7 on the 54-site cell (k-spacing 0.10 1/A) | provisional | 6x6x6 passes against 7x7x7, 5x5x5 does not; no denser mesh was run |
-| `ecutwfc` / `ecutrho` | 100 / 1200 Ry | not converged | 90/1080 differs from 100/1200 by 1.093 meV/atom against a 1.0 limit |
+| `conv_thr` | 1e-7 Ry | qualified | 1e-6 fails on forces (0.0073 eV/A); 1e-7 and 1e-8 agree within every limit. The HydraGNN fine-tuning labels use a tighter 1e-9 Ry (`docs/hydragnn-finetune-dataset-protocol.md`); the two values are separate settings |
+| k-mesh | 6x6x6 on the 54-atom cell; 3x3x3 on the 1,024-atom cell | owner decision 2026-12-05, fixed per cell size | 6x6x6 passes against 7x7x7, 5x5x5 does not; on a six-element SQS, 6x6x6 is within 4.1 meV/A of 8x8x8 and 4x4x4 is not (16.6) |
+| `ecutwfc` / `ecutrho` | 180 / 2160 Ry (owner decision 2026-12-05; was 100 / 1200) | decided, not shown converged | 140/1680 differs from 100/1200 by up to 5.4 meV/atom and 0.18 GPa on the 2-atom element cells; 90/1080 differs from 100/1200 by 1.093 meV/atom |
 | Smearing | Marzari-Vanderbilt, `degauss` 0.010 Ry | provisional | 0.010 versus 0.005 gives a 0.0265 eV/A force difference against 0.005; scanned at a coarse mesh |
 
 Every protocol in [qe-protocols.yaml](../../deployments/common/qe-protocols.yaml) stays `unqualified`.
 The values above are stored there under `provisional_recommendation`, not in any `settings` block.
+
+## Owner decision, 2026-12-05: 180/2160 Ry and a fixed k-point mesh per cell size
+
+The owner decided, for every calculation of the campaign (the 1,024-site production runs, the
+MLIP fine-tuning labels, NEB and the smaller-cell tiers):
+
+- **Cutoff 180/2160 Ry** (density ratio 12, as before). On the 2-atom element cells at
+  12x12x12, 140/1680 - 100/1200 was -1.1 to -5.4 meV/atom (spread 4.3 meV/atom) and up to
+  0.18 GPa in stress. Both exceed the 1 meV/atom and 0.1 GPa criteria, so 100/1200 is not
+  converged. 180/2160 is the denser reference of that scan; its own comparison
+  (`ecut180/`, jobs 463341-463344) was still running when the decision was made. Accuracy
+  is not relaxed to reduce cost: if those runs show 180/2160 is not converged either, the
+  cutoff goes up again.
+- **k-points: a fixed mesh per cell size**, set in each configuration (not a k-density and
+  not a hard stop in code):
+  - Six-element 54-site SQS at 100/1200: 4x4x4 differs from 8x8x8 by 16.6 meV/A (max)
+    and 6.1 meV/A (RMS) in force, failing the 5 meV/A rule. 6x6x6 gives 4.1 and 1.3,
+    with energy within 0.03 meV/atom and stress within 0.035 GPa.
+
+| Cell | L | Mesh | n x L |
+|---|---|---|---|
+| 54-atom (3x3x3 bcc) | 9.48 A | 6x6x6 | 56.9 A |
+| 1,024-atom (8x8x8 bcc) | 25.28 A | 3x3x3 | 75.8 A |
+
+L is the cell edge at a = 3.16 A. The mesh is fixed by the cell size, so a strained, rattled,
+hcp or other-composition 54-atom frame also uses 6x6x6, even where its own n x L is below
+56.9 A (round 0: 1,337 of 2,270 frames, minimum 48.4 A on hcp Hf). Every structure of the
+1,024-atom campaign (parent and the defect cells derived from it) uses 3x3x3. Where the mesh
+is set:
+
+- 54-atom labels: `KPTS = (6, 6, 6)` in `scripts/datasets/finetune_round0.py`, written to
+  each frame's `kpts`.
+- 1,024-atom production: `qe.kpts: [3, 3, 3]` in [campaign.yaml](campaign.yaml).
+
+The smaller tiers keep the meshes chosen earlier at the 54-atom density: the 16-site NEB
+supercell (6.32 A) 9x9x9 and the 2-atom references (3.16 A) 18x18x18.
+
+Not changed: smearing (MV 0.010 Ry, pending the smearing scan), `conv_thr`, and the
+isolated-molecule gas references (Gamma only). Every label computed at 100/1200 or below the k
+floor is superseded and is relabelled, not mixed. Smoke tests are tests and are not rerun.
+
+180/2160 is the owner's decision for the 1,024-site production campaign. It is not conditional
+on a test run. Cost: about 2.4x the plane waves and density-grid points of 100/1200.
 
 ## Collecting magnetic-state results
 

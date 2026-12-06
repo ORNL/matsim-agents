@@ -2,7 +2,7 @@
 # Run:       matsim-agents neb mlip neb.yaml --dispatch --out neb_run
 mlip:
   backend: hydragnn
-  logdir: ${HYDRAGNN_DIR}/examples/multidataset_hpo_sc26/multidataset_hpo-BEST6-fp64
+  logdir: ${HYDRAGNN_BEST6_LOGDIR}   # exported by deployments/common/hydragnn-env.sh
   checkpoint: multidataset_hpo-BEST6-fp64_epoch_97.pk
   inference_head: OMat24
   hydragnn_root: ${HYDRAGNN_DIR}

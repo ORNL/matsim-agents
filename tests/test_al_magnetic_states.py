@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Magnetic-state labelling in the AL loop: survey states, candidate expansion and config."""
 
 from __future__ import annotations
@@ -377,3 +388,208 @@ def test_polarization_only_configuration_checks_signs():
     atoms.set_initial_magnetic_moments([2.0, -1.0, np.nan, 0.0])
     with pytest.raises(MagneticMomentsError, match="finite"):
         config.check_site_moments(atoms)
+
+
+def _cr_alloy(n_cr=16):
+    atoms = bulk("W", "bcc", a=A, cubic=True).repeat((3, 3, 3))  # 54 sites
+    symbols = atoms.get_chemical_symbols()
+    for i in range(0, 3 * n_cr, 3):
+        symbols[i] = "Cr"
+    atoms.set_chemical_symbols(symbols)
+    return atoms
+
+
+def _dlm_cfg(n):
+    return ALMagnetismConfig(
+        survey=SURVEY, states=ALL_STATES, nn_cutoff_A=bcc_nn_cutoff(A), dlm_patterns=n
+    )
+
+
+def test_dlm_patterns_add_seeded_random_sign_labels():
+    out = expand_magnetic_states([Candidate(candidate_id="c0", atoms=_cr_alloy())], _dlm_cfg(5))
+    dlm = [c for c in out if c.metadata["magnetic_dlm"]]
+    assert len(out) == 3 + 5 and len(dlm) == 5
+    assert all(c.candidate_id.startswith("c0-dlm-") for c in dlm)
+    cr = np.array(_cr_alloy().get_chemical_symbols()) == "Cr"
+    patterns = []
+    for c in dlm:
+        m = c.atoms.get_initial_magnetic_moments()
+        assert np.all(m[~cr] == 0) and np.allclose(np.abs(m[cr]), 1.0)
+        assert m[cr].sum() == 0  # half up, half down
+        qe = c.magnetic_config.qe_starting_magnetization
+        qe = np.asarray(qe)
+        assert np.allclose(np.abs(qe[cr]), 0.1) and np.all(qe[~cr] == 0)
+        assert np.array_equal(np.sign(qe[cr]), np.sign(m[cr]))  # QE gets the signed start
+        assert c.metadata["magnetic_parent_candidate_id"] == "c0"  # budgeted with its geometry
+        patterns.append(tuple(np.sign(m[cr])))
+    assert len(set(patterns)) == 5
+    again = expand_magnetic_states([Candidate(candidate_id="c0", atoms=_cr_alloy())], _dlm_cfg(5))
+    assert [c.candidate_id for c in again] == [c.candidate_id for c in out]  # resumable
+    other = expand_magnetic_states([Candidate(candidate_id="c1", atoms=_cr_alloy())], _dlm_cfg(5))
+    other_patterns = {
+        tuple(np.sign(c.atoms.get_initial_magnetic_moments()[cr]))
+        for c in other
+        if c.metadata["magnetic_dlm"]
+    }
+    assert other_patterns != set(patterns)  # the seed depends on the candidate
+
+
+def test_dlm_patterns_stop_when_the_cell_has_no_more_distinct_patterns(monkeypatch):
+    import matsim_agents.science.magnetism.generators as gen
+
+    draws = []
+
+    class _Counting:
+        def __init__(self, rng):
+            self.rng = rng
+
+        def choice(self, *args, **kwargs):
+            draws.append(1)
+            return self.rng.choice(*args, **kwargs)
+
+    real = gen.numpy_rng
+    monkeypatch.setattr(gen, "numpy_rng", lambda *a: _Counting(real(*a)))
+    atoms = _cr_alloy(2)
+    atoms.arrays["atom_id"] = np.arange(len(atoms))
+    out = gen.seeded_collinear_alternatives(atoms, "two", {"Cr": 1.0}, n=1000, seed=3)
+    assert len(out) == 2  # C(2, 1): up-down and down-up
+    assert len(draws) < 100  # stops once both are found, not after 20 * 1000 draws
+
+
+def test_dlm_patterns_skip_cells_without_two_magnetic_sites():
+    cfg = _dlm_cfg(4)
+    single = expand_magnetic_states([Candidate(candidate_id="s", atoms=_cr_alloy(1))], cfg)
+    assert not any(c.metadata["magnetic_dlm"] for c in single)
+    plain = expand_magnetic_states([Candidate(candidate_id="w", atoms=_cr_alloy(0))], cfg)
+    assert [c.metadata["magnetic_state"] for c in plain] == ["nonmagnetic"]
+    with pytest.raises(ValidationError):
+        _dlm_cfg(-1)
+
+
+def _md_dlm_candidate():
+    atoms = _cr_alloy(4)
+    signs = np.zeros(len(atoms))
+    cr = [i for i, s in enumerate(atoms.get_chemical_symbols()) if s == "Cr"]
+    signs[cr] = [1.0, -1.0, -1.0, 1.0]
+    atoms.set_initial_magnetic_moments(0.7 * signs)  # the pattern MD sampled the frame at
+    return Candidate(candidate_id="md0", atoms=atoms, metadata={"dlm_spin_flip_fs": 5.0}), signs
+
+
+def test_md_dlm_frames_are_labelled_in_their_sampled_pattern():
+    cand, signs = _md_dlm_candidate()
+    out = expand_magnetic_states([cand], _cfg())
+    first = out[0]
+    assert first.candidate_id == "md0-md-dlm"
+    assert first.metadata["magnetic_md_dlm_pattern"] and first.metadata["magnetic_dlm"]
+    np.testing.assert_array_equal(np.sign(first.atoms.get_initial_magnetic_moments()), signs)
+    # QE starts from the survey polarization with the sampled signs.
+    np.testing.assert_allclose(
+        first.magnetic_config.polarizations_for_atoms(first.atoms), 0.1 * signs
+    )
+    first.magnetic_config.check_site_moments(first.atoms)
+    assert [c.metadata["magnetic_state"] for c in out[1:]] == ALL_STATES
+
+
+def test_second_start_runs_each_polarized_state_twice_and_keeps_the_lower_energy():
+    from types import SimpleNamespace
+
+    from matsim_agents.workflows.active_learning.magnetic_states import keep_lower_energy_starts
+
+    cfg = ALMagnetismConfig(
+        survey=SURVEY,
+        states=ALL_STATES,
+        nn_cutoff_A=bcc_nn_cutoff(A),
+        second_start_qe_magnetization=0.3,
+    )
+    out = expand_magnetic_states(
+        [Candidate(candidate_id="c0", atoms=_cell(["Cr", "Cr", "W", "W"]))], cfg
+    )
+    ids = [c.candidate_id for c in out]
+    assert ids == [
+        "c0-nonmagnetic",
+        "c0-ferromagnetic",
+        "c0-ferromagnetic-start2",
+        "c0-antiferromagnetic",
+        "c0-antiferromagnetic-start2",
+    ]
+    by_id = {c.candidate_id: c for c in out}
+    for state in ("ferromagnetic", "antiferromagnetic"):
+        one, two = by_id[f"c0-{state}"], by_id[f"c0-{state}-start2"]
+        p1 = one.magnetic_config.polarizations_for_atoms(one.atoms)
+        p2 = two.magnetic_config.polarizations_for_atoms(two.atoms)
+        np.testing.assert_array_equal(np.sign(p1), np.sign(p2))
+        assert np.max(np.abs(p1)) == 0.1 and np.max(np.abs(p2)) == 0.3
+        two.magnetic_config.check_site_moments(two.atoms)
+        assert two.metadata["magnetic_parent_candidate_id"] == "c0"
+
+    def frame(cid, energy):
+        atoms = by_id[cid].atoms.copy()
+        return SimpleNamespace(
+            atoms=atoms,
+            energy_eV=energy,
+            forces_eV_per_A=np.zeros((len(atoms), 3)),
+            magmoms_muB=np.zeros(len(atoms)),
+            source_work_dir=f"/x/{cid}",
+        )
+
+    frames = [
+        frame("c0-nonmagnetic", -1.0),
+        frame("c0-ferromagnetic", -2.0),
+        frame("c0-ferromagnetic-start2", -2.5),  # the larger start wins
+        frame("c0-antiferromagnetic", -3.0),  # its second start did not converge
+    ]
+    kept = keep_lower_energy_starts(frames, out)
+    assert [f.source_work_dir.rsplit("/", 1)[1] for f in kept] == [
+        "c0-nonmagnetic",
+        "c0-ferromagnetic-start2",
+        "c0-antiferromagnetic",
+    ]
+    assert kept[1].atoms.info["magnetic_start_energies_eV"] == {
+        "c0-ferromagnetic": -2.0,
+        "c0-ferromagnetic-start2": -2.5,
+    }
+    assert kept[2].atoms.info["magnetic_start_kept"] == "c0-antiferromagnetic"
+    assert "magnetic_start_kept" not in kept[0].atoms.info
+
+    # A lower energy without usable moments does not win; both finite energies are recorded.
+    broken = frame("c0-ferromagnetic-start2", -9.0)
+    broken.magmoms_muB = np.zeros(2)
+    kept = keep_lower_energy_starts([frame("c0-ferromagnetic", -2.0), broken], out)
+    assert [f.source_work_dir for f in kept] == ["/x/c0-ferromagnetic"]
+    assert kept[0].atoms.info["magnetic_start_energies_eV"] == {
+        "c0-ferromagnetic": -2.0,
+        "c0-ferromagnetic-start2": -9.0,
+    }
+
+
+def test_a_tiny_second_start_is_refused_at_load():
+    with pytest.raises(ValidationError):
+        ALMagnetismConfig(
+            survey=SURVEY,
+            states=ALL_STATES,
+            nn_cutoff_A=bcc_nn_cutoff(A),
+            second_start_qe_magnetization=1e-10,
+        )
+
+
+def test_md_dlm_moments_on_an_unsurveyed_element_are_refused():
+    cand, signs = _md_dlm_candidate()
+    m = cand.atoms.get_initial_magnetic_moments()
+    m[np.flatnonzero(signs == 0)[0]] = 0.2  # a W site with a moment, W not in the survey
+    cand.atoms.set_initial_magnetic_moments(m)
+    with pytest.raises(ValueError, match=r"\['W'\].*magnetism.survey.elements"):
+        expand_magnetic_states([cand], _cfg())
+
+
+def test_md_dlm_pattern_matching_a_requested_state_is_run_once():
+    atoms = _cell(["Cr", "Cr", "W", "W"])
+    afm = [c for c in expand_magnetic_states([Candidate("a", atoms.copy())], _cfg())][-1]
+    m = afm.atoms.get_initial_magnetic_moments() * 0.7  # same signs, MD sizes
+    atoms.set_initial_magnetic_moments(m)
+    out = expand_magnetic_states(
+        [Candidate("md1", atoms, metadata={"dlm_spin_flip_fs": 5.0})], _cfg()
+    )
+    ids = [c.candidate_id for c in out]
+    assert ids == ["md1-nonmagnetic", "md1-ferromagnetic", "md1-antiferromagnetic"]
+    assert out[-1].metadata["magnetic_state_tags"] == ["md1-antiferromagnetic", "md1-md-dlm"]
+    assert out[-1].metadata["magnetic_md_dlm_pattern"]

@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Build exploratory spectrum-weighted source terms from cascade ensembles."""
 
 from __future__ import annotations
@@ -133,18 +144,7 @@ class CascadeSourceSpec(BaseModel):
         if "frenkel_pairs" in self.cluster_sources:
             raise ValueError("Frenkel-pair counts do not identify a paired cluster state")
         for observable, mapping in self.cluster_sources.items():
-            state = mapping.state
-            expected = {
-                "vacancies": (1, 0),
-                "interstitials": (0, 1),
-            }[observable]
-            if (
-                (state.n_vacancies, state.n_interstitials) != expected
-                or state.n_helium
-                or state.n_hydrogen
-                or state.solutes
-            ):
-                raise ValueError(f"{observable} source needs a matching unit defect state")
+            check_unit_defect_mapping(observable, mapping)
         species_mappings = (
             self.species_interstitial_sources,
             self.species_substitutional_sources,
@@ -154,30 +154,55 @@ class CascadeSourceSpec(BaseModel):
                 raise ValueError("species sources require the interstitials observable")
             if self.pair_source is not None:
                 raise ValueError("species sources cannot be combined with geometric pair sources")
-            keys = [
-                mapping.state.key for mappings in species_mappings for mapping in mappings.values()
-            ]
-            if len(set(keys)) != len(keys):
-                raise ValueError("species source classes require distinct cluster states")
-            for interstitial, mappings in zip((True, False), species_mappings, strict=True):
-                for element, mapping in mappings.items():
-                    if element not in chemical_symbols[1:]:
-                        raise ValueError(f"invalid species source element {element!r}")
-                    state = mapping.state
-                    expected = (
-                        {"He": 1}
-                        if element == "He"
-                        else {"H": 1}
-                        if element == "H"
-                        else {element: 1}
-                    )
-                    if interstitial and element not in {"H", "He"}:
-                        expected["I"] = 1
-                    if state.inventory != expected:
-                        raise ValueError(
-                            f"species source {element} has incompatible state inventory"
-                        )
+            check_species_mappings(*species_mappings)
         return self
+
+
+UNIT_DEFECT_STATES = {"vacancies": (1, 0), "interstitials": (0, 1)}
+
+
+def check_unit_defect_mapping(observable: str, mapping: ClusterSourceSpec) -> None:
+    """A defect-count source must map to the matching unit vacancy or interstitial state."""
+    if observable == "frenkel_pairs":
+        raise ValueError("Frenkel-pair counts do not identify a paired cluster state")
+    expected = UNIT_DEFECT_STATES.get(observable)
+    if expected is None:
+        raise ValueError(
+            f"no unit defect state for {observable!r}; use one of {sorted(UNIT_DEFECT_STATES)}"
+        )
+    state = mapping.state
+    if (
+        (state.n_vacancies, state.n_interstitials) != expected
+        or state.n_helium
+        or state.n_hydrogen
+        or state.solutes
+    ):
+        raise ValueError(f"{observable} source needs a matching unit defect state")
+
+
+def species_inventory(element: str, interstitial: bool) -> dict[str, int]:
+    """The inventory of one atom of ``element`` on an interstitial or a lattice site."""
+    if element not in chemical_symbols[1:]:
+        raise ValueError(f"invalid species source element {element!r}")
+    expected = {element: 1}
+    if interstitial and element not in {"H", "He"}:
+        expected["I"] = 1
+    return expected
+
+
+def check_species_mappings(
+    interstitial_sources: dict[str, ClusterSourceSpec],
+    substitutional_sources: dict[str, ClusterSourceSpec],
+) -> None:
+    """Each species mapping must hold exactly one atom of its element; states must be distinct."""
+    species_mappings = (interstitial_sources, substitutional_sources)
+    keys = [mapping.state.key for mappings in species_mappings for mapping in mappings.values()]
+    if len(set(keys)) != len(keys):
+        raise ValueError("species source classes require distinct cluster states")
+    for interstitial, mappings in zip((True, False), species_mappings, strict=True):
+        for element, mapping in mappings.items():
+            if mapping.state.inventory != species_inventory(element, interstitial):
+                raise ValueError(f"species source {element} has incompatible state inventory")
 
 
 def classify_pair_record(
@@ -323,11 +348,14 @@ def build_cascade_sources(
         "interstitials" in spec.cluster_sources
         and not species_sources
         and any(
-            entry.product_kind == "emitted_light_ion"
-            or (
-                entry.product_kind == "transmutation_daughter"
-                and entry.parent is not None
-                and entry.parent.element != entry.species.element
+            entry.total_rate > 0
+            and (
+                entry.product_kind == "emitted_light_ion"
+                or (
+                    entry.product_kind == "transmutation_daughter"
+                    and entry.parent is not None
+                    and entry.parent.element != entry.species.element
+                )
             )
             for entry in spectrum.spectra
         )
@@ -346,6 +374,8 @@ def build_cascade_sources(
                 "species source elements must be distinct from the host composition"
             )
         for entry in spectrum.spectra:
+            if not entry.total_rate > 0:
+                continue  # never sampled, so it produces no species to map
             if entry.product_kind == "emitted_light_ion":
                 if entry.species.element not in spec.species_interstitial_sources:
                     raise UnsupportedProductSource(
@@ -585,6 +615,9 @@ def build_cascade_sources(
             results[observable]["cluster_source"] = cluster_source.model_dump(mode="json")
     result = {
         "status": "exploratory_unqualified",
+        "material": spectrum.scenario.parent_alloy_id,
+        "temperature_K": temperature_K,
+        "cascade_provenance": cascade_provenance,
         "observables": results,
         "caveats": [
             "unstable and boundary-contaminated cascades are excluded and can bias yields",

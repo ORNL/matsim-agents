@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Per-atom magnetic moments as extra node inputs to the HydraGNN branch-7 backbone.
 
 The moments ``m_i`` (vectors; collinear moments lie on ``z``) enter only through scalars
@@ -21,12 +32,45 @@ structure whose moments are all zero keeps the pretrained output whatever is lea
 The PaiNN vector channel is left alone: putting ``m_i`` there would tie spin to lattice
 directions (spin-orbit-like) and break the time-reversal and spin-rotation invariance.
 
-Moments are inputs, never predictions. The record lists the ``magnetizable_elements`` the
-model was trained to treat as carrying moments. At inference (:func:`requested_moments`) a
-structure's moments come from its per-site ``initial_magmoms``, else from a per-element map
-supplied with the task, else they are zero when the structure holds no magnetizable element.
-A structure holding one with neither is refused, so moments are needed only where
-magnetism is studied.
+Without a moment-size head, moments are inputs only. The record lists the
+``magnetizable_elements`` the model was trained to treat as carrying moments. At inference
+(:func:`requested_moments`) a structure's moments come from its per-site ``initial_magmoms``,
+else from a per-element map supplied with the task, else they are zero when the structure
+holds no magnetizable element. A structure holding one with neither is refused, so moments
+are needed only where magnetism is studied.
+
+Moment-size head (``moment_head`` in the record): the request then fixes only each site's
+direction ``s_i`` (a unit vector, or 0 for a site without a moment). The sizes are predicted
+from the local environment and the order, as per-atom outputs of the shared backbone, the
+multi-task HydraGNN of Lupo Pasini, Zhang, Reeve & Choi, Mach. Learn.: Sci. Technol. 3,
+025007 (2022), doi:10.1088/2632-2153/ac6a51, where atomic moments of FePt were predicted
+alongside the mixing enthalpy. Here two passes share the weights:
+
+1. the backbone runs with input moments ``s_i``; a head on its last node features gives
+   ``|m_i| = softplus(MLP(h_i))``, so the size depends on the order (Cr carries a moment in
+   AFM and loses it in FM) as well as on the environment;
+2. the energy pass runs with ``m_i = |m_i| s_i``.
+
+Forces and stress are derivatives of the second pass through the predicted sizes too, so the
+model is conservative. At the DFT self-consistent moments ``dE/dm`` vanishes, so this total
+derivative is what the Hellmann-Feynman forces of a labelled frame measure. Training
+(:func:`moment_pattern`) takes ``s_i`` from the frame's starting pattern, as a policy gives it
+at inference, corrected where the SCF reversed a moment. The energy pass is then trained at
+the DFT sizes along ``s_i``, and pass 1 on the sizes.
+
+Induced moments (``induced`` in the moment head): the surrogate then reproduces the DFT
+moment on every site, whatever its element. A site with an imposed direction keeps the size
+head above. A site without one (``s_i = 0``: an element the policy gives no direction, or a
+site started at zero) gets the moment its neighbours induce,
+``m_i = sum_j sum_k a_ik phi_k(r_ij) |m_j| s_j``, with ``a_i = MLP(h_i)`` (``num_radial``
+channels, last layer starting at zero), the radial basis ``phi_k`` of the pair features and
+the neighbours' predicted moments as sources (a collapsed moment induces nothing). The form
+is a sum of neighbour moments with invariant coefficients, so it rotates with the spins,
+reverses under ``m -> -m`` and vanishes in a non-magnetic state (all ``s_j = 0``); the sign
+relative to the neighbours (parallel or antiparallel) is learned. It is trained on the DFT
+moment vectors of those sites, and the energy pass then runs at the DFT moments of every
+site, as it is evaluated at inference. No element list enters: which sites carry an induced
+moment is what the DFT labels say.
 """
 
 from __future__ import annotations
@@ -35,12 +79,20 @@ import math
 
 import numpy as np
 
-from matsim_agents.core.magnetic_labels import dft_moments
+from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY, dft_moments
 from matsim_agents.core.site_moments import MagneticMomentsError
 
 MAGNETIC_FEATURES_KEY = "magnetic_features"
 MAGMOM_ATTR = "magmom"
 _SPEC_KEYS = ("num_radial", "cutoff", "hidden_dim", "moment_scale", "magnetizable_elements")
+MOMENT_HEAD_KEY = "moment_head"
+_HEAD_KEYS = ("hidden_dim", "sign_threshold")
+# Optional: induced moments on every site without an imposed direction (absent: off).
+INDUCED_KEY = "induced"
+# Defaults of a moment-size head: MLP width, and the DFT moment (muB) below which a site
+# keeps its starting sign rather than its converged one.
+DEFAULT_HEAD_HIDDEN_DIM = 64
+DEFAULT_SIGN_THRESHOLD = 0.1
 # Defaults for a new record: radial channels, MLP width, and the moment unit (Bohr magnetons).
 DEFAULT_NUM_RADIAL = 8
 DEFAULT_HIDDEN_DIM = 64
@@ -66,11 +118,15 @@ def magnetic_spec(
     hidden_dim: int,
     moment_scale: float,
     magnetizable_elements,
+    moment_head: dict | None = None,
 ) -> dict:
     """A validated ``magnetic_features`` record (as stored in ``newhead.json``).
 
     ``magnetizable_elements`` are the elements whose moments must be given at inference;
-    a structure without any of them is evaluated at zero moments.
+    a structure without any of them is evaluated at zero moments. ``moment_head``
+    (``{"hidden_dim", "sign_threshold"}``, optionally ``"induced": true``) adds the moment-size
+    head, and with ``induced`` the induced moments of the sites without a direction; a record
+    without it has none.
     """
     spec = {
         "num_radial": int(num_radial),
@@ -83,6 +139,28 @@ def magnetic_spec(
         raise ValueError(f"magnetic num_radial and hidden_dim must be positive; got {spec}")
     if not (spec["cutoff"] > 0 and spec["moment_scale"] > 0):
         raise ValueError(f"magnetic cutoff and moment_scale must be positive; got {spec}")
+    if moment_head is not None:
+        if not isinstance(moment_head, dict) or set(moment_head) not in (
+            set(_HEAD_KEYS),
+            {*_HEAD_KEYS, INDUCED_KEY},
+        ):
+            raise ValueError(
+                f"moment_head must record exactly {_HEAD_KEYS} (and optionally "
+                f"{INDUCED_KEY!r}); got {moment_head!r}"
+            )
+        head = {
+            "hidden_dim": int(moment_head["hidden_dim"]),
+            "sign_threshold": float(moment_head["sign_threshold"]),
+        }
+        if INDUCED_KEY in moment_head:
+            if not isinstance(moment_head[INDUCED_KEY], bool):
+                raise ValueError(f"moment_head {INDUCED_KEY!r} must be true or false")
+            head[INDUCED_KEY] = moment_head[INDUCED_KEY]
+        if head["hidden_dim"] < 1 or not (
+            head["sign_threshold"] >= 0 and math.isfinite(head["sign_threshold"])
+        ):
+            raise ValueError(f"moment_head needs hidden_dim >= 1 and sign_threshold >= 0; {head}")
+        spec[MOMENT_HEAD_KEY] = head
     return spec
 
 
@@ -90,9 +168,24 @@ def check_magnetic_spec(spec) -> dict | None:
     """Validate a recorded ``magnetic_features`` value; ``None`` means no magnetic inputs."""
     if spec is None:
         return None
-    if not isinstance(spec, dict) or set(spec) != set(_SPEC_KEYS):
-        raise ValueError(f"magnetic_features must record exactly {_SPEC_KEYS}; got {spec!r}")
+    allowed = (set(_SPEC_KEYS), {*_SPEC_KEYS, MOMENT_HEAD_KEY})
+    if not isinstance(spec, dict) or set(spec) not in allowed:
+        raise ValueError(
+            f"magnetic_features must record exactly {_SPEC_KEYS} (and optionally "
+            f"{MOMENT_HEAD_KEY!r}); got {spec!r}"
+        )
     return magnetic_spec(**spec)
+
+
+def moment_head(spec: dict | None) -> dict | None:
+    """The moment-size head a ``magnetic_features`` record declares (``None``: none)."""
+    return None if spec is None else spec.get(MOMENT_HEAD_KEY)
+
+
+def predicts_induced(spec: dict | None) -> bool:
+    """Whether a ``magnetic_features`` record predicts induced moments on undirected sites."""
+    head = moment_head(spec)
+    return bool(head is not None and head.get(INDUCED_KEY, False))
 
 
 def moment_vectors(moments) -> np.ndarray:
@@ -151,13 +244,99 @@ def check_element_moments(element_moments, spec: dict | None) -> dict[str, float
     return moments
 
 
-def requested_moments(atoms, spec: dict, element_moments=None) -> np.ndarray:
+MOMENT_PATTERNS = ("element", "afm_sublattice", "random_signs")
+# Midway between the first (sqrt(3)/2 a) and second (a) bcc neighbour shells, in units of the
+# shortest interatomic distance: the bonds that alternate in a two-sublattice (B2-type) order.
+_AFM_BOND_FACTOR = (1.0 + 2.0 / math.sqrt(3.0)) / 2.0
+
+
+def check_moment_pattern(pattern: str, seed, element_moments) -> None:
+    """Validate a per-site sign pattern for the per-element moment map."""
+    if pattern not in MOMENT_PATTERNS:
+        raise ValueError(f"moment_pattern must be one of {MOMENT_PATTERNS}; got {pattern!r}")
+    if pattern != "element" and element_moments is None:
+        raise ValueError(f"moment_pattern {pattern!r} signs the magnetic_moments map; give one")
+    if (pattern == "random_signs") != (seed is not None):
+        raise ValueError("moment_pattern_seed is required with random_signs and only with it")
+
+
+def _random_signs(seed: int, n: int) -> np.ndarray:
+    """Sign of atom ``i`` from ``sha256(seed:i)``: fixed per index, so it stays with the atom
+    through dynamics, species swaps and NEB images, and does not depend on ``n``."""
+    import hashlib
+
+    return np.array(
+        [1.0 if hashlib.sha256(f"{seed}:{i}".encode()).digest()[0] & 1 else -1.0 for i in range(n)]
+    )
+
+
+def _afm_sublattice_signs(atoms) -> np.ndarray:
+    """+1/-1 by two-colouring the nearest-neighbour graph (first bcc shell), starting each
+    connected part at its lowest index with +1. Refused when the graph has an odd cycle (a
+    one-atom cell, an interstitial, a boundary): that structure has no two-sublattice order."""
+    from ase.neighborlist import neighbor_list
+
+    n = len(atoms)
+    if n == 0:
+        return np.zeros(0)
+    pi, pd = neighbor_list("id", atoms, 6.0)
+    nearest = np.full(n, np.inf)
+    np.minimum.at(nearest, pi, pd)
+    if not np.isfinite(nearest).all():
+        raise MagneticMomentsError("afm_sublattice: an atom has no neighbour within 6 A")
+    # The lattice's first-shell distance (median, so one defect or a surface does not set it).
+    i, j = neighbor_list("ij", atoms, float(np.median(nearest)) * _AFM_BOND_FACTOR)
+    adjacency = [[] for _ in range(n)]
+    for a, b in zip(i.tolist(), j.tolist(), strict=True):
+        if a == b:
+            raise MagneticMomentsError(
+                "afm_sublattice: an atom is its own nearest neighbour (one-site cell); "
+                "use a cell holding both sublattices"
+            )
+        adjacency[a].append(b)
+    signs = np.zeros(n)
+    for start in range(n):
+        if signs[start]:
+            continue
+        signs[start] = 1.0
+        stack = [start]
+        while stack:
+            a = stack.pop()
+            for b in adjacency[a]:
+                if signs[b] == signs[a]:
+                    raise MagneticMomentsError(
+                        f"afm_sublattice: atoms {a} and {b} are nearest neighbours on the same "
+                        "sublattice (odd cycle); this structure has no two-sublattice order"
+                    )
+                if not signs[b]:
+                    signs[b] = -signs[a]
+                    stack.append(b)
+    return signs
+
+
+def pattern_signs(atoms, pattern: str, seed=None) -> np.ndarray:
+    """Per-site signs ``(N,)`` that ``pattern`` puts on the per-element moment map."""
+    if pattern == "element":
+        return np.ones(len(atoms))
+    if pattern == "random_signs":
+        return _random_signs(int(seed), len(atoms))
+    if pattern == "afm_sublattice":
+        return _afm_sublattice_signs(atoms)
+    raise ValueError(f"unknown moment_pattern {pattern!r}")
+
+
+def requested_moments(
+    atoms, spec: dict, element_moments=None, pattern: str = "element", seed=None
+) -> np.ndarray:
     """The moments to evaluate a magnetic model at, as ``(N, 3)``.
 
     In order: the structure's per-site ``initial_magmoms``; else ``element_moments`` (a
-    per-element map in muB, checked by :func:`check_element_moments`); else zeros when no
-    atom is of a magnetizable element. A structure holding a magnetizable element with
-    neither is refused: zero moments there would silently pick the non-magnetic state.
+    per-element map in muB, checked by :func:`check_element_moments`), signed per site by
+    ``pattern`` (:func:`pattern_signs`: ``element`` all +, ``afm_sublattice`` the two
+    nearest-neighbour sublattices, ``random_signs`` a seeded disordered-local-moment
+    pattern); else zeros when no atom is of a magnetizable element. A structure holding a
+    magnetizable element with neither is refused: zero moments there would silently pick
+    the non-magnetic state.
     """
     if "initial_magmoms" in atoms.arrays:
         try:
@@ -172,7 +351,11 @@ def requested_moments(atoms, spec: dict, element_moments=None) -> np.ndarray:
             raise MagneticMomentsError(
                 f"magnetic_moments give no moment for magnetizable {missing}"
             )
-        return moment_vectors([element_moments.get(s, 0.0) for s in symbols])
+        sizes = np.array([element_moments.get(s, 0.0) for s in symbols])
+        if not sizes.any():
+            # Nothing carries a moment (e.g. a pure W or hcp Hf cell): no pattern to place.
+            return moment_vectors(sizes)
+        return moment_vectors(sizes * pattern_signs(atoms, pattern, seed))
     if magnetizable:
         raise MagneticMomentsError(
             f"this structure holds magnetizable {magnetizable}: give its moments as per-site "
@@ -206,15 +389,92 @@ def check_training_moments(frames, spec: dict, induced_tolerance: float) -> None
         )
 
 
-def invariant_features(magmom, pos, edge_index, edge_shifts, spec: dict):
-    """Per-atom invariant scalars ``[N, 1 + num_radial]``: ``|m_i|`` and ``c_i^k``.
+def check_induced_sources(frames, spec: dict, tolerance: float) -> None:
+    """Refuse frames with DFT moments above ``tolerance`` (muB) but no directed site.
+
+    An induced-moment head predicts every undirected site from its directed neighbours
+    (:func:`induced_targets`), so in a frame whose training pattern (:func:`moment_pattern`)
+    has no direction at all every predicted moment is zero whatever the weights. Training on
+    such a frame would ask the energy pass for moments inference cannot reproduce, e.g. an
+    Fe-only frame without a starting pattern when only Cr is magnetizable.
+    """
+    if not (tolerance >= 0 and math.isfinite(tolerance)):
+        raise ValueError(f"induced moment tolerance must be finite and >= 0; got {tolerance}")
+    bad: list[str] = []
+    for k, atoms in enumerate(frames):
+        directions, _ = moment_pattern(atoms, spec)
+        if np.any(np.linalg.norm(directions, axis=1) > 0):
+            continue
+        largest = float(np.max(np.linalg.norm(labelled_moments(atoms), axis=1), initial=0.0))
+        if largest > tolerance:
+            bad.append(f"{atoms.info.get('config_id', k)} ({largest:.3g} muB)")
+    if bad:
+        raise ValueError(
+            f"{len(bad)} frame(s) carry DFT moments above {tolerance} muB but no directed "
+            f"site, so the induced head would predict zero there: {', '.join(bad[:5])}"
+            + (" ..." if len(bad) > 5 else "")
+        )
+
+
+def moment_directions(moments) -> np.ndarray:
+    """Unit ``(N, 3)`` directions of requested moments; a zero moment stays zero.
+
+    A moment-size head reads only these: the sizes are its prediction.
+    """
+    m = moment_vectors(moments)
+    size = np.linalg.norm(m, axis=1, keepdims=True)
+    return np.divide(m, size, out=np.zeros_like(m), where=size > 0)
+
+
+def moment_pattern(atoms, spec: dict) -> tuple[np.ndarray, np.ndarray]:
+    """``(directions (N, 3), DFT sizes (N,))`` that train a moment-size head on a frame.
+
+    A site's direction is its starting sign (``STARTING_MOMENTS_ARRAY``, the pattern a policy
+    sets at inference), reversed where the SCF converged to the opposite sign with at least
+    ``sign_threshold`` muB. A site started at 0 stays at 0. A frame without a starting pattern
+    (a non-spin-polarized run, or one written before patterns were stored) takes the DFT
+    directions of its magnetizable sites with at least ``sign_threshold`` muB.
+    """
+    head = moment_head(spec)
+    if head is None:
+        raise ValueError("the magnetic record has no moment_head")
+    m = labelled_moments(atoms)
+    size = np.linalg.norm(m, axis=1)
+    dft_dir = moment_directions(m)
+    strong = size >= head["sign_threshold"]
+    start = atoms.arrays.get(STARTING_MOMENTS_ARRAY)
+    if start is None:
+        allowed = np.isin(atoms.get_chemical_symbols(), spec["magnetizable_elements"])
+        return np.where((strong & allowed)[:, None], dft_dir, 0.0), size
+    start_dir = moment_directions(np.asarray(start, dtype=float))
+    if start_dir.shape != m.shape:
+        raise ValueError(
+            f"{STARTING_MOMENTS_ARRAY} has shape {np.shape(start)} for {len(atoms)} atoms"
+        )
+    started = np.linalg.norm(start_dir, axis=1) > 0
+    reversed_ = strong & ((start_dir * dft_dir).sum(axis=1) < 0)
+    directions = np.where(reversed_[:, None], -start_dir, start_dir)
+    return np.where(started[:, None], directions, 0.0), size
+
+
+def induced_targets(atoms, directions) -> np.ndarray:
+    """DFT moment vectors ``(N, 3)`` of the sites without a direction (others zero).
+
+    These train the induced moments of a record with ``induced`` (every element alike).
+    """
+    m = labelled_moments(atoms)
+    undirected = np.linalg.norm(np.asarray(directions, dtype=float), axis=1) == 0
+    return np.where(undirected[:, None], m, 0.0)
+
+
+def _pair_basis(pos, edge_index, edge_shifts, spec: dict):
+    """``(sender, receiver, phi [E, num_radial])``: sine Bessel basis times a cosine cutoff.
 
     ``edge_index`` is ``[2, E]`` (sender, receiver) with ``pos[receiver] - pos[sender] +
-    shift`` the edge vector, as in HydraGNN. Moments are divided by ``moment_scale``.
+    shift`` the edge vector, as in HydraGNN.
     """
     import torch
 
-    m = magmom.to(pos.dtype) / spec["moment_scale"]
     sender, receiver = edge_index[0], edge_index[1]
     vec = pos[receiver] - pos[sender] + edge_shifts.to(pos.dtype)
     r = torch.linalg.norm(vec, dim=-1)
@@ -225,9 +485,24 @@ def invariant_features(magmom, pos, edge_index, edge_shifts, spec: dict):
     k = torch.arange(1, spec["num_radial"] + 1, dtype=pos.dtype, device=pos.device)
     bessel = torch.sin(k * math.pi * r_safe.unsqueeze(-1) / cutoff) / r_safe.unsqueeze(-1)
     envelope = 0.5 * (torch.cos(math.pi * r_safe / cutoff) + 1.0) * inside
-    pair = (m[receiver] * m[sender]).sum(-1) * envelope
+    return sender, receiver, bessel * envelope.unsqueeze(-1)
+
+
+def invariant_features(magmom, pos, edge_index, edge_shifts, spec: dict, basis=None):
+    """Per-atom invariant scalars ``[N, 1 + num_radial]``: ``|m_i|`` and ``c_i^k``.
+
+    Edges as in :func:`_pair_basis` (``basis``: its result, if already computed). Moments
+    are divided by ``moment_scale``.
+    """
+    import torch
+
+    m = magmom.to(pos.dtype) / spec["moment_scale"]
+    sender, receiver, phi = (
+        basis if basis is not None else _pair_basis(pos, edge_index, edge_shifts, spec)
+    )
+    pair = (m[receiver] * m[sender]).sum(-1)
     channels = torch.zeros(m.shape[0], spec["num_radial"], dtype=pos.dtype, device=pos.device)
-    channels = channels.index_add(0, receiver, bessel * pair.unsqueeze(-1))
+    channels = channels.index_add(0, receiver, phi * pair.unsqueeze(-1))
     return torch.cat([torch.linalg.norm(m, dim=-1, keepdim=True), channels], dim=-1)
 
 
@@ -236,6 +511,7 @@ def _decoder_target(model):
 
 
 def _magnetic_module(hidden_dim: int, num_layers: int, spec: dict):
+    import torch
     import torch.nn as nn
 
     class MagneticConditioning(nn.Module):
@@ -259,7 +535,30 @@ def _magnetic_module(hidden_dim: int, num_layers: int, spec: dict):
                         nn.Linear(hidden_dim, width), nn.SiLU(), nn.Linear(width, hidden_dim)
                     )
                 )
+            head = spec.get(MOMENT_HEAD_KEY)
+            self.size_head = (
+                nn.Sequential(
+                    nn.Linear(hidden_dim, head["hidden_dim"]),
+                    nn.SiLU(),
+                    nn.Linear(head["hidden_dim"], 1),
+                )
+                if head is not None
+                else None
+            )
+            self.induced_head = None
+            if head is not None and head.get(INDUCED_KEY, False):
+                self.induced_head = nn.Sequential(
+                    nn.Linear(hidden_dim, head["hidden_dim"]),
+                    nn.SiLU(),
+                    nn.Linear(head["hidden_dim"], spec["num_radial"]),
+                )
+                # Starts at no induced moment: the undirected sites stay at zero, as before.
+                nn.init.zeros_(self.induced_head[-1].weight)
+                nn.init.zeros_(self.induced_head[-1].bias)
             self.features = None
+            self.final = None
+            self.basis = None
+            self.directions = None
             self.layer = 0
 
         def residual(self, h):
@@ -270,9 +569,79 @@ def _magnetic_module(hidden_dim: int, num_layers: int, spec: dict):
             out = self.spin_mlps[i](self.features.to(h.dtype)) * self.gates[i](h)
             if self.layer == len(self.spin_mlps):
                 self.features = None
+                self.final = h + out
             return out
 
+        def head_outputs(self):
+            """``(sizes [N] muB, induced [N, 3] muB or None)`` of the last forward.
+
+            ``induced`` is nonzero only on the sites whose input direction is zero.
+            """
+            if self.size_head is None:
+                raise RuntimeError("this magnetic model has no moment-size head")
+            if self.final is None:
+                raise RuntimeError("moment sizes were read before a model forward")
+            final, self.final = self.final, None
+            basis, self.basis = self.basis, None
+            directions, self.directions = self.directions, None
+            sizes = nn.functional.softplus(self.size_head(final).squeeze(-1))
+            if self.induced_head is None:
+                return sizes, None
+            sender, receiver, phi = basis
+            coeff = self.induced_head(final)
+            weight = (coeff[receiver] * phi.to(coeff.dtype)).sum(-1)
+            s = directions.to(coeff.dtype)
+            # Sources are the neighbours' predicted moments |m_j| s_j, so a moment that
+            # collapses (Cr in FM) induces nothing.
+            m = sizes.unsqueeze(-1).to(coeff.dtype) * s
+            induced = torch.zeros_like(m).index_add(0, receiver, weight.unsqueeze(-1) * m[sender])
+            undirected = (torch.linalg.norm(s, dim=-1, keepdim=True) == 0).to(coeff.dtype)
+            return sizes, induced * undirected
+
+        def sizes(self):
+            """Moment sizes (muB, ``[N]``) from the last forward's final node features."""
+            return self.head_outputs()[0]
+
     return MagneticConditioning()
+
+
+def _moment_module(model):
+    module = getattr(_decoder_target(model), "magnetic_conditioning", None)
+    if module is None or module.size_head is None:
+        raise ValueError("the model has no moment-size head")
+    return module
+
+
+def predict_moment_parts(model, data):
+    """Pass 1 of a moment-size model: ``data.magmom`` holds the directions.
+
+    Returns ``(sizes [N], induced [N, 3] or None)``; ``induced`` only with an ``induced``
+    record. The pass keeps its autograd graph, so forces taken later through the predicted
+    moments include ``dE/dm * dm/dr``.
+    """
+    module = _moment_module(model)
+    model(data)
+    return module.head_outputs()
+
+
+def predict_moment_sizes(model, data):
+    """Pass 1 of a moment-size model: ``data.magmom`` holds the directions; returns ``[N]``."""
+    return predict_moment_parts(model, data)[0]
+
+
+def evaluate_with_predicted_moments(model, data):
+    """Both passes: ``data.magmom`` holds directions; returns ``(model output, moments [N, 3])``.
+
+    ``data.magmom`` is left at the predicted moments ``|m_i| s_i``, plus the induced moments
+    of the undirected sites with an ``induced`` record.
+    """
+    directions = data.magmom
+    sizes, induced = predict_moment_parts(model, data)
+    moments = sizes.unsqueeze(-1).to(directions.dtype) * directions
+    if induced is not None:
+        moments = moments + induced.to(directions.dtype)
+    data.magmom = moments
+    return model(data), data.magmom
 
 
 class _EmbedWithMoments:
@@ -290,9 +659,12 @@ class _EmbedWithMoments:
         if magmom.shape != data.pos.shape:
             raise ValueError(f"data.{MAGMOM_ATTR} has shape {tuple(magmom.shape)}; need [N, 3]")
         module = self.target.magnetic_conditioning
+        basis = _pair_basis(data.pos, data.edge_index, data.edge_shifts, self.spec)
         module.features = invariant_features(
-            magmom, data.pos, data.edge_index, data.edge_shifts, self.spec
+            magmom, data.pos, data.edge_index, data.edge_shifts, self.spec, basis=basis
         )
+        module.basis = basis
+        module.directions = magmom
         module.layer = 0
         return out
 

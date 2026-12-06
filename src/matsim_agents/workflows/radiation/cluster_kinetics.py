@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Exploratory cluster kinetics from explicit cascade sources and checked NEB paths."""
 
 from __future__ import annotations
@@ -11,9 +22,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.science.kinetics.cluster_dynamics import (
+    BimolecularReaction,
     ClusterNetwork,
     ClusterReaction,
     ClusterState,
+    Mobility,
     SinkTerm,
     SourceTerm,
     import_transition_network,
@@ -67,7 +80,13 @@ class NebClusterMapping(BaseModel):
 
 
 class ClusterKineticsSpec(BaseModel):
-    """A fixed-temperature, linear population model with explicitly supplied evidence."""
+    """A fixed-temperature population model with explicitly supplied evidence.
+
+    Without ``bimolecular_reactions`` the model is the linear master equation. With them it is
+    mean-field rate theory in the source cell: the volume is ``atomic_volume_m3`` times the
+    sources' common ``n_target_atoms``, and diffusion-limited rates take diffusivities from
+    ``mobilities``. The linear result is reported next to it as the model-form comparison.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -81,12 +100,26 @@ class ClusterKineticsSpec(BaseModel):
     reactions: tuple[ClusterReaction, ...] = ()
     sinks: tuple[SinkTerm, ...] = ()
     neb_mappings: tuple[NebClusterMapping, ...] = ()
+    atomic_volume_m3: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    atomic_volume_ref: str | None = Field(default=None, min_length=1)
+    mobilities: tuple[Mobility, ...] = ()
+    bimolecular_reactions: tuple[BimolecularReaction, ...] = ()
 
     @model_validator(mode="after")
     def _validate_inputs(self) -> ClusterKineticsSpec:
         keys = [state.key for state in self.states]
         if len(set(keys)) != len(keys):
             raise ValueError("cluster kinetics states must be unique")
+        if self.bimolecular_reactions and (
+            self.atomic_volume_m3 is None or self.atomic_volume_ref is None
+        ):
+            raise ValueError("bimolecular reactions need atomic_volume_m3 and atomic_volume_ref")
+        for reaction in self.bimolecular_reactions:
+            used = [*reaction.reactant_keys, reaction.product_key]
+            if any(key is not None and key not in keys for key in used):
+                raise ValueError("bimolecular reactions reference unknown cluster states")
+        if any(mobility.state_key not in keys for mobility in self.mobilities):
+            raise ValueError("mobilities reference unknown cluster states")
         if len(set(self.source_observables)) != len(self.source_observables):
             raise ValueError("cluster kinetics source observables must be unique")
         if len(set(self.pair_source_classes)) != len(self.pair_source_classes):
@@ -120,7 +153,8 @@ class ClusterKineticsSpec(BaseModel):
         return self
 
 
-def validate_source_mappings(spec: ClusterKineticsSpec, sources: CascadeSourceSpec) -> None:
+def validate_source_mappings(spec: ClusterKineticsSpec, sources: CascadeSourceSpec) -> float:
+    """Check the mappings and return the sources' common number of target atoms."""
     missing = set(spec.source_observables) - set(sources.cluster_sources)
     if missing:
         raise ValueError(f"cluster kinetics sources lack cluster mappings: {sorted(missing)}")
@@ -168,6 +202,16 @@ def validate_source_mappings(spec: ClusterKineticsSpec, sources: CascadeSourceSp
             target = state_modes.get(reaction.target_key)
             if origin is not None and target is not None and origin != target:
                 raise ValueError("cluster reactions cannot connect different magnetic scenarios")
+        for pair in spec.bimolecular_reactions:
+            modes = {
+                state_modes[key]
+                for key in (*pair.reactant_keys, pair.product_key)
+                if key in state_modes
+            }
+            if len(modes) > 1:
+                raise ValueError(
+                    "bimolecular reactions cannot connect different magnetic scenarios"
+                )
     elif spec.pair_source_classes or any(mapping.pair_class for mapping in spec.neb_mappings):
         raise ValueError("pair kinetics requires configured pair source classes")
     if len(sizes) != 1:
@@ -186,6 +230,7 @@ def validate_source_mappings(spec: ClusterKineticsSpec, sources: CascadeSourceSp
             source.inventory != {"V": 1, "I": 1} or target.inventory
         ):
             raise ValueError("pair-source NEB states must not contain additional species")
+    return next(iter(sizes))
 
 
 def _import_neb(
@@ -270,6 +315,23 @@ def _import_neb(
     }
 
 
+def _model_form(linear: dict[str, float], mean_field: dict[str, float]) -> dict[str, Any]:
+    """Per-state deviation of the linear result from the mean-field result."""
+    deviation = {}
+    for key, value in mean_field.items():
+        delta = linear[key] - value
+        deviation[key] = 0.0 if delta == 0 else abs(delta) / abs(value) if value else math.inf
+    worst = max(deviation.values(), default=0.0)
+    return {
+        "linear_final_populations": linear,
+        "relative_deviation_of_linear": {
+            k: v if math.isfinite(v) else None for k, v in deviation.items()
+        },
+        "max_relative_deviation_of_linear": worst if math.isfinite(worst) else None,
+        "linear_populates_absent_states": not math.isfinite(worst),
+    }
+
+
 def run_cluster_kinetics(
     spec: ClusterKineticsSpec,
     source_spec: CascadeSourceSpec,
@@ -281,7 +343,12 @@ def run_cluster_kinetics(
     discovery_rounds: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Solve explicitly mapped sources and available NEB paths without inventing populations."""
-    validate_source_mappings(spec, source_spec)
+    n_target_atoms = validate_source_mappings(spec, source_spec)
+    volume_m3 = (
+        spec.atomic_volume_m3 * n_target_atoms
+        if spec.bimolecular_reactions and spec.atomic_volume_m3 is not None
+        else None
+    )
     if source_spec.pair_source is not None:
         for pair_class in source_spec.pair_source.classes:
             entry = source_report["pair_sources"][pair_class.name]
@@ -318,7 +385,7 @@ def run_cluster_kinetics(
         }
 
     def run_scenario(mode: str | None) -> dict[str, Any]:
-        network = ClusterNetwork(temperature_K)
+        network = ClusterNetwork(temperature_K, volume_m3=volume_m3)
         inactive = {
             mapping.initial_state_key
             for mapping in spec.neb_mappings
@@ -333,6 +400,12 @@ def run_cluster_kinetics(
         for sink in spec.sinks:
             if sink.state_key not in inactive:
                 network.add_sink(sink)
+        for mobility in spec.mobilities:
+            if mobility.state_key not in inactive:
+                network.add_mobility(mobility)
+        for pair in spec.bimolecular_reactions:
+            if not {*pair.reactant_keys, pair.product_key} & inactive:
+                network.add_bimolecular(pair)
         sources = []
         for observable in spec.source_observables:
             term = SourceTerm.model_validate(
@@ -448,10 +521,25 @@ def run_cluster_kinetics(
         populations = network.evolve(initial, spec.duration_s)
         if any(not math.isfinite(value) or value < 0 for value in populations.values()):
             raise ValueError("cluster kinetics produced non-finite or negative populations")
+        extra: dict[str, Any] = {}
+        if network.bimolecular_reactions:
+            linear = network.evolve(initial, spec.duration_s, include_bimolecular=False)
+            extra["model_form"] = _model_form(linear, populations)
+            extra["bimolecular_reactions"] = [
+                {
+                    **pair.model_dump(mode="json"),
+                    "evaluated_rate_coefficient_m3_s": network.bimolecular_coefficient(pair),
+                }
+                for pair in network.bimolecular_reactions
+            ]
+            extra["mobilities"] = [m.model_dump(mode="json") for m in network.mobilities]
+            extra["volume_m3"] = volume_m3
         return {
             "state": "partial" if missing else "complete",
+            "model": network.model,
             "initial_populations": initial,
             "final_populations": populations,
+            **extra,
             "sources": sources,
             "reactions": [
                 {
@@ -472,10 +560,21 @@ def run_cluster_kinetics(
         "population_unit": "clusters",
         "states": [state.model_dump(mode="json") for state in spec.states],
         "caveats": [
-            "linear first-order cluster dynamics does not model bimolecular recombination",
-            "separate vacancy and interstitial sources do not populate Frenkel-pair states",
+            *(
+                [
+                    "mean-field bimolecular rates assume well-mixed populations; correlated "
+                    "recombination inside one cascade is not modelled",
+                    "model_form reports the linear result's deviation; the mean-field model's "
+                    "own model-form error is not estimated",
+                ]
+                if spec.bimolecular_reactions
+                else [
+                    "linear first-order cluster dynamics does not model bimolecular recombination",
+                    "separate vacancy and interstitial sources do not populate Frenkel-pair states",
+                ]
+            ),
             "NEB barriers and cascade sources are unqualified",
-            "source uncertainty and model-form errors are not propagated",
+            "source uncertainty is not propagated",
             "magnetic starting states are not proof of converged magnetic order",
             "cascade sources from different active-learning rounds are not pooled",
         ],

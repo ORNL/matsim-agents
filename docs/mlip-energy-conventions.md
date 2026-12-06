@@ -145,7 +145,15 @@ terms. Forces are still the negative position gradient of that energy.
 - **Checking a model.** `scripts/diagnostics/hydragnn_extensivity_gate.py`
   measures the spread of energy per atom and the largest force on perfect
   lattices of increasing size, fits an equation of state and reports test-split
-  errors, with pretrained branch-7 as the baseline.
+  errors, with pretrained branch-7 as the baseline. For a magnetic model,
+  `--magnetic nm|fm=M|afm=M` sets per-site moments on every cell with the
+  convention of `mlip_physics_eval.py` (`afm`: bcc only, `+M`/`-M` on the two
+  sublattices of the cubic cell, which every supercell repeats). Held-out frames
+  are evaluated at the DFT `magmoms` they were labelled with
+  (`core.magnetic_labels.evaluation_probe`): a frame's own `initial_magmoms`
+  are the SCF starting guess and are dropped, and a frame without DFT moments
+  is evaluated with none. Without `--magnetic` the cells carry
+  no moments, which a magnetic model refuses for a magnetizable element.
 
 #### Magnetic-moment inputs
 
@@ -193,7 +201,12 @@ are taken as vectors along `z`.
   `magnetizable_elements`. A resume keeps the recorded value and refuses a
   different one. Training refuses a frame whose DFT moment exceeds
   `induced_moment_tolerance` (default 0.5 muB) on an element that is not
-  declared magnetizable, since inference would give that element zero.
+  declared magnetizable, since inference would give that element zero. A
+  moment-size head with induced moments (`moment_head.induced`,
+  `mlip.magnetic.induced_moments`) predicts the moment of every site without a
+  direction, any element, from its neighbours' directions. It trains on those DFT
+  moments, so no frame is refused (`docs/hydragnn-finetune-dataset-protocol.md`,
+  *Moment-size head*, step 5).
 - **Downstream tasks.** Relaxation, MD, NEB, characterization, radiation,
   materials properties, exploration and the LAMMPS ML-IAP bridge all go
   through this rule, so a non-magnetic material needs no moments. The LAMMPS
@@ -253,7 +266,13 @@ are taken as vectors along `z`.
   `nonmagnetic`, `ferromagnetic` and `antiferromagnetic` (opposite moments on
   the two sublattices of the neighbour graph cut at `nn_cutoff_A`). A geometry
   with no antiferromagnetic order is labelled in its other states, and the
-  candidate metadata records what is missing. The expansion runs after
+  candidate metadata records what is missing. `dlm_patterns: n` (default 0)
+  adds n disordered-local-moment labels per geometry with at least two
+  magnetic sites: distinct random up/down patterns at the survey moment sizes,
+  half up and half down, seeded by `survey.seed` and the candidate id (ids
+  `<candidate>-dlm-<fingerprint>`, metadata `magnetic_dlm`). n is the user's
+  choice from the DFT budget: each such geometry costs n more labels. The
+  geometries and compositions are those the loop selects; DLM adds no cells. The expansion runs after
   any `candidate_expander` and counts against `loop.max_dft_calculations`:
   geometries are kept whole, in selection order, while their states fit the
   remaining budget, and the loop ends when no selected geometry fits.

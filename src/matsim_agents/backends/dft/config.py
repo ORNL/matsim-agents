@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Configuration models for DFT single-point labelling backends."""
 
 from __future__ import annotations
@@ -6,6 +17,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+
+from matsim_agents.backends.dft.qe_checkpoint import QECheckpointConfig
+from matsim_agents.backends.dft.qe_fm_collapse import FMCollapseConfig
+from matsim_agents.backends.dft.qe_scf_fallback import SCFFallbackConfig
 
 # Placement settings that moved to the ``resources:`` plan (docs/resource-dispatch.md).
 _MOVED_TO_RESOURCES = {
@@ -149,6 +164,14 @@ class QEBackendConfig(BaseModel):
     hubbard_manifold: dict[str, str] = Field(default_factory=dict)
     hubbard_projector: str = "ortho-atomic"
     timeout_sec: int = 7200
+    # Stop pw.x cleanly before the timeout / job end and resume it on rerun (qe_checkpoint).
+    checkpoint: QECheckpointConfig = Field(default_factory=QECheckpointConfig)
+    # Detect a ferromagnetic start whose total moment collapsed and stop it cleanly
+    # (qe_fm_collapse); it continues with the SCF mixing fallback.
+    fm_collapse: FMCollapseConfig = Field(default_factory=FMCollapseConfig)
+    # Rerun a spin-polarized SCF that collapsed or did not converge with a more stable mixing,
+    # from its saved density, to the same conv_thr (qe_scf_fallback).
+    scf_fallback: SCFFallbackConfig = Field(default_factory=SCFFallbackConfig)
 
     @model_validator(mode="after")
     def _check_hubbard(self) -> QEBackendConfig:

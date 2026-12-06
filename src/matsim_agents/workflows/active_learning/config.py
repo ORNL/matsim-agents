@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Pydantic configuration for the active-learning loop.
 
 The full config is intentionally explicit: every knob that affects scientific
@@ -16,6 +27,7 @@ from matsim_agents.backends.dft.config import DFTConfig
 from matsim_agents.backends.dft.qe_neb import QENebConfig
 from matsim_agents.backends.mlip.config import MLIPBackendConfig, MLIPConfig
 from matsim_agents.execution.placement import ResourcePlan
+from matsim_agents.science.magnetism.config import ZERO_TOLERANCE
 from matsim_agents.science.magnetism.survey import MagneticSurvey
 from matsim_agents.science.neb.contracts import NebTransition
 
@@ -38,7 +50,7 @@ class MDConfig(BaseModel):
             "compositions, then prototype seeds)."
         ),
     )
-    timestep_fs: float = 1.0
+    timestep_fs: float = Field(1.0, gt=0, allow_inf_nan=False)
     n_steps: int = 200
     temperature_K: float = 600.0
     thermostat: Literal["langevin", "nvt-berendsen", "nve"] = "langevin"
@@ -46,6 +58,37 @@ class MDConfig(BaseModel):
     sample_every: int = 10  # snapshot every N steps for the candidate pool
     max_force_threshold_eV_per_A: float = 50.0  # discard exploding frames
     max_displacement_A: float = 5.0  # discard frames moving > X Å from start
+    dlm_spin_flip_fs: float | None = Field(
+        None,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "Disordered-local-moment MD (paramagnetic state, above the Néel temperature): "
+            "every this many fs the collinear moment signs are re-drawn at random, half of the "
+            "moment-carrying sites up, with positions and velocities kept. Needs a magnetic "
+            "HydraGNN model; a multiple of timestep_fs. 5 fs is the literature value "
+            "(Steneteg et al., PRB 85, 144404 (2012); docs/hydragnn-finetune-dataset-protocol.md). "
+            "None (default): the starting pattern is kept for the whole run."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_spin_flip_interval(self) -> MDConfig:
+        if self.dlm_spin_flip_fs is not None:
+            steps = self.dlm_spin_flip_fs / self.timestep_fs
+            if steps < 1 - 1e-9 or abs(steps - round(steps)) > 1e-6:
+                raise ValueError(
+                    f"dlm_spin_flip_fs ({self.dlm_spin_flip_fs}) must be a positive multiple of "
+                    f"timestep_fs ({self.timestep_fs})"
+                )
+        return self
+
+    @property
+    def spin_flip_steps(self) -> int | None:
+        """MD steps between DLM sign re-draws (``None`` without them)."""
+        if self.dlm_spin_flip_fs is None:
+            return None
+        return round(self.dlm_spin_flip_fs / self.timestep_fs)
 
 
 class NebKineticsConfig(BaseModel):
@@ -536,7 +579,8 @@ class BenchmarkSet(BaseModel):
 class ALMagnetismConfig(BaseModel):
     """Label every selected candidate in several collinear magnetic states.
 
-    Each selected geometry becomes one DFT label per state in ``states``, with the moments of
+    Each selected geometry becomes one DFT label per state in ``states`` (plus ``dlm_patterns``
+    disordered-local-moment labels), with the moments of
     the ``survey`` (``nonmagnetic``: none; ``ferromagnetic``: all aligned;
     ``antiferromagnetic``: opposite on the two sublattices of the neighbour graph cut at
     ``nn_cutoff_A``). A geometry with no antiferromagnetic order (magnetic atoms on one
@@ -552,6 +596,32 @@ class ALMagnetismConfig(BaseModel):
     )
     nn_cutoff_A: float = Field(
         ..., gt=0, description="First-neighbour cutoff (A) defining the AFM sublattices."
+    )
+    second_start_qe_magnetization: float | None = Field(
+        None,
+        gt=ZERO_TOLERANCE,
+        le=1,
+        allow_inf_nan=False,
+        description=(
+            "Second QE start per spin-polarized label: the same state (same signs) is run again "
+            "with this |starting_magnetization| on every moment site, and the lower-energy "
+            "converged run is kept as the label (both runs are the same collinear state, so the "
+            "lower SCF energy is the better solution). 0.30 (about 4.2 muB on Cr, near the "
+            "largest physical moment) brackets the survey start (0.10, about 1.4 muB) from "
+            "above; docs/hydragnn-finetune-dataset-protocol.md. Doubles the DFT cost of those "
+            "labels; loop.max_dft_calculations counts both runs. None: one start."
+        ),
+    )
+    dlm_patterns: int = Field(
+        0,
+        ge=0,
+        description=(
+            "Disordered-local-moment labels per selected geometry: this many distinct seeded "
+            "random up/down patterns of the survey moments on the magnetic sites (half up, half "
+            "down), one DFT label each, on top of ``states``. 0: none. A user choice sized to the "
+            "DFT budget: every geometry with at least two magnetic sites costs this many more "
+            "labels (``loop.max_dft_calculations`` still caps the total)."
+        ),
     )
 
     @model_validator(mode="after")
@@ -635,6 +705,16 @@ class ALConfig(BaseModel):
         if self.magnetism is not None and self.dft.backend != "qe":
             raise ValueError(
                 "magnetism labels need dft.backend='qe': only pw.x site moments are recorded"
+            )
+        md_configs = [self.md] if self.md is not None else []
+        if self.sampling is not None:
+            md_configs += [
+                s.parameters for s in self.sampling.strategies if isinstance(s, MDSamplingStrategy)
+            ]
+        if self.magnetism is None and any(m.dlm_spin_flip_fs is not None for m in md_configs):
+            raise ValueError(
+                "md.dlm_spin_flip_fs needs magnetism: its frames are labelled in the sampled "
+                "spin pattern, with the QE starting magnetizations of magnetism.survey"
             )
         return self
 

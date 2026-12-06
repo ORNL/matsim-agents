@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Training and validation data assembly and candidate-model retraining."""
 
 from __future__ import annotations
@@ -32,6 +43,7 @@ from matsim_agents.workflows.active_learning.labelling import (
     _dft_method_signature,
     _record_provenance,
 )
+from matsim_agents.workflows.active_learning.magnetic_states import keep_lower_energy_starts
 from matsim_agents.workflows.active_learning.trainer import (
     append_frames_to_extxyz,
     dft_results_to_frames,
@@ -112,6 +124,26 @@ def _split_training_validation_frames(
     return training, validation
 
 
+def _trains_moment_head(mlip: Any) -> bool:
+    """True when a fine-tune of ``mlip`` trains a moment-size head: its ``magnetic`` block asks
+    for one, or the model already records one in ``newhead.json`` (a resumed head keeps it)."""
+    magnetic = getattr(mlip, "magnetic", None)
+    if magnetic is not None and getattr(magnetic, "moment_head", False):
+        return True
+    if getattr(mlip, "backend", None) != "hydragnn":
+        return False
+    import json
+
+    from matsim_agents.backends.mlip.hydragnn_magnetic import moment_head
+    from matsim_agents.backends.mlip.hydragnn_newhead import newhead_magnetic
+
+    newhead = Path(mlip.newhead_ft_config or Path(mlip.logdir) / "newhead.json")
+    if not newhead.is_file():
+        return False
+    spec = newhead_magnetic(json.loads(newhead.read_text()))
+    return spec is not None and moment_head(spec) is not None
+
+
 def _trajectory_ids(frames: list[Any]) -> set[str]:
     return {str(f.info["trajectory_id"]) for f in frames if "trajectory_id" in f.info}
 
@@ -129,6 +161,8 @@ def _append_labelled_frames(
     """Validate new labels against the persisted datasets, split, append, and write manifests."""
     t0 = time.time()
     frames = dft_results_to_frames(results, iteration=i)
+    if cfg.magnetism is not None and cfg.magnetism.second_start_qe_magnetization is not None:
+        frames = keep_lower_energy_starts(frames, selected)
     _record_provenance(cfg, frames, selected, i)
     existing_training_frames = []
     existing_validation_frames = []
@@ -206,6 +240,9 @@ def _append_labelled_frames(
         frames,
         existing_frames=existing_frames + external_validation_frames,
         expected_atomic_numbers=expected_atomic_numbers,
+        # For a moment-size head the starting pattern is a model input: an FM/AFM start that
+        # converged to zero moments is a different sample from the NM label of that geometry.
+        start_pattern=_trains_moment_head(cfg.mlip),
     )
     # New magnetic states of an externally held-out geometry are not duplicates
     # (label_identity), but their geometry must still stay out of training.

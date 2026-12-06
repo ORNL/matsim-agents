@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Prepare reaction-resolved cascade inputs from neutron transport and SPECTRA-PKA."""
 
 from __future__ import annotations
@@ -261,7 +272,10 @@ def _prepare_nuclear_source(
     destination = None
     if selection.selected:
         spectrum = selection.to_spectrum(result.spectrum.scenario, result.spectrum.provenance)
-        has_emitted = any(item.kind == "emitted_light_ion" for item in selection.selected)
+        has_emitted = any(
+            entry.product_kind == "emitted_light_ion" and entry.total_rate > 0
+            for entry in spectrum.spectra
+        )
         source = DisplacementSpectrum(
             channel="reaction_products",
             spectrum=spectrum,

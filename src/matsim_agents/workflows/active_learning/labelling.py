@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Selection of candidates for DFT labelling, the DFT label cache and provenance."""
 
 from __future__ import annotations
@@ -16,6 +27,7 @@ from matsim_agents.backends.dft.base import DFTJobSpec, make_backend
 from matsim_agents.backends.dft.runner import run_dft_batch
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY
 from matsim_agents.core.restart import KeyedResultLog
 from matsim_agents.core.seeding import stream_seed
 from matsim_agents.data.governance import (
@@ -49,6 +61,16 @@ from matsim_agents.workflows.active_learning.uncertainty import select_candidate
 log = logging.getLogger(__name__)
 
 CandidateSelector = Callable[[list[Candidate], np.ndarray, int], list[Candidate]]
+
+
+class TerminalNoLabelOutcome:
+    """Marker for a terminal no-label outcome (e.g., FM collapse) that should not be rerun."""
+    def __init__(self, attempt_id: str):
+        self.attempt_id = attempt_id
+        self.converged = False
+        self.backend = None
+        self.return_code = None
+        self.notes = "Terminal no-label outcome (e.g., FM collapse)"
 
 
 def _scientific_dft_payload(cfg: ALConfig, elements: set[str]) -> dict[str, Any]:
@@ -170,6 +192,7 @@ def _label_with_dft(
     cached = _load_dft_labels(ledger)
     reused: dict[str, Any] = {}
     pending = []
+    terminal_outcomes: dict[str, str] = {}  # job_id -> attempt_id for terminal outcomes
     for spec in specs:
         result = cached.get(_dft_label_key(cfg, spec))
         if (
@@ -177,7 +200,21 @@ def _label_with_dft(
             or result.backend != backend.name
             or not _cached_attempt_valid(it_dir.parent, i, spec, result, cfg)
         ):
-            pending.append(spec)
+            # Check if this spec has a terminal no-label outcome (e.g., FM collapse) from a
+            # previous iteration; if so, skip rerunning it.
+            terminal = False
+            terminal_attempt_id = None
+            for attempt_record in read_attempts(it_dir.parent, kind="single_point"):
+                if attempt_record.get("identity") == spec.job_id:
+                    attempt_dir = it_dir.parent / ATTEMPTS_DIR / attempt_record["attempt_id"]
+                    if _attempt_has_terminal_outcome(attempt_dir):
+                        terminal = True
+                        terminal_attempt_id = attempt_record["attempt_id"]
+                        break
+            if terminal:
+                terminal_outcomes[spec.job_id] = terminal_attempt_id
+            else:
+                pending.append(spec)
             continue
         reused[spec.job_id] = result
     if attempt_budget is not None:
@@ -207,34 +244,51 @@ def _label_with_dft(
     if reused:
         log.info("Iter %d: reusing %d saved DFT labels from %s", i, len(reused), ledger)
     state.n_dft_reused = len(reused)
+    
+    if terminal_outcomes:
+        log.info("Iter %d: %d specs have terminal no-label outcomes (not rerunning)", i, len(terminal_outcomes))
 
     by_job = dict(reused)
+    # Add terminal outcomes to by_job with marker objects
+    for job_id, attempt_id in terminal_outcomes.items():
+        by_job[job_id] = TerminalNoLabelOutcome(attempt_id)
 
     def save(spec: DFTJobSpec, result: Any) -> None:
+        from matsim_agents.backends.dft.qe_fm_collapse import STOP_REASON
+        
         by_job[spec.job_id] = result
         hashes = _artifact_hashes(Path(spec.work_dir), backend.name) if result.converged else {}
-        update_attempt(
-            Path(spec.work_dir).parent,
-            status="converged" if result.converged else "failed",
-            return_code=result.return_code,
-            notes=result.notes,
-            artifact_sha256=hashes,
-        )
+        
+        # FM collapse is a terminal no-label outcome: stopped by the watcher, will be rerun
+        # with SCF fallback mixing in a later iteration. Mark it so it is not rerun on resume.
+        status = "converged" if result.converged else "failed"
+        attempt_fields = {
+            "status": status,
+            "return_code": result.return_code,
+            "notes": result.notes,
+            "artifact_sha256": hashes,
+        }
+        if not result.converged and result.notes and STOP_REASON in result.notes:
+            attempt_fields["no_label_terminal"] = True
+        
+        update_attempt(Path(spec.work_dir).parent, **attempt_fields)
         if result.converged:
             _save_dft_label(ledger, _dft_label_key(cfg, spec), result)
 
     run_dft_batch(pending, backend, placement.pool("dft"), on_complete=save)
     results = [by_job[spec.job_id] for spec in specs]
     n_ok = sum(1 for r in results if r.converged)
+    n_terminal = sum(1 for r in results if isinstance(r, TerminalNoLabelOutcome))
     state.n_dft_converged = n_ok
-    state.n_dft_failed = len(results) - n_ok
+    state.n_dft_failed = len(results) - n_ok - n_terminal
     state.timings_sec["dft"] = time.time() - t0
     log.info(
-        "Iter %d: %s converged=%d failed=%d",
+        "Iter %d: %s converged=%d failed=%d terminal=%d",
         i,
         backend.name.upper(),
         n_ok,
-        len(results) - n_ok,
+        state.n_dft_failed,
+        n_terminal,
     )
 
     if cfg.loop.fail_fast and state.n_dft_failed:
@@ -288,6 +342,17 @@ def _cached_attempt_valid(
         == (spec.magnetic_config.fingerprint() if spec.magnetic_config is not None else None)
         and result.converged
     )
+
+
+def _attempt_has_terminal_outcome(attempt_dir: Path) -> bool:
+    """True if the attempt holds a terminal outcome that should not be rerun (e.g., FM collapse)."""
+    if not (attempt_dir / "attempt.json").is_file():
+        return False
+    try:
+        record = json.loads((attempt_dir / "attempt.json").read_text(encoding="utf-8"))
+        return bool(record.get("no_label_terminal"))
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 def _artifact_hashes(work_dir: Path, backend: str) -> dict[str, str]:
@@ -427,6 +492,7 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
             geometry_id = candidate.candidate_id
         if candidate.magnetic_config is not None:
             _record_magnetic_outcome(candidate, getattr(frame, "magmoms_muB", None), info)
+            _record_starting_pattern(candidate, frame.atoms)
         method = candidate.atoms.info.get("sampling_method", candidate.sampling_method)
         if method == "md":
             seed = Path(candidate.seed_path).stem
@@ -452,6 +518,29 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
             info["trajectory_id"] = f"iteration-{i:04d}/{seed}"
             info["time_index"] = int(candidate.md_step or 0)
             info["initial_structure_id"] = seed
+
+
+def _record_starting_pattern(candidate: Candidate, atoms: Any) -> None:
+    """Keep each site's starting direction (``STARTING_MOMENTS_ARRAY``) on the label.
+
+    A moment-size head takes the start as its input (``moment_pattern``); without it an FM or
+    AFM start that converged below the sign threshold would train as a zero-direction site.
+    The DFT run keeps the candidate's site order, so the candidate's requested moments label
+    the frame's sites. Only the signs are stored (+1, -1, 0 for an unstarted site): they are
+    what the head and the duplicate key read, and they carry no claim about QE units.
+    """
+    start = np.asarray(candidate.atoms.get_initial_magnetic_moments(), dtype=float)
+    if len(start) != len(atoms):
+        raise ValueError(
+            f"{candidate.candidate_id}: {len(start)} starting moments for {len(atoms)} sites"
+        )
+    if start.ndim == 2:  # (N, 3): keep the directions
+        norm = np.linalg.norm(start, axis=1, keepdims=True)
+        atoms.arrays[STARTING_MOMENTS_ARRAY] = np.divide(
+            start, norm, out=np.zeros_like(start), where=norm > 0
+        )
+    else:
+        atoms.arrays[STARTING_MOMENTS_ARRAY] = np.sign(start)
 
 
 def _record_magnetic_outcome(candidate: Candidate, moments: Any, info: dict) -> None:

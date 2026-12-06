@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Geometric pair sources, exclusive accounting and magnetic scenarios."""
 
 import json
@@ -25,7 +36,11 @@ from matsim_agents.science.irradiation.contracts import (
     SpeciesSpectrum,
 )
 from matsim_agents.science.irradiation.pka_sampling import sample_pka_events
-from matsim_agents.science.kinetics.cluster_dynamics import ClusterState
+from matsim_agents.science.kinetics.cluster_dynamics import (
+    BimolecularReaction,
+    ClusterState,
+    Mobility,
+)
 from matsim_agents.workflows import runner
 from matsim_agents.workflows.active_learning import loop
 from matsim_agents.workflows.radiation import cascade_study, neb_execution
@@ -329,6 +344,49 @@ def test_species_sources_feed_kinetics_without_counting_gas_as_host(
     assert result["final_populations"][host.key] == 0
     assert result["final_populations"][he.key] == pytest.approx(40)
     assert result["final_populations"][cr_s.key] == pytest.approx(60)
+    assert result["model"] == "linear" and "model_form" not in result
+    he_cr = ClusterState(
+        n_vacancies=0, n_helium=1, n_hydrogen=0, solutes=(("Cr", 1),), environment="bulk"
+    )
+    pair = BimolecularReaction(
+        mechanism="cluster_association",
+        reactant_keys=(he.key, cr_s.key),
+        product_key=he_cr.key,
+        evidence_ref="synthetic",
+        qualification="synthetic",
+        capture_radius_m=3e-10,
+    )
+    he_mobility = Mobility(
+        state_key=he.key,
+        evidence_ref="synthetic",
+        qualification="synthetic",
+        diffusivity_m2_s=1e-9,
+        table_temperature_K=300,
+    )
+    coupled_inputs = {
+        **kinetics.model_dump(),
+        "states": [s.model_dump() for s in (host, he, cr_i, cr_s, he_cr)],
+        "mobilities": [he_mobility.model_dump()],
+        "bimolecular_reactions": [pair.model_dump()],
+    }
+    with pytest.raises(ValueError, match="atomic_volume_m3"):
+        ClusterKineticsSpec.model_validate(coupled_inputs)
+    coupled = ClusterKineticsSpec.model_validate(
+        {**coupled_inputs, "atomic_volume_m3": 1.6e-29, "atomic_volume_ref": "synthetic"}
+    )
+    mean_field = run_cluster_kinetics(
+        coupled, spec, source, temperature_K=300, neb_root=None, neb_report=None
+    )
+    final = mean_field["final_populations"]
+    assert mean_field["model"] == "mean_field"
+    assert mean_field["volume_m3"] == pytest.approx(1.6e-29 * 10)
+    assert final[he_cr.key] == pytest.approx(40, rel=1e-3)
+    assert final[cr_s.key] == pytest.approx(20, rel=1e-3)
+    assert final[he.key] + final[he_cr.key] == pytest.approx(40, rel=1e-9)
+    form = mean_field["model_form"]
+    assert form["linear_final_populations"][he.key] == pytest.approx(40)
+    assert form["relative_deviation_of_linear"][he_cr.key] == pytest.approx(1.0)
+    assert form["max_relative_deviation_of_linear"] > 1.0
     with pytest.raises(ValueError, match="every configured species"):
         validate_source_mappings(kinetics.model_copy(update={"species_source_classes": ()}), spec)
     incomplete = spec.model_copy(update={"species_substitutional_sources": {}})
@@ -1313,3 +1371,182 @@ def test_feedback_sources_are_separate_and_selected_explicitly(
         )
         assert unavailable["cluster_kinetics"]["state"] == "partial"
         assert len(events) == event_count and len(dft_calls) == 18
+
+
+def _labelled_with_zero_rate_helium(original, helium_rate=0.0):
+    displacement = original.spectra[0].model_copy(
+        update={"reaction": "(n,elastic)", "product_kind": "displacement"}
+    )
+    helium = displacement.model_copy(
+        update={
+            "species": RecoilSpecies(element="He", mass_number=4),
+            "reaction": "(n,a)",
+            "product_kind": "emitted_light_ion",
+            "rates": (helium_rate,),
+        }
+    )
+    return original.model_copy(update={"spectra": (displacement, helium)})
+
+
+def _interstitial_only_spec():
+    return CascadeSourceSpec(
+        observables=("vacancies", "interstitials"),
+        minimum_bin_realizations=2,
+        on_uncovered="error",
+        spectrum_relative_sigma=0,
+        cluster_sources={
+            "interstitials": ClusterSourceSpec(
+                state=ClusterState(
+                    n_vacancies=0, n_interstitials=1, n_helium=0, n_hydrogen=0, environment="bulk"
+                ),
+                n_target_atoms=100,
+                reservoir="cascade",
+            )
+        },
+    )
+
+
+def test_zero_rate_products_need_no_emission_offset_or_species_mapping(pair_data):
+    _, records, original, _, _, _ = pair_data
+    zeroed = _labelled_with_zero_rate_helium(original)
+    # never sampled: no offset required, and a species-free interstitial mapping is fine
+    integ.DisplacementSpectrum(channel="reaction_products", spectrum=zeroed)
+    report = build_cascade_sources(
+        zeroed, records, _interstitial_only_spec(), temperature_K=300, cascade_provenance="c"
+    )
+    assert {b["spectrum_index"] for b in report["observables"]["vacancies"]["yield_bins"]} == {0}
+    live = _labelled_with_zero_rate_helium(original, helium_rate=1.0)
+    with pytest.raises(ValueError, match="explicit offset"):
+        integ.DisplacementSpectrum(channel="reaction_products", spectrum=live)
+    with pytest.raises(UnsupportedProductSource, match="species-free"):
+        build_cascade_sources(
+            live, records, _interstitial_only_spec(), temperature_K=300, cascade_provenance="c"
+        )
+
+
+def test_write_yields_feeds_build_sources_and_checks_the_spectrum(tmp_path, pair_data):
+    from matsim_agents.workflows.radiation.build_sources import (
+        BuildSourcesError,
+        SourceBuildConfig,
+        run_build_sources,
+        write_yield_tables,
+    )
+
+    _, records, original, _, vacancy, _ = pair_data
+    zeroed = _labelled_with_zero_rate_helium(original)
+    full = _labelled_with_zero_rate_helium(original, helium_rate=0.5)
+    cascade_spectrum = tmp_path / "cascade-spectrum.json"
+    cascade_spectrum.write_text(
+        integ.DisplacementSpectrum(channel="reaction_products", spectrum=zeroed).model_dump_json()
+    )
+    sources = build_cascade_sources(
+        zeroed, records, _interstitial_only_spec(), temperature_K=300, cascade_provenance="c"
+    )
+    report = {
+        "execution_fingerprint": "f",
+        "pka_source": {
+            "type": "spectrum",
+            "sha256": sha256_file(cascade_spectrum),
+            "channel": "reaction_products",
+        },
+        "cascade_sources": sources,
+    }
+    report_file = tmp_path / "report.json"
+    report_file.write_text(json.dumps(report))
+    yields = write_yield_tables(report_file, cascade_spectrum, tmp_path / "y.json", ["vacancies"])
+    doc = json.loads(yields.read_text())
+    assert [t["defect_class"] for t in doc["tables"]] == ["vacancies"]
+    assert doc["tables"][0]["temperature_K"] == 300
+
+    spectrum_file = tmp_path / "full.json"
+    spectrum_file.write_text(full.model_dump_json())
+    helium = ClusterState(n_vacancies=0, n_helium=1, n_hydrogen=0, environment="bulk")
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        SourceBuildConfig(
+            on_uncovered="error",
+            host_daughters="error",
+            spectrum_relative_sigma=0.0,
+            defect_sources={
+                "vacancies": ClusterSourceSpec(state=vacancy, n_target_atoms=10, reservoir="r")
+            },
+            species_interstitial_sources={
+                "He": ClusterSourceSpec(state=helium, n_target_atoms=10, reservoir="r")
+            },
+        ).model_dump_json()
+    )
+    out = json.loads(
+        run_build_sources(spectrum_file, yields, config_file, tmp_path / "o.json").read_text()
+    )
+    mean = sources["observables"]["vacancies"]["yield_bins"][0]["estimate"]["mean"]
+    assert out["defect_sources"]["vacancies"]["rate_per_target_atom_per_s"] == pytest.approx(
+        2.0 * mean
+    )
+    assert out["species_rates_per_target_atom_per_s"] == {"He": 0.5}
+
+    other = tmp_path / "other.json"
+    displaced = full.spectra[0].model_copy(update={"rates": (3.0,)})
+    other.write_text(
+        full.model_copy(update={"spectra": (displaced, full.spectra[1])}).model_dump_json()
+    )
+    with pytest.raises(BuildSourcesError, match="computed on spectrum"):
+        run_build_sources(other, yields, config_file, tmp_path / "o2.json")
+    with pytest.raises(BuildSourcesError, match="not the spectrum the cascades sampled"):
+        write_yield_tables(report_file, spectrum_file, tmp_path / "y2.json")
+    with pytest.raises(BuildSourcesError, match="cannot be mapped"):
+        write_yield_tables(report_file, cascade_spectrum, tmp_path / "y3.json", ["clusters"])
+    report["pka_source"]["channel"] = "elastic"
+    report_file.write_text(json.dumps(report))
+    with pytest.raises(BuildSourcesError, match="reaction_products"):
+        write_yield_tables(report_file, cascade_spectrum, tmp_path / "y4.json")
+
+
+def test_write_yields_keeps_only_mappable_observables_and_yield_entry_bins(tmp_path, pair_data):
+    import copy
+
+    from matsim_agents.workflows.radiation.build_sources import (
+        BuildSourcesError,
+        load_yields,
+        write_yield_tables,
+    )
+
+    _, records, original, _, _, _ = pair_data
+    zeroed = _labelled_with_zero_rate_helium(original)
+    cascade_spectrum = tmp_path / "cascade-spectrum.json"
+    cascade_spectrum.write_text(
+        integ.DisplacementSpectrum(channel="reaction_products", spectrum=zeroed).model_dump_json()
+    )
+    sources = build_cascade_sources(
+        zeroed, records, _interstitial_only_spec(), temperature_K=300, cascade_provenance="c"
+    )
+    # as if the cascades had sampled the emitted helium (entry 1) and counted Frenkel pairs
+    vac = sources["observables"]["vacancies"]
+    helium_bin = {**copy.deepcopy(vac["yield_bins"][0]), "spectrum_index": 1}
+    vac["yield_bins"].append(helium_bin)
+    sources["observables"]["frenkel_pairs"] = copy.deepcopy(vac)
+    report = {
+        "execution_fingerprint": "f",
+        "pka_source": {
+            "type": "spectrum",
+            "sha256": sha256_file(cascade_spectrum),
+            "channel": "reaction_products",
+        },
+        "cascade_sources": sources,
+    }
+    report_file = tmp_path / "report.json"
+    report_file.write_text(json.dumps(report))
+
+    out = write_yield_tables(report_file, cascade_spectrum, tmp_path / "y.json")
+    doc = json.loads(out.read_text())
+    assert "frenkel_pairs" not in {t["defect_class"] for t in doc["tables"]}
+    assert doc["bins_not_routed_to_yields"]["vacancies"] == 1
+    tables, _ = load_yields(out)
+    vacancies = next(t for t in tables if t.defect_class == "vacancies")
+    assert {b.spectrum_index for b in vacancies.bins} == {0}
+
+    with pytest.raises(BuildSourcesError, match="cannot be mapped"):
+        write_yield_tables(report_file, cascade_spectrum, tmp_path / "y2.json", ["frenkel_pairs"])
+    vac["yield_bins"] = [helium_bin]
+    report_file.write_text(json.dumps(report))
+    with pytest.raises(BuildSourcesError, match="no yield bins"):
+        write_yield_tables(report_file, cascade_spectrum, tmp_path / "y3.json", ["vacancies"])

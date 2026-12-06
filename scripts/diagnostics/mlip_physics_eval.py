@@ -1,9 +1,30 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Physics benchmark of an MLIP on elemental crystals: cell, E(V), elasticity, phonons, QHA.
 
     python scripts/diagnostics/mlip_physics_eval.py --mlip-config mlip.yaml \
         --crystal W:bcc:3.17 --crystal Hf:hcp:3.20:1.58 [--reference refs.yaml] --out eval.json
 
-``--crystal SYMBOL:LATTICE:A[:C_OVER_A]`` (repeatable). Per crystal, on the primitive cell:
+``--crystal SYMBOL:LATTICE:A[:C_OVER_A][:MAG]`` (repeatable, one per element). ``MAG`` is the
+magnetic state the model is evaluated in, given as per-site ``initial_magmoms`` (a model
+without moment inputs ignores them):
+
+- ``nm`` (default), or no field: no moments, on the primitive cell;
+- ``fm=M``: moment ``M`` (muB) on every site of the primitive cell;
+- ``afm=M`` (``bcc`` only): the two-site simple-cubic cell with ``+M`` and ``-M`` on its two
+  sublattices (Cr's commensurate AFM). Its special points are those of the simple-cubic
+  zone, and ``--supercell`` repeats the two-site cell.
+
+Per crystal:
 
 1. Cell relaxed with the model's stress (FrechetCellFilter), giving ``a0`` (and ``c/a``).
 2. E(V) over linear strains, third-order Birch-Murnaghan fit (``ase.eos``): ``B_EOS``.
@@ -21,8 +42,11 @@
    expansion ``alpha_L = alpha_V / 3`` (isotropic for cubic cells only).
 
 ``--reference`` (YAML: ``SYMBOL: {property: value}``, property names as in the output) adds
-signed relative errors. The model must implement stress. No thresholds are applied here: the
-output records the numbers and the numerical checks; interpretation belongs to the report.
+signed relative errors. It is repeatable: the first fills ``vs_reference`` (read by
+``mlip_qualification_gate.py``), and every one fills ``vs_references[<path>]``, so one run
+compares with, e.g., the PBE literature and the campaign's own QE labels. The model must
+implement stress. No thresholds are applied here: the output records the numbers and the
+numerical checks; interpretation belongs to the report.
 """
 
 from __future__ import annotations
@@ -38,15 +62,49 @@ THZ_PER_EV = 1.0 / 4.135667696e-3  # E = h f, h in eV ps
 GPA_PER_EV_A3 = 160.21766208
 
 
+def _magnetic_state(field: str | None) -> tuple[str, float]:
+    if field is None or field == "nm":
+        return "nm", 0.0
+    kind, sep, value = field.partition("=")
+    if kind not in ("fm", "afm") or not sep:
+        raise ValueError(f"magnetic state must be nm, fm=M or afm=M; got {field!r}")
+    moment = float(value)
+    if not np.isfinite(moment) or moment <= 0:
+        raise ValueError(f"magnetic moment must be positive; got {field!r}")
+    return kind, moment
+
+
 def _crystal(spec: str):
+    """The cell of ``SYMBOL:LATTICE:A[:C_OVER_A][:MAG]``, with its moments as initial_magmoms."""
     from ase.build import bulk
 
     parts = spec.split(":")
     symbol, lattice, a = parts[0], parts[1], float(parts[2])
+    rest = parts[3:]
+    mag_field = rest.pop() if rest and rest[-1][:1].isalpha() else None
+    kind, moment = _magnetic_state(mag_field)
+    if kind == "afm" and lattice != "bcc":
+        raise ValueError(f"{spec}: afm is defined for bcc only")
     if lattice == "hcp":
-        covera = float(parts[3]) if len(parts) > 3 else 1.633
-        return bulk(symbol, "hcp", a=a, covera=covera)
-    return bulk(symbol, lattice, a=a)
+        covera = float(rest[0]) if rest else 1.633
+        atoms = bulk(symbol, "hcp", a=a, covera=covera)
+    elif rest:
+        raise ValueError(f"{spec}: only hcp takes a c/a field")
+    elif kind == "afm":
+        atoms = bulk(symbol, "bcc", a=a, cubic=True)  # corner and body centre: two sublattices
+    else:
+        atoms = bulk(symbol, lattice, a=a)
+    if kind == "afm":
+        atoms.set_initial_magnetic_moments([moment, -moment])
+    else:  # explicit zeros for nm: a magnetic model reads per-site moments, not element defaults
+        atoms.set_initial_magnetic_moments([moment] * len(atoms))
+    return atoms
+
+
+def _magnetic_summary(spec: str) -> dict:
+    parts = spec.split(":")[3:]
+    kind, moment = _magnetic_state(parts[-1] if parts and parts[-1][:1].isalpha() else None)
+    return {"state": kind, "moment_muB": moment}
 
 
 def _relax_cell(atoms, calc, fmax: float, steps: int):
@@ -155,7 +213,12 @@ def _freqs_thz(ph, kpts_scaled):
 
 
 def _mp_mesh(n: int):
-    g = (np.arange(n) + 0.5) / n - 0.5  # Gamma-free, centred
+    # Shifted by half a step and wrapped into [-0.5, 0.5): Gamma-free for odd and even n
+    # ((k + 1/2) / n is never an integer), so no acoustic zero mode reaches the QHA.
+    if n < 1:
+        raise ValueError(f"mesh size must be >= 1; got {n}")
+    g = (np.arange(n) + 0.5) / n
+    g -= np.round(g)
     return np.array([[x, y, z] for x in g for y in g for z in g])
 
 
@@ -272,6 +335,8 @@ def evaluate(calc, spec: str, args, workdir) -> dict:
     stress = atoms.get_stress() * GPA_PER_EV_A3
     result = {
         "spec": spec,
+        "magnetic": _magnetic_summary(spec),
+        "cell_sites": len(atoms),
         "equilibrium": {
             **_lattice_summary(atoms, lattice),
             "relax_converged": ok,
@@ -308,7 +373,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--mlip-config", required=True, type=Path)
     ap.add_argument("--crystal", action="append", required=True)
-    ap.add_argument("--reference", type=Path, default=None)
+    ap.add_argument("--reference", type=Path, action="append", default=None)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--fmax", type=float, default=1e-4)
     ap.add_argument("--relax-steps", type=int, default=300)
@@ -342,14 +407,19 @@ def main(argv=None) -> int:
     calc = make_mlip_calculator(cfg)
     if "stress" not in getattr(calc, "implemented_properties", ()):
         raise SystemExit("the MLIP does not implement stress")
-    refs = yaml.safe_load(args.reference.read_text()) if args.reference else {}
+    symbols = [spec.split(":")[0] for spec in args.crystal]
+    if len(set(symbols)) != len(symbols):
+        raise SystemExit(f"one --crystal per element; got {symbols}")
+    for spec in args.crystal:
+        _crystal(spec)  # refuse a malformed spec before any model evaluation
+    references = {str(p): yaml.safe_load(p.read_text()) or {} for p in args.reference or []}
     report = {
         "mlip_config": str(args.mlip_config),
         "settings": vars(args)
         | {
             "mlip_config": str(args.mlip_config),
             "out": str(args.out),
-            "reference": str(args.reference) if args.reference else None,
+            "reference": [str(p) for p in args.reference] if args.reference else None,
         },
         "crystals": {},
     }
@@ -357,8 +427,13 @@ def main(argv=None) -> int:
         for spec in args.crystal:
             symbol = spec.split(":")[0]
             res = evaluate(calc, spec, args, workdir)
-            if symbol in refs:
-                res["vs_reference"] = _compare(res, refs[symbol] or {})
+            for i, (path, refs) in enumerate(references.items()):
+                if symbol not in refs:
+                    continue
+                cmp = _compare(res, refs[symbol] or {})
+                res.setdefault("vs_references", {})[path] = cmp
+                if i == 0:
+                    res["vs_reference"] = cmp
             report["crystals"][symbol] = res
             print(
                 json.dumps(

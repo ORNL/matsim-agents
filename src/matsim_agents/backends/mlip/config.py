@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """MLIP backend configurations.
 
 Every MLIP is configured by one subclass of :class:`MLIPBackendConfig`. A
@@ -24,10 +35,12 @@ from typing import Annotated, Any, ClassVar, Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from matsim_agents.backends.mlip.hydragnn_magnetic import (
+    DEFAULT_HEAD_HIDDEN_DIM,
     DEFAULT_HIDDEN_DIM,
     DEFAULT_INDUCED_TOLERANCE,
     DEFAULT_MOMENT_SCALE,
     DEFAULT_NUM_RADIAL,
+    DEFAULT_SIGN_THRESHOLD,
 )
 
 UMATask = Literal["omat", "omol", "oc20", "odac", "omc"]
@@ -319,8 +332,42 @@ class HydraGNNMagneticFineTune(BaseModel):
         ge=0,
         description="Largest DFT moment (muB) allowed on an element not declared magnetizable.",
     )
+    moment_head: bool = Field(
+        False,
+        description=(
+            "Predict the moment sizes from the sign pattern and the local environment "
+            "(multi-task HydraGNN, Lupo Pasini et al. 2022); requests then set only directions."
+        ),
+    )
+    head_hidden_dim: int = Field(DEFAULT_HEAD_HIDDEN_DIM, ge=1)
+    sign_threshold: float = Field(
+        DEFAULT_SIGN_THRESHOLD,
+        ge=0,
+        description="DFT moment (muB) from which a converged sign overrides the starting sign.",
+    )
+    induced_moments: bool = Field(
+        False,
+        description=(
+            "With moment_head: also predict the moments induced on every site without a "
+            "direction, any element, trained on their DFT moments (no element list)."
+        ),
+    )
+    moment_size_weight: float = Field(1.0, gt=0, description="Moment-size loss weight per muB^2.")
+
+    @model_validator(mode="after")
+    def _induced_needs_head(self) -> HydraGNNMagneticFineTune:
+        if self.induced_moments and not self.moment_head:
+            raise ValueError("induced_moments needs moment_head")
+        return self
 
     def fine_tune_args(self) -> list[str]:
+        head = [
+            "--magnetic-moment-head",
+            "--magnetic-head-hidden-dim", str(self.head_hidden_dim),
+            "--magnetic-sign-threshold", str(self.sign_threshold),
+            "--moment-size-weight", str(self.moment_size_weight),
+            *(["--magnetic-induced-moments"] if self.induced_moments else []),
+        ] if self.moment_head else []  # fmt: skip
         return [
             "--magnetic-cutoff", str(self.cutoff),
             "--magnetic-elements", *self.magnetizable_elements,
@@ -328,6 +375,7 @@ class HydraGNNMagneticFineTune(BaseModel):
             "--magnetic-hidden-dim", str(self.hidden_dim),
             "--magnetic-moment-scale", str(self.moment_scale),
             "--magnetic-induced-tolerance", str(self.induced_moment_tolerance),
+            *head,
         ]  # fmt: skip
 
 
@@ -370,6 +418,21 @@ class HydraGNNConfig(MLIPBackendConfig):
         None,
         description="Fine-tune with per-atom DFT moments as node inputs (None: without).",
     )
+    fine_tune_readout: Literal["graph", "node_sum"] | None = Field(
+        None,
+        description=(
+            "Fine-tuning only: the energy readout of a new head (--readout). None leaves the "
+            "fine-tuner's default (graph) for a new head; a resumed model keeps its own and "
+            "refuses a different one."
+        ),
+    )
+    fine_tune_stress_weight: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = Field(
+        None,
+        description=(
+            "Fine-tuning only: weight of the stress loss (--stress-weight). None leaves the "
+            "fine-tuner's default 0, which disables the stress loss."
+        ),
+    )
     magnetic_moments: dict[str, Annotated[float, Field(allow_inf_nan=False)]] | None = Field(
         None,
         description=(
@@ -377,6 +440,18 @@ class HydraGNNConfig(MLIPBackendConfig):
             "structures without per-site initial_magmoms. Needed only when a structure holds "
             "one of the model's magnetizable_elements."
         ),
+    )
+    moment_pattern: Literal["element", "afm_sublattice", "random_signs"] = Field(
+        "element",
+        description=(
+            "Per-site signs on the magnetic_moments map (structures without initial_magmoms): "
+            "element = all + (ferromagnetic); afm_sublattice = alternating nearest-neighbour "
+            "sublattices, refused where the neighbour graph has an odd cycle; random_signs = "
+            "seeded disordered local moments, fixed per atom index."
+        ),
+    )
+    moment_pattern_seed: int | None = Field(
+        None, description="Seed of random_signs (required with it, refused otherwise)."
     )
 
     required_modules: ClassVar[tuple[str, ...]] = ("hydragnn", "torch_geometric")
@@ -408,6 +483,13 @@ class HydraGNNConfig(MLIPBackendConfig):
         resolve_hydragnn_inference_head(data.get("inference_head"))
         data["inference_head"] = HYDRAGNN_INFERENCE_HEAD
         return data
+
+    @model_validator(mode="after")
+    def _check_moment_pattern(self) -> HydraGNNConfig:
+        from matsim_agents.backends.mlip.hydragnn_magnetic import check_moment_pattern
+
+        check_moment_pattern(self.moment_pattern, self.moment_pattern_seed, self.magnetic_moments)
+        return self
 
     @model_validator(mode="after")
     def _adopt_recorded_conditioning(self) -> HydraGNNConfig:
@@ -488,6 +570,10 @@ class HydraGNNConfig(MLIPBackendConfig):
             args += ["--ft-repo", str(self.ft_repo)]
         if self.magnetic is not None:
             args += self.magnetic.fine_tune_args()
+        if self.fine_tune_readout is not None:
+            args += ["--readout", self.fine_tune_readout]
+        if self.fine_tune_stress_weight is not None:
+            args += ["--stress-weight", str(self.fine_tune_stress_weight)]
         return args
 
     def build_calculator(self, *, enable_mc_dropout: bool = False) -> Any:
@@ -519,6 +605,9 @@ class HydraGNNConfig(MLIPBackendConfig):
         if self.magnetic_moments is not None:
             # The moments pick the magnetic state, so cached results must not cross them.
             settings["magnetic_moments"] = self.magnetic_moments
+        if self.moment_pattern != "element":
+            settings["moment_pattern"] = self.moment_pattern
+            settings["moment_pattern_seed"] = self.moment_pattern_seed
         return f"{identifier}:settings={_compact_json(settings)}"
 
     @property
@@ -840,22 +929,32 @@ def resolve_mlip_block(container: dict[str, Any], base: Path) -> None:
         resolve_mlip_paths(container["mlip"], base)
 
 
+def expand_mlip_block(block: dict[str, Any], path: Path, vars_block: Any = None) -> dict[str, Any]:
+    """A raw ``mlip`` mapping from the YAML file ``path`` with ``${VAR}`` substituted.
+
+    Values come from the environment and the file's ``vars:`` mapping; the backend's
+    relative paths then resolve against the file's directory.
+    """
+    import yaml
+
+    from matsim_agents.execution.variables import expand_variables, variable_defaults
+
+    defaults = variable_defaults(vars_block, source=path)
+    block = yaml.safe_load(expand_variables(yaml.safe_dump(block), defaults, source=path))
+    return resolve_mlip_paths(block, path.parent)
+
+
 def load_mlip_config(path: str | Path) -> MLIPBackendConfig:
     """Read the ``mlip`` block of a YAML file.
 
     ``${VAR}`` references inside the block are substituted from the environment
     and the file's ``vars:`` mapping; relative paths resolve against the file.
     """
-    import yaml
-
     from matsim_agents.core.yamlio import load_yaml_mapping
-    from matsim_agents.execution.variables import expand_variables, variable_defaults
 
     path = Path(path).expanduser().resolve()
     data = load_yaml_mapping(path)
     block = data.get("mlip")
     if not isinstance(block, dict) or "backend" not in block:
         raise ValueError(f"{path}: mlip block must define backend: {' | '.join(MLIP_BACKENDS)}")
-    defaults = variable_defaults(data.get("vars"), source=path)
-    block = yaml.safe_load(expand_variables(yaml.safe_dump(block), defaults, source=path))
-    return parse_mlip_config(resolve_mlip_paths(block, path.parent))
+    return parse_mlip_config(expand_mlip_block(block, path, data.get("vars")))

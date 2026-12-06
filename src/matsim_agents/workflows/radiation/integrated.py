@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """End-to-end cascade investigation from one configuration.
 
 One run chains qualification-gate resolution, an adaptive cascade ensemble, surviving-defect
@@ -126,7 +137,11 @@ class DisplacementSpectrum(BaseModel):
 
     @model_validator(mode="after")
     def _emission(self) -> DisplacementSpectrum:
-        emitted = any(s.product_kind == "emitted_light_ion" for s in self.spectrum.spectra)
+        # Only entries with rate are sampled (zero-rate entries keep their spectrum positions).
+        emitted = any(
+            s.product_kind == "emitted_light_ion" and s.total_rate > 0
+            for s in self.spectrum.spectra
+        )
         if emitted and (
             self.channel != "reaction_products"
             or self.emission_offset_A is None

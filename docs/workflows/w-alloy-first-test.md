@@ -114,6 +114,35 @@ records `input_sha256`. `INPUT_BLOCKED: missing pseudopotentials` means `MATSIM_
 Pass criterion for this step: each `pw.out` has `convergence has been achieved` and `JOB DONE`.
 Record wall time and any failure as found.
 
+### Smaller-cell tiers and their compositions
+
+The 1,024-site campaign stays as it is (`prohibit_smaller_cell_substitution: true`). Smaller
+cells are separate, explicitly named tiers. Their counts come from
+`science.structures.composition.apportion_composition(fractions, n_sites, min_count=...)`.
+It uses the largest-remainder method with exact fractions. Ties break by the larger target
+fraction, then by element symbol. `Apportionment.metadata()` records the counts, the actual
+fractions, the per-element errors, `exact`, any dropped elements, and the smallest site count
+on which the target is exact. Those fields go into the manifest of every structure in a tier.
+
+Results for the target (W 62.5, Ta 12.5, Cr 6.25, V 9.375, Hf 3.125, Mo 6.25 at.%), on
+conventional bcc repeats r×r×r with 2r³ sites:
+
+| r | sites | counts (`min_count=0`) | max \|Δx\| (at.%) | exact |
+|---|---|---|---|---|
+| 2 | 16 | W10 Ta2 Cr1 V2 Hf0 Mo1 (Hf dropped; `min_count=1`: V1 Hf1) | 3.125 | no |
+| 3 | 54 | W34 Ta7 Cr3 V5 Hf2 Mo3 | 0.694 | no |
+| 4 | 128 | W80 Ta16 Cr8 V12 Hf4 Mo8 | 0 | yes |
+| 5 | 250 | W156 Ta31 Cr16 V23 Hf8 Mo16 | 0.175 | no |
+| 6 | 432 | W270 Ta54 Cr27 V41 Hf13 Mo27 | 0.116 | no |
+| 8 | 1,024 | W640 Ta128 Cr64 V96 Hf32 Mo64 | 0 | yes |
+
+The target is exact on any multiple of 32 sites, so 4×4×8 (256) and 4×8×8 (512) are exact too.
+Those cells are not cubic, so their shape effects and defect–image distances must be assessed.
+A 16-, 54-, 250- or 432-site cell has a different composition from the target. Differences
+between such a cell and the 128- or 1,024-site cell are therefore not pure finite-size effects.
+Compare sizes at matched composition where possible, and report the composition error next to
+any size comparison.
+
 ## 5. Full 1,024-atom SCF
 
 Run this only after step 4 converges and a non-debug QoS, wall time and node-hour budget are approved.
@@ -144,6 +173,15 @@ to `neb prepare --magnetic-selection CAMPAIGN_DIR/magnetic_selection.json
 --magnetic-handoff neb_vacancy`. The selected magnetic state is checked against both endpoints;
 the NEB config's DFT+U settings must match the campaign settings. This handoff does not qualify
 the endpoints or the calculation.
+
+The handoff carries one state, the lowest-energy defect state. To compare barriers across
+magnetic states, prepare one path per state with `neb prepare --magnetic-state
+nonmagnetic|ferromagnetic|antiferromagnetic`, giving a separate `--out` for each. The NEB config then needs a
+`magnetism: {elements: {Cr: {moment_muB: 1.0, qe_starting_magnetization: 0.1}}}` block, the
+same survey the campaign uses. The parent gets its NM, FM or two-sublattice AFM starting state,
+which is carried to the vacancy-hop endpoints by `atom_id`; DFT decides the final moments. AFM
+is refused when the surveyed atoms occupy only one sublattice of the parent; NM and FM are still
+available for that cell. `--magnetic-state` and `--magnetic-selection` are mutually exclusive.
 
 For interstitial and recombination paths, build a
 `matsim_agents.science.neb.endpoints.MigrationPair` in Python from the relaxed structures with

@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """HydraGNN decoder surgery: keep only branch-7 (OMat24), or grow a new single head.
 
 Two energy readouts exist for a single-head model:
@@ -25,6 +36,7 @@ absent): invariant per-atom moment scalars added after each message-passing laye
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 
@@ -179,6 +191,24 @@ def newhead_magnetic(newhead: dict) -> dict | None:
             f"newhead.json does not record {MAGNETIC_FEATURES_KEY!r}; retrain the head"
         )
     return check_magnetic_spec(newhead[MAGNETIC_FEATURES_KEY])
+
+
+def initializer_magnetic(logdir: str | os.PathLike[str]) -> dict | None:
+    """The ``magnetic_features`` a fine-tune started from ``logdir`` inherits.
+
+    ``None`` for the GFM (no ``newhead.json``) and for a non-magnetic fine-tune (``null``).
+    An unreadable or malformed ``newhead.json`` raises instead of passing as non-magnetic.
+    """
+    path = Path(logdir) / "newhead.json"
+    if not path.exists():
+        return None
+    try:
+        newhead = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path}: unreadable newhead.json ({exc})") from exc
+    if not isinstance(newhead, dict):
+        raise ValueError(f"{path}: newhead.json is not a JSON object")
+    return newhead_magnetic(newhead)
 
 
 def newhead_activations(newhead: dict) -> tuple[str, str]:

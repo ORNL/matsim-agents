@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Unified MLIP, DFT, and MLIP-to-DFT relaxation workflow.
 
 This module composes existing backend implementations.  It owns scientific
@@ -15,8 +26,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from matsim_agents.backends.dft.qe_checkpoint import QECheckpointConfig
 from matsim_agents.backends.mlip.config import MLIPConfig
 from matsim_agents.backends.mlip.relaxation import RelaxStructureInput, relax_with_mlip
 from matsim_agents.core.contracts import (
@@ -82,6 +94,24 @@ class DFTBackendConfig(BaseModel):
     )
     environment: dict[str, str] = Field(default_factory=dict)
     timeout_sec: int | None = Field(None, gt=0)
+    checkpoint: QECheckpointConfig = Field(
+        default_factory=QECheckpointConfig,
+        description=(
+            "Must stay disabled: each relaxation writes a new run directory, so a pw.x run "
+            "stopped at its checkpoint could not be resumed."
+        ),
+    )
+
+    @field_validator("checkpoint")
+    @classmethod
+    def _checkpoint_not_resumable(cls, value: QECheckpointConfig) -> QECheckpointConfig:
+        if value.enabled:
+            raise ValueError(
+                "QE checkpointing is not supported in the relaxation workflow: every run "
+                "creates a new run directory, so a stopped pw.x segment cannot be resumed"
+            )
+        return value
+
     launch: ProcessLaunch | None = Field(
         None,
         description=(
@@ -408,6 +438,7 @@ def _dft_stage(
         dft.launcher_argv("pw.x"),
         timeout_sec=dft.timeout_sec,
         env=dft.launch_environment("pw.x"),
+        checkpoint=dft.checkpoint,
     )
     optimized = None
     try:

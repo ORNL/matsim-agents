@@ -1,0 +1,37 @@
+# W-Ta-Cr-V-Hf-Mo campaign: the model every fine-tune of this campaign uses (user's decision,
+# 2026-12-06). Branch-7 (OMat24) fine-tuned with finetune_hydragnn_newhead and the moment-size
+# head: the model takes only moment directions and predicts the sizes from the local
+# environment, the multi-task approach of Lupo Pasini et al., Mach. Learn.: Sci. Technol. 3,
+# 025007 (2022), doi:10.1088/2632-2153/ac6a51. Settings as in
+# docs/hydragnn-finetune-dataset-protocol.md ("Moment-size head") and variant magnetic = 2 of
+# deployments/lux/jobs/job-hydragnn-formation-ft-lux.sh.
+# HYDRAGNN_BEST6_LOGDIR: the BEST6 weights; HYDRAGNN_DIR: the pinned HydraGNN source checkout
+# (both from deployments/common/hydragnn-env.sh, which keeps them in separate trees). After the
+# first fine-tune, point logdir (and checkpoint) at the fine-tuned moment-head model: its
+# newhead.json records the moment head, and the magnetic block below is then ignored. The
+# readout and stress weight are passed to every fine-tune; a resumed node_sum model keeps its
+# node_sum readout.
+mlip:
+  backend: hydragnn
+  logdir: ${HYDRAGNN_BEST6_LOGDIR}
+  checkpoint: multidataset_hpo-BEST6-fp64_epoch_97.pk
+  inference_head: OMat24
+  hydragnn_root: ${HYDRAGNN_DIR}
+  precision: fp32
+  device: cuda
+  # Fine-tuning only: the model records these in newhead.json.
+  fine_tune_readout: node_sum      # extensive: E(V), stress and phonons (protocol step 5)
+  # Unit weight, as energy and forces: the fine-tuner's normalised loss scales each residual
+  # to O(1) (stress by the RMS training stress), so the terms balance at 1
+  # (finetune_hydragnn_newhead._loss_weights; docs/hydragnn-stress-and-phonons.md).
+  fine_tune_stress_weight: 1.0
+  magnetic:
+    cutoff: 4.5                    # first three shells of BCC Cr (2.5, 2.9, 4.1 A); not tuned
+    magnetizable_elements: [Cr]
+    moment_head: true              # required for this campaign
+    # The surrogate reproduces the DFT moment on every site: the moments Cr induces on its
+    # neighbours (any element; round 0 has up to 0.35 muB on W, 0.40 on Mo) are predicted and
+    # trained too (docs/hydragnn-finetune-dataset-protocol.md, "Induced moments").
+    induced_moments: true
+    sign_threshold: 0.1            # muB: a converged sign from this size overrides the start
+    moment_size_weight: 1.0

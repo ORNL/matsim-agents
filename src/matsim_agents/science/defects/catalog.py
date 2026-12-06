@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Defect catalog: many point-defect and small-cluster families on one BCC supercell.
 
 Every entry is an unrelaxed structure with a stable integer ``atom_id`` array and a record
@@ -25,6 +36,7 @@ from ase import Atoms
 from ase.build import bulk
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
+from matsim_agents.core.site_moments import set_species_with_moments
 from matsim_agents.science.defects.bcc import (
     DUMBBELL_ORIENTATIONS,
     generate_bcc_interstitial,
@@ -122,6 +134,14 @@ class SiaClusterSpec(_Family):
     sizes: tuple[StrictInt, ...] = (2, 3, 4)
     shells: tuple[StrictInt, ...] = (1, 2)
     separation_A: float | None = Field(None, gt=0, allow_inf_nan=False)
+    # BCC has no mutually-1nn triangle, so a 3- or 4-bundle cannot have every pair at the
+    # requested shell when shell=1. With a fallback shell (the maximum; the smallest shell above
+    # the requested one that admits a bundle is used: 2nn suffices for 3, 3nn is needed for 4),
+    # all site sets whose pairs are mutually within that shell (and not on one <111> row) are
+    # enumerated instead, deduplicated by pair-distance signature.
+    # None disables the fallback (the request is only skipped).
+    fallback_shell: StrictInt | None = Field(3, ge=2, le=len(SHELL_SQUARED))
+    max_per_size: StrictInt = Field(6, ge=1)
 
 
 class LoopSpec(_Family):
@@ -306,8 +326,13 @@ def _edit(
 ) -> Atoms:
     """Substitute then remove parent sites; surviving atoms keep their parent ``atom_id``."""
     atoms = _with_ids(parent)
-    for site, symbol in (substitute or {}).items():
-        atoms.symbols[site] = symbol
+    if substitute:
+        # A parent with per-site initial_magmoms is refused: the substituted site would keep the
+        # host's moment (core.site_moments).
+        symbols = atoms.get_chemical_symbols()
+        for site, symbol in substitute.items():
+            symbols[site] = symbol
+        set_species_with_moments(atoms, symbols)
     for site in sorted(set(remove), reverse=True):
         del atoms[site]
     return atoms
@@ -539,7 +564,10 @@ def _build_sia_clusters(build: CatalogBuild, spec: CatalogSpec, lat: _Lattice) -
                     chosen.append(site)
             label = f"I{size}_111_{shell}nn"
             if len(chosen) < size:
-                build.skipped.append({"label": label, "reason": "no compact bundle found"})
+                if cfg.fallback_shell is not None and cfg.fallback_shell > shell:
+                    _build_mutual_bundles(build, spec, lat, size, shell, label)
+                else:
+                    build.skipped.append({"label": label, "reason": "no compact bundle found"})
                 continue
             atoms = _with_ids(build.parent)
             for site in chosen:
@@ -554,10 +582,95 @@ def _build_sia_clusters(build: CatalogBuild, spec: CatalogSpec, lat: _Lattice) -
                 parameters={
                     "n_sia": size,
                     "shell": shell,
+                    "rule": "greedy_mutual_within_shell",
                     "sites": ",".join(map(str, chosen)),
                     "separation_A": separation,
                 },
             )
+
+
+def _build_mutual_bundles(
+    build: CatalogBuild, spec: CatalogSpec, lat: _Lattice, size: int, shell: int, label: str
+) -> None:
+    """Rule ``mutual_within_fallback_shell``, trying fallback shells in increasing order.
+
+    Per shell: all parallel <111> bundles of ``size`` dumbbells
+    containing the centre site whose every pair lies within ``fallback_shell`` (and not on one
+    <111> row), one per distinct pair-distance signature."""
+    cfg = spec.sia_clusters
+    for fallback in range(shell + 1, cfg.fallback_shell + 1):
+        if _mutual_bundles(build, spec, lat, size, shell, fallback):
+            return
+    build.skipped.append(
+        {"label": label, "reason": f"no bundle mutually within {cfg.fallback_shell}nn found"}
+    )
+
+
+def _mutual_bundles(
+    build: CatalogBuild, spec: CatalogSpec, lat: _Lattice, size: int, shell: int, fallback: int
+) -> bool:
+    from itertools import combinations
+
+    cfg = spec.sia_clusters
+    cutoff = shell_distance(fallback, lat.a) * (1 + SHELL_TOLERANCE)
+    axis = np.ones(3) / math.sqrt(3.0)
+    separation = cfg.separation_A or 0.5 * spec.lattice_parameter_A
+    inverse = np.linalg.inv(lat.parent.cell.array)
+
+    def same_row(i: int, j: int) -> bool:
+        vector = lat.parent.positions[j] - lat.parent.positions[i]
+        vector -= np.round(vector @ inverse) @ lat.parent.cell.array
+        return bool(np.linalg.norm(np.cross(vector, axis)) < 1e-6)
+
+    near = [
+        int(i)
+        for i in np.flatnonzero(
+            (lat.distances[lat.centre] > 1e-6) & (lat.distances[lat.centre] <= cutoff)
+        )
+        if not same_row(lat.centre, int(i))
+    ]
+    seen: dict[tuple[float, ...], tuple[int, ...]] = {}
+    for rest in combinations(near, size - 1):
+        sites = (lat.centre, *rest)
+        if all(
+            lat.distances[a, b] <= cutoff and not same_row(a, b) for a, b in combinations(sites, 2)
+        ):
+            seen.setdefault(lat.signature(sites), sites)
+    ordered = sorted(seen.values(), key=lambda t: (sum(lat.signature(t)), t))[: cfg.max_per_size]
+    existing = {
+        (
+            e.parameters.get("n_sia"),
+            lat.signature([int(x) for x in str(e.parameters["sites"]).split(",")]),
+        )
+        for _, e in build.entries
+        if e.family == "sia_cluster" and "sites" in e.parameters
+    }
+    kept = 0
+    for sites in ordered:
+        if (size, lat.signature(sites)) in existing:
+            continue
+        kept += 1
+        atoms = _with_ids(build.parent)
+        for site in sites:
+            _split_dumbbell(atoms, site, axis, separation, spec.host)
+        _entry(
+            build,
+            atoms,
+            family="sia_cluster",
+            label=f"I{size}_111_mutual{fallback}nn_{lat.pair_shells(sites)}",
+            generator="catalog._split_dumbbell",
+            components=("I",) * size,
+            parameters={
+                "n_sia": size,
+                "shell": shell,
+                "rule": "mutual_within_fallback_shell",
+                "fallback_shell": fallback,
+                "pair_shells": lat.pair_shells(sites),
+                "sites": ",".join(map(str, sites)),
+                "separation_A": separation,
+            },
+        )
+    return bool(ordered)
 
 
 def _build_loops(build: CatalogBuild, spec: CatalogSpec) -> None:

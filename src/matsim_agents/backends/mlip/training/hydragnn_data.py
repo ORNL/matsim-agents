@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """HydraGNN fine-tuning data helpers: paths, ASE -> graph conversion, checkpoints, splits."""
 
 from __future__ import annotations
@@ -10,7 +21,12 @@ from typing import Any
 import numpy as np
 from ase import Atoms
 
-from matsim_agents.backends.mlip.hydragnn_magnetic import labelled_moments
+from matsim_agents.backends.mlip.hydragnn_magnetic import (
+    induced_targets,
+    labelled_moments,
+    moment_pattern,
+    predicts_induced,
+)
 from matsim_agents.core.seeding import numpy_rng
 
 _COMP_DIM = 118
@@ -80,11 +96,24 @@ def _reference_stress(atoms: Atoms) -> np.ndarray | None:
 
 
 def _atoms_to_data(
-    atoms: Atoms, add_edges_pbc, dtype, charge: float, spin: float, *, magnetic: bool = False
+    atoms: Atoms,
+    add_edges_pbc,
+    dtype,
+    charge: float,
+    spin: float,
+    *,
+    magnetic: bool = False,
+    moment_spec: dict | None = None,
 ):
     """Convert an ASE ``Atoms`` (with energy+forces) to a HydraGNN ``Data``.
 
     ``magnetic`` attaches the frame's DFT moments as ``data.magmom`` (refused if missing).
+    ``moment_spec`` (a ``magnetic_features`` record with a moment-size head) attaches instead
+    the training pattern of :func:`~matsim_agents.backends.mlip.hydragnn_magnetic.
+    moment_pattern`: ``moment_direction`` ``[N, 3]``, ``moment_size`` ``[N]`` (DFT, muB),
+    and ``magmom`` = size times direction, the moments the energy pass is trained at. With
+    an ``induced`` record it adds ``moment_induced`` ``[N, 3]`` (the DFT moments of the
+    sites without a direction), which ``magmom`` then includes.
     """
     import torch
     from torch_geometric.data import Data
@@ -119,7 +148,19 @@ def _atoms_to_data(
         stress if stress is not None else np.zeros((3, 3)), dtype=dtype
     ).unsqueeze(0)
     data.stress_mask = torch.tensor([stress is not None], dtype=torch.bool)
-    if magnetic:
+    if moment_spec is not None:
+        directions, sizes = moment_pattern(atoms, moment_spec)
+        data.moment_direction = torch.tensor(directions, dtype=dtype)
+        data.moment_size = torch.tensor(sizes, dtype=dtype)
+        trained = sizes[:, None] * directions
+        if predicts_induced(moment_spec):
+            # Undirected sites: their DFT moments, the induced-moment targets; the energy
+            # pass runs at every site's DFT moment, as at inference.
+            induced = induced_targets(atoms, directions)
+            data.moment_induced = torch.tensor(induced, dtype=dtype)
+            trained = trained + induced
+        data.magmom = torch.tensor(trained, dtype=dtype)
+    elif magnetic:
         data.magmom = torch.tensor(labelled_moments(atoms), dtype=dtype)
     return add_edges_pbc(data)
 

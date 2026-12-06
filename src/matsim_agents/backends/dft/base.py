@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Backend-agnostic DFT labelling abstraction for the AL loop.
 
 For active learning we only need a single-point energy + forces + (optionally)
@@ -50,6 +61,9 @@ class DFTResult:
     # Per-atom moment vectors (muB, numpy (N, 3), Cartesian) in input order for a noncollinear or
     # spin-orbit run; ``None`` for collinear runs and when the run printed none.
     magmom_vectors_muB: Any | None = None
+    # Why the SCF mixing fallback ran (qe_scf_fallback), with the mixing it used; ``None`` when
+    # the result comes from the input's own mixing.
+    scf_fallback: str | None = None
 
 
 @dataclass

@@ -1,3 +1,14 @@
+##############################################################################
+# Copyright (c) 2026, Oak Ridge National Laboratory                          #
+# All rights reserved.                                                       #
+#                                                                            #
+# This file is part of MATSIM-AGENTS and is distributed under a BSD 3-clause #
+# license. For the licensing terms see the LICENSE file in the top-level     #
+# directory.                                                                 #
+#                                                                            #
+# SPDX-License-Identifier: BSD-3-Clause                                      #
+##############################################################################
+
 """Quantum ESPRESSO ``pw.x`` backend (single-point SCF for AL labelling).
 
 Reuses :mod:`matsim_agents.backends.dft.qe_relax` to write the input deck (with
@@ -29,7 +40,9 @@ from typing import TYPE_CHECKING, Any
 
 from ase.io import read as ase_read
 
+from matsim_agents.backends.dft import qe_checkpoint, qe_fm_collapse, qe_scf_fallback
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
+from matsim_agents.backends.dft.process import TIMEOUT_RETURN_CODE
 from matsim_agents.backends.dft.qe_relax import (
     QESettings,
     recommend_settings,
@@ -105,12 +118,9 @@ class QEBackend:
 
     # ----- run --------------------------------------------------------------
 
-    def run_one(self, spec: DFTJobSpec) -> DFTResult:
+    def _render_input(self, spec: DFTJobSpec, input_path: str, fallback: bool) -> None:
+        """Write ``pw.in`` for ``spec``; with ``fallback``, with the SCF fallback mixing."""
         cfg = self.cfg
-        launch = spec.require_launch()
-        os.makedirs(spec.work_dir, exist_ok=True)
-
-        input_path = os.path.join(spec.work_dir, "pw.in")
         if cfg.pw_template is not None:
             _write_pw_from_template(
                 template_path=cfg.pw_template,
@@ -137,6 +147,66 @@ class QEBackend:
                 outdir="./tmp",
                 magnetic_config=spec.magnetic_config,
             )
+        if not fallback:
+            return
+        text = qe_scf_fallback.apply(Path(input_path).read_text(), cfg.scf_fallback)
+        if (
+            not cfg.checkpoint.enabled
+            and cfg.scf_fallback.reuse_density
+            and qe_checkpoint.saved_density(spec.work_dir, text)
+        ):
+            # With checkpointing, qe_checkpoint.prepare adds it (a managed key).
+            text = qe_checkpoint.set_keys(text, "electrons", {"startingpot": "'file'"})
+        Path(input_path).write_text(text)
+
+    def _fallback_on_entry(self, spec: DFTJobSpec, stdout_path: str) -> tuple[str | None, bool]:
+        """(fallback description, whether its phase must be begun) for a run started now.
+
+        The fallback is in use when the checkpoint already records its phase, or when the output
+        a previous job left shows a collapse or an unconverged SCF.
+        """
+        cfg = self.cfg
+        if cfg.checkpoint.enabled:
+            phase = qe_checkpoint.current_phase(spec.work_dir)
+            if phase is not None and phase["name"] == qe_scf_fallback.PHASE:
+                return str(phase["reason"]), False  # begin_phase stored the description
+        if not os.path.isfile(stdout_path):
+            return None, False
+        with open(stdout_path, errors="replace") as f:
+            reason = qe_scf_fallback.trigger(f.read(), spec.magnetic_config, cfg.fm_collapse)
+        if reason is None:
+            return None, False
+        return qe_scf_fallback.describe(cfg.scf_fallback, f"{reason} (previous run)"), True
+
+    def _begin_fallback(self, spec: DFTJobSpec, input_path: str, fallback: str) -> None:
+        cfg = self.cfg
+        self._render_input(spec, input_path, fallback=True)
+        if cfg.checkpoint.enabled:
+            qe_checkpoint.begin_phase(
+                spec.work_dir,
+                input_path,
+                qe_scf_fallback.PHASE,
+                reason=fallback,
+                reuse_density=cfg.scf_fallback.reuse_density,
+            )
+
+    def run_one(self, spec: DFTJobSpec) -> DFTResult:
+        cfg = self.cfg
+        launch = spec.require_launch()
+        os.makedirs(spec.work_dir, exist_ok=True)
+
+        input_path = os.path.join(spec.work_dir, "pw.in")
+        stdout_path = os.path.join(spec.work_dir, "pw.out")
+        # A spin-polarized SCF that collapsed or did not converge is rerun once with the
+        # fallback mixing (qe_scf_fallback); a later job continues the fallback.
+        use_fallback = cfg.scf_fallback.enabled and qe_scf_fallback.applies_to(spec.magnetic_config)
+        fallback, begin = (
+            self._fallback_on_entry(spec, stdout_path) if use_fallback else (None, False)
+        )
+        if begin:
+            self._begin_fallback(spec, input_path, fallback)
+        else:
+            self._render_input(spec, input_path, fallback=fallback is not None)
 
         # Wrapper contract:
         #   <work_dir> <pw_bin> <input_file> <nodes> <ranks_per_node> <threads_per_rank>
@@ -149,31 +219,116 @@ class QEBackend:
             *launch.wrapper_args(),
         ]
 
-        stdout_path = os.path.join(spec.work_dir, "pw.out")
-        t0 = time.time()
-        with open(stdout_path, "w") as logf:
-            try:
-                proc = subprocess.run(
+        # The checkpoint deadline is read from the environment pw.x is launched with.
+        env = launch.environment()
+        exit_files = [
+            os.path.join(spec.work_dir, "pwscf.EXIT"),
+            os.path.join(spec.work_dir, "tmp", "pwscf.EXIT"),
+        ]
+        result: DFTResult | None = None
+        # One launch per checkpoint segment. A segment that stopped at checkpoint.segment_sec is
+        # relaunched here, in the same job, from its saved state (qe_checkpoint.relaunch_in_place).
+        while True:
+            # A ferromagnetic start is watched and stopped once its total moment has collapsed;
+            # the fallback itself is not watched (its collapsed state is the label).
+            watch_fm = (
+                fallback is None
+                and cfg.fm_collapse.enabled
+                and qe_fm_collapse.is_ferromagnetic_start(spec.magnetic_config)
+            )
+            plan = None
+            if cfg.checkpoint.enabled:
+                try:
+                    plan = qe_checkpoint.prepare(
+                        spec.work_dir, input_path, cfg.checkpoint, cfg.timeout_sec, environ=env
+                    )
+                except qe_checkpoint.CheckpointError as exc:
+                    if result is not None:
+                        # A capped segment stopped with saved state; a later job resumes it.
+                        result.notes = f"{result.notes}; not relaunched in this job: {exc}"
+                        return result
+                    return DFTResult(
+                        backend=self.name,
+                        work_dir=os.path.abspath(spec.work_dir),
+                        return_code=-1,
+                        converged=False,
+                        energy_eV=None,
+                        forces_eV_per_A=None,
+                        stress_eV_per_A3=None,
+                        n_atoms=len(spec.atoms),
+                        wall_time_sec=0.0,
+                        final_atoms=None,
+                        magmoms_muB=None,
+                        notes=f"checkpoint refused: {exc}",
+                        scf_fallback=fallback,
+                    )
+
+            t0 = time.time()
+            timed_out = False
+            collapse = None
+            if watch_fm:
+                rc, timed_out, collapse = qe_fm_collapse.run_watched(
                     argv,
                     cwd=spec.work_dir,
-                    stdout=logf,
-                    stderr=subprocess.STDOUT,
-                    timeout=cfg.timeout_sec,
-                    check=False,
-                    env=launch.environment(),
+                    stdout_path=stdout_path,
+                    timeout_sec=cfg.timeout_sec,
+                    env=env,
+                    cfg=cfg.fm_collapse,
+                    exit_files=exit_files,
                 )
-                rc = proc.returncode
-            except subprocess.TimeoutExpired:
-                rc = 124
-        elapsed = time.time() - t0
+            else:
+                with open(stdout_path, "w") as logf:
+                    try:
+                        proc = subprocess.run(
+                            argv,
+                            cwd=spec.work_dir,
+                            stdout=logf,
+                            stderr=subprocess.STDOUT,
+                            timeout=cfg.timeout_sec,
+                            check=False,
+                            env=env,
+                        )
+                        rc = proc.returncode
+                    except subprocess.TimeoutExpired:
+                        rc, timed_out = TIMEOUT_RETURN_CODE, True
+            elapsed = time.time() - t0
 
-        return _parse_pw_out(
-            stdout_path=stdout_path,
-            work_dir=spec.work_dir,
-            return_code=rc,
-            elapsed_sec=elapsed,
-            backend_name=self.name,
-        )
+            result = _parse_pw_out(
+                stdout_path=stdout_path,
+                work_dir=spec.work_dir,
+                return_code=rc,
+                elapsed_sec=elapsed,
+                backend_name=self.name,
+            )
+            result.scf_fallback = fallback
+            if collapse is not None:
+                result.converged = False
+            status = None
+            if plan is not None:
+                status = qe_checkpoint.finish(plan, rc, timed_out=timed_out)
+                if status != "done":
+                    result.converged = False
+                note = qe_checkpoint.status_note(plan, status)
+                result.notes = f"{result.notes}; {note}" if result.notes else note
+            reason = None
+            if use_fallback and fallback is None and not result.converged:
+                if collapse is not None:
+                    reason = collapse.note(cfg.fm_collapse)
+                else:
+                    with open(stdout_path, errors="replace") as f:
+                        reason = qe_scf_fallback.trigger(
+                            f.read(), spec.magnetic_config, cfg.fm_collapse
+                        )
+            if reason is not None:
+                fallback = qe_scf_fallback.describe(cfg.scf_fallback, reason)
+                note = f"{fallback}; relaunched with the fallback mixing"
+                result.notes = f"{result.notes}; {note}" if result.notes else note
+                if plan is None:
+                    os.replace(stdout_path, f"{stdout_path}.primary")
+                self._begin_fallback(spec, input_path, fallback)
+                continue
+            if plan is None or not qe_checkpoint.relaunch_in_place(plan, status):
+                return result
 
 
 # --------------------------------------------------------------------------- #
@@ -220,17 +375,19 @@ def _parse_pw_out(
         except Exception as exc:  # noqa: BLE001 — ASE raises many subclasses
             notes_list.append(f"espresso-out parse failed: {exc}")
 
-        # Final convergence sanity check: pw.x prints "JOB DONE." on success.
+        # Final convergence sanity check: pw.x prints "JOB DONE." on success. Search the whole
+        # file: with many MPI ranks, each rank's "Fortran STOP"/IEEE-exception lines can push
+        # "JOB DONE." out of any fixed-size tail.
         try:
             with open(stdout_path) as f:
-                tail = f.read()[-4096:]
+                text = f.read()
             converged = (
                 return_code == 0
                 and energy is not None
                 and forces is not None
-                and "JOB DONE." in tail
+                and "JOB DONE." in text
             )
-            if "convergence NOT achieved" in tail:
+            if "convergence NOT achieved" in text:
                 converged = False
                 notes_list.append("SCF did not converge")
         except OSError:
