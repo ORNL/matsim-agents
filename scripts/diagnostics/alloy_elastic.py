@@ -149,6 +149,7 @@ def alloy_elastic(
 def main(argv=None) -> int:
     from matsim_agents.backends.mlip.calculator import make_mlip_calculator
     from matsim_agents.backends.mlip.config import load_mlip_config
+    from matsim_agents.core.fileio import atomic_write_text
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--mlip-config", required=True, type=Path)
@@ -178,7 +179,7 @@ def main(argv=None) -> int:
     )
     result["mlip_config"] = str(args.mlip_config)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    atomic_write_text(args.out, json.dumps(result, indent=2, allow_nan=False) + "\n")
     print(f"c44 {result['c44_GPa']:.1f} GPa (converged={result['converged']}) -> {args.out}")
     return 0 if result["converged"] and result["mechanically_stable"] else 1
 

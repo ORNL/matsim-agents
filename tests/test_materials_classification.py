@@ -154,3 +154,19 @@ def test_runner_reads_explicit_paths_and_writes_to_out_dir(tmp_path):
     assert entry["composition"] == "X"
     assert entry["not_assessable"] == ["embrittlement", "swelling"]
     assert entry["risk_scores"]["creep"] is not None
+
+
+@pytest.mark.parametrize("bad", ["12.5", "nan", None, True, float("inf")])
+def test_runner_refuses_an_unusable_required_measurement(tmp_path, bad):
+    runner = _runner()
+    cascades = tmp_path / "c.json"
+    cascades.write_text(
+        json.dumps({"statistics": {"mean_frenkel_pairs": bad}}).replace("NaN", "NaN")
+    )
+    with pytest.raises(ValueError, match="mean_frenkel_pairs"):
+        runner.parse_cascade_report(cascades)
+    for name, parse in (("k", runner.parse_kinetics_report), ("f", runner.parse_ft_bundle)):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps({"temperature_K": bad}))
+        with pytest.raises(ValueError, match="temperature_K"):
+            parse(path)

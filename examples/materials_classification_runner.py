@@ -30,6 +30,14 @@ def _optional_number(section: dict, key: str, where: str) -> float | None:
     return float(value)
 
 
+def _required_number(section: dict, key: str, where: str) -> float:
+    """A required measurement: it must be present and a finite number (not null, a string or NaN)."""
+    value = _optional_number(section, key, where)
+    if value is None:
+        raise ValueError(f"{where}: {key} is required and must be a finite number, got null")
+    return value
+
+
 def parse_cascade_report(report_path: Path) -> DefectProductionMetrics:
     """Parse cascade defect production from cascades/report.json.
 
@@ -41,18 +49,15 @@ def parse_cascade_report(report_path: Path) -> DefectProductionMetrics:
 
     try:
         stats = report["statistics"]
-        total_fp = stats["mean_frenkel_pairs"]
+        stats["mean_frenkel_pairs"]
     except KeyError as e:
         raise ValueError(
             f"Cascade report missing required field: {e}. "
             f"Expected schema: statistics.{{mean_frenkel_pairs, [mean_vacancies, "
             f"mean_interstitials, cluster_fraction, survival_fraction]}}"
         ) from e
-    if total_fp is None:
-        raise ValueError(
-            f"{report_path}: statistics.mean_frenkel_pairs is null (no usable cascades)"
-        )
     where = str(report_path)
+    total_fp = _required_number(stats, "mean_frenkel_pairs", where)
 
     return DefectProductionMetrics(
         total_frenkel_pairs=total_fp,
@@ -69,7 +74,7 @@ def parse_kinetics_report(report_path: Path) -> ClusterDynamicsMetrics:
         report = json.load(f)
 
     try:
-        temperature = report["temperature_K"]
+        report["temperature_K"]
     except KeyError as e:
         raise ValueError(
             f"Kinetics report missing required field: {e}. "
@@ -78,6 +83,7 @@ def parse_kinetics_report(report_path: Path) -> ClusterDynamicsMetrics:
         ) from e
     steady = report.get("steady_state") or {}
     where = str(report_path)
+    temperature = _required_number(report, "temperature_K", where)
 
     return ClusterDynamicsMetrics(
         temperature_K=temperature,
@@ -96,7 +102,7 @@ def parse_ft_bundle(bundle_path: Path) -> FiniteTemperatureMetrics:
         bundle = json.load(f)
 
     try:
-        temperature = bundle["temperature_K"]
+        bundle["temperature_K"]
     except KeyError as e:
         raise ValueError(
             f"FT bundle missing required field: {e}. "
@@ -109,6 +115,7 @@ def parse_ft_bundle(bundle_path: Path) -> FiniteTemperatureMetrics:
             f"{bundle_path}: phase_stability must be stable, metastable, unstable or null"
         )
     where = str(bundle_path)
+    temperature = _required_number(bundle, "temperature_K", where)
 
     return FiniteTemperatureMetrics(
         temperature_K=temperature,
