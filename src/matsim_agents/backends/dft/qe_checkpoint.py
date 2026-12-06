@@ -27,6 +27,11 @@ How QE does it (QE 7.x, ``Modules/check_stop.f90``, ``PW/src/run_pwscf.f90``,
   density is still reused.
 - QE builds without ``__TERMINATE_GRACEFULLY`` do not trap SIGTERM. A job killed at its wall-time
   limit therefore saves nothing, which is why ``max_seconds`` is set below the time left.
+- There is no keyword that writes SCF restart data every N iterations and continues:
+  ``electrons_scf`` writes the charge density and mixing history once, after its loop ends
+  (QE 7.4 ``PW/src/electrons.f90``). The ``disk_io`` text "save charge to disk at each SCF
+  step" in ``INPUT_PW`` does not match that code. A crash (signal, node failure) mid-SCF
+  therefore leaves nothing to restart from.
 
 What this module adds:
 - ``prepare`` runs before each launch:
@@ -34,6 +39,10 @@ What this module adds:
   - it refuses a changed input instead of restarting from foreign state;
   - it keeps the previous output as ``<stdout>.segNN``;
   - it sets ``max_seconds`` and, when there is state to continue from, the restart keys.
+- ``segment_sec`` (off by default) caps every segment below the time left, so pw.x writes its
+  restart state at least that often. A crash then loses at most one segment instead of the
+  whole run. ``relaunch_in_place`` tells the caller to start the next segment at once, in the
+  same job, when pw.x stopped at that cap.
 - ``finish`` runs after each launch and records the segment: ``stopped`` or ``timeout``
   (resumable from saved state), ``done`` or ``failed``.
 
@@ -93,6 +102,15 @@ class QECheckpointConfig(BaseModel):
     min_seconds: int = Field(
         60, ge=1, description="Do not launch when less than this is left for the segment."
     )
+    segment_sec: int | None = Field(
+        None,
+        ge=60,
+        description=(
+            "Upper bound on one segment's max_seconds (unset: the whole time left). pw.x then "
+            "writes its restart state at least this often, so a crash loses at most one "
+            "segment; a segment stopped at this cap is relaunched in the same job."
+        ),
+    )
 
 
 class CheckpointError(RuntimeError):
@@ -111,6 +129,8 @@ class SegmentPlan:
     max_seconds: int
     input_sha256: str
     started: float
+    capped: bool = False  # max_seconds came from cfg.segment_sec, not from the time left
+    source_text: str = ""  # the input as the caller wrote it, before the managed keys
 
 
 def _now_iso() -> str:
@@ -150,8 +170,27 @@ def segment_seconds(
     """``max_seconds`` for the next launch, or ``None`` when no limit is known.
 
     The limit is the earlier of the process timeout and the job end (``cfg.deadline_env``),
-    less ``cfg.margin_sec``.
+    less ``cfg.margin_sec``, and at most ``cfg.segment_sec``.
     """
+    left = _time_left(cfg, timeout_sec, now=now, environ=environ)
+    return _capped(cfg, left)[0]
+
+
+def _capped(cfg: QECheckpointConfig, left: int | None) -> tuple[int | None, bool]:
+    """(max_seconds, whether ``cfg.segment_sec`` set it) for ``left`` seconds of time left."""
+    cap = cfg.segment_sec
+    if cap is not None and (left is None or cap < left):
+        return cap, True
+    return left, False
+
+
+def _time_left(
+    cfg: QECheckpointConfig,
+    timeout_sec: float | None,
+    *,
+    now: float | None,
+    environ: Mapping[str, str] | None,
+) -> int | None:
     now = time.time() if now is None else now
     environ = os.environ if environ is None else environ
     limits = [float(timeout_sec)] if timeout_sec else []
@@ -290,9 +329,10 @@ def prepare(
         # killed) restart only from saved state.
         restart = (_restart_dir(work, lists.get("control", {})) / "data-file-schema.xml").is_file()
 
-    seconds = segment_seconds(cfg, timeout_sec, now=now, environ=environ)
-    if seconds is not None and seconds < cfg.min_seconds:
-        raise CheckpointError(f"{work}: only {seconds} s left for a segment (min_seconds)")
+    left = _time_left(cfg, timeout_sec, now=now, environ=environ)
+    if left is not None and left < cfg.min_seconds:
+        raise CheckpointError(f"{work}: only {left} s left for a segment (min_seconds)")
+    seconds, capped = _capped(cfg, left)
 
     stdout = work / stdout_name
     index = len(segments) + 1
@@ -314,6 +354,7 @@ def prepare(
             "segment": index,
             "restart": restart,
             "max_seconds": seconds,
+            "capped": capped,
             "started": _now_iso(),
             "status": "running",
             "input_sha256_as_run": hashlib.sha256(rendered.encode()).hexdigest(),
@@ -329,7 +370,9 @@ def prepare(
             "segments": segments,
         },
     )
-    return SegmentPlan(work, inp, stdout_name, index, restart, seconds or 0, sha, time.time())
+    return SegmentPlan(
+        work, inp, stdout_name, index, restart, seconds or 0, sha, time.time(), capped, text
+    )
 
 
 def finish(
@@ -370,6 +413,29 @@ def finish(
     state["total_wall_sec"] = round(sum(s.get("wall_sec", 0.0) for s in state["segments"]), 1)
     _save_state(plan.work_dir, state)
     return status
+
+
+def relaunch_in_place(plan: SegmentPlan, status: str) -> bool:
+    """True when the caller should start the next segment now, in the same job.
+
+    That is when pw.x stopped at the ``segment_sec`` cap (``Maximum CPU time exceeded``) and
+    wrote its restart state. The input is then put back as the caller wrote it, so the next
+    ``prepare`` sees the recorded input and adds the restart keys. A stop on an EXIT file (the
+    user asked pw.x to stop), a stop at the job end, and any other status return False.
+    """
+    if status != "stopped" or not plan.capped:
+        return False
+    stdout = plan.work_dir / plan.stdout_name
+    text = stdout.read_text(errors="replace") if stdout.is_file() else ""
+    if STOP_MARKERS[0] not in text:
+        return False
+    lists = _namelists(plan.input_path.read_text())
+    if not (
+        _restart_dir(plan.work_dir, lists.get("control", {})) / "data-file-schema.xml"
+    ).is_file():
+        return False
+    plan.input_path.write_text(plan.source_text)
+    return True
 
 
 def status_note(plan: SegmentPlan, status: str) -> str:

@@ -48,7 +48,7 @@ The jobs that were producing the last two were cancelled on 2026-12-05.
 | Cell size | 54 sites (3×3×3 conventional BCC) unless stated; elements are also run as 54-site cells so all frames have the same k-point sampling; round 2-A (planned) uses 128-atom cells |
 | Labels | total energy, forces, stress, per-site magnetic moments, each used as computed |
 | Timeout | `timeout_sec` 86,400 s in the round jobs (`job-finetune-round-lux.sh`, 24 h jobs); the older `job-near-eq-qe-lux.sh` uses 21,600 s |
-| Checkpoint/restart | on for every `pw.x` run: stop at `min(timeout, job end) − 900 s`, resume in the next job (section 2, *Checkpoint and restart*) |
+| Checkpoint/restart | on for every `pw.x` run: stop at `min(timeout, job end) − 900 s, 3,600 s`; a stop at the 3,600 s cap resumes at once in the same job, a stop at the job end in the next job (section 2, *Checkpoint and restart*) |
 
 Values come from `deployments/lux/jobs/job-near-eq-qe-lux.sh` at commit 4d315ae7. The reason for
 each value, and whether the user imposed it, is in section 6.
@@ -101,7 +101,7 @@ every candidate to `references/audit.json`, so a different ground state shows up
 - With it, the Vegard constant of the campaign alloy W34 Ta7 Cr3 V5 Hf2 Mo3 is 3.178 Å.
 
 ### Checkpoint and restart
-A 54-atom spin-polarized frame at 4×4×4 can take longer than one job. Every `pw.x` calculation therefore runs
+A 54-atom spin-polarized frame at 6×6×6 can take longer than one job. Every `pw.x` calculation therefore runs
 as one or more *segments*. Each segment stops cleanly before the job ends, and the next job on the
 same run directory continues it. This applies to every `pw.x` calculation type: single points
 through `QEBackend.run_one`, and relax, vc-relax and MD through `qe_relax.run_pw`. The code is in
@@ -119,19 +119,33 @@ How QE stops and restarts (QE source of the Lux builds, `Modules/check_stop.f90`
   continues the SCF, or the relaxation from its last ionic step.
 - The Lux builds do not trap SIGTERM. A calculation killed by Slurm at the wall-time limit
   therefore saves nothing, which is why the stop is set before the job end.
+- Nothing is written during the SCF. `electrons_scf` writes the charge density and mixing history
+  once, after its loop ends (QE 7.4, `PW/src/electrons.f90`); no input keyword writes restart data
+  every N iterations and continues. The `disk_io` text in `INPUT_PW` ("save charge to disk at each
+  SCF step") does not match that code. A crash mid-SCF therefore leaves nothing to restart from.
+  Round 0 lost frames this way: `r0-bin-W14Cr40-sqs01-rat01-afm` (job 463622) crashed with
+  rc 235 after 11,245 s and 106 SCF iterations, and its `tmp/` held no restart data.
 
-What the engine does (`checkpoint: {enabled: true, margin_sec: 900}` in the QE config):
+What the engine does (`checkpoint: {enabled: true, margin_sec: 900, segment_sec: 3600,
+max_segments: 48}` in the QE config of `deployments/lux/jobs/job-finetune-round-lux.sh`):
 1. Before each launch it writes the input fresh and adds `max_seconds`. The value is the earlier
    of `timeout_sec` (86,400 s in the round jobs) and the job end (`SLURM_JOB_END_TIME`), minus the 900 s margin.
    The margin covers finishing the current k-point and writing the restart files.
+   With `segment_sec` set (`QE_SEGMENT_SEC`, 3,600 s by default in the round job) `max_seconds` is
+   at most that, so `pw.x` writes its restart state at least once per hour and a crash loses at
+   most one segment. A segment that stopped at this cap is relaunched at once in the same job
+   from its saved state; it does not wait for the next job. A stop on a `pwscf.EXIT` file or at
+   the job end is not relaunched. Each relaunch costs one write and one read of the restart files
+   plus the `pw.x` start-up; this cost has not been measured on Lux.
 2. If an earlier segment stopped, or was killed after QE had written `tmp/pwscf.save/`, it also
    adds the three restart keys. Without saved state the calculation starts again from scratch.
 3. It refuses to resume when the fresh input differs from the one the checkpoint was written
    for. Any change to the structure, k-mesh or QE settings counts. Such a run must move to
    `superseded/` or use a new directory.
 4. It refuses an input that already sets `max_seconds`, `restart_mode`, `startingwfc` or
-   `startingpot`. It also stops after 20 segments, and will not start a segment with less than
-   60 s left.
+   `startingpot`. It also stops after `max_segments` segments (20 by default, 48 in the round
+   job, because hour-long segments add up over a frame's life, including from-scratch reruns
+   after a crash), and will not start a segment with less than 60 s left.
 5. A stopped segment counts as not converged. `label` writes its `result.json` with
    `converged: false` and the note `stopped; rerun the same input to resume`. The next `label`
    job on the same round reruns that frame, which resumes it.
@@ -143,8 +157,8 @@ settings fingerprint: turning it on does not change the fingerprint of an existi
 Files added to each run directory (section 3):
 - `qe_checkpoint.json`, schema `matsim-qe-checkpoint/1`, with:
   - the SHA-256 of the fresh input;
-  - per segment: restart or fresh, `max_seconds`, start and end times, return code, wall time,
-    and status (`stopped`, `done`, `failed`);
+  - per segment: restart or fresh, `max_seconds`, whether `segment_sec` set it (`capped`), start
+    and end times, return code, wall time, and status (`stopped`, `done`, `failed`);
   - the total wall time.
 - `pw.out.seg01`, `pw.out.seg02`, …: the output of each earlier segment. `pw.out` is the last one.
 - `pw.in` is the input of the last segment, with the added keys. The fresh input is recorded
@@ -770,6 +784,7 @@ added to the documentation as the justification.
 | Checkpoint/restart for every `pw.x` calculation type | **User**, 2026-12-05 09:04 | A 54-atom spin-polarized frame at 4×4×4 can exceed one job. The Lux builds do not trap SIGTERM, so a frame killed at the wall-time limit saves nothing |
 | 900 s checkpoint margin | Agent | Covers finishing the current k-point and writing the restart files. One k-point of a 54-atom frame takes a few seconds (150–190 s per iteration over 36 k-points), so the margin is generous. The margin itself was not measured |
 | 24 h jobs, `timeout_sec` 86,400 s | Agent | A long job wastes fewer of the frames that are cut off mid-run (one per GPU per job). It also lets most frames finish in one segment |
+| 3,600 s checkpoint segments (`segment_sec`), 48 segments | **User**, 2026-12-05 (chose the short-segment option after round-0 crashes) | `pw.x` writes no restart data during an SCF, so a crash lost the whole run: `r0-bin-W14Cr40-sqs01-rat01-afm` (job 463622) lost 11,245 s. With 1 h segments a crash loses at most one segment. Applies to jobs submitted from a checkout with this change; running round-0 jobs keep their own checkout. The relaunch overhead has not been measured |
 
 ### Magnetism and references
 
@@ -890,3 +905,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | k-point check, first result: the six-element SQS at 4×4×4 differs from 8×8×8 by 16.6 meV/Å (max) and 6.1 meV/Å (RMS) in force, failing the 5 meV/Å rule; 6×6×6 passes (4.1, 1.3). Energy 0.78 meV/atom, stress 0.05 GPa at 4×4×4. W27Mo27 4×4×4 and Cr54 8×8×8 pending. Mesh change is the owner's decision; round 0 stays held. Fixed a `compare_checks.py` bug that had reported zero k-point differences |
 | 2026-12-05 | **Owner decision, for every campaign calculation (labels and the 1,024-site production):** cutoff 180/2160 Ry, and k-points no coarser than 6×6×6 on the 54-site cell (\|b_i\|/n_i ≤ 0.1105 2π/Å). Round 0 is regenerated at 6×6×6 (check frame 8×8×8) and 180/2160 (`finetune_round0.py`, `job-finetune-round-lux.sh` defaults); every 100/1200 or 4×4×4 label is superseded, smoke tests excepted. Production settings on branch `dft-cutoff-180-kdensity` (`examples/fusion_bcc_1024/dft-parameterization.md`) |
 | 2026-12-05 | **Owner decision, k-points fixed per cell size** (replaces the density wording of the row above): 54-atom (3×3×3 bcc, L 9.48 Å) 6×6×6, n·L 56.9 Å; 1,024-atom (8×8×8 bcc, L 25.28 Å) 3×3×3, n·L 75.8 Å. Every 54-atom frame uses 6×6×6, including the 1,337 of 2,270 round-0 frames whose own n·L is below 57 Å (minimum 48.4 Å, hcp Hf). Set in configuration (`finetune_round0.py` `KPTS`, `examples/fusion_bcc_1024/campaign.yaml` `qe.kpts`), not enforced as a hard stop in code (owner). |
+| 2026-12-05 | QE checkpoint segments capped at 3,600 s (`segment_sec`, user's choice after round-0 crashes: `pw.x` writes no restart data mid-SCF, so a crash lost the whole run). A capped stop is relaunched in the same job from its saved state; `max_segments` 48 in the round job. QE settings and their fingerprint unchanged. Applies to submissions from a checkout with this change only |

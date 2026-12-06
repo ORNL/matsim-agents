@@ -813,35 +813,48 @@ def run_pw(
             argv += [input_path]
 
     child_env = child_environment(env)
-    plan = None
-    if checkpoint is not None and checkpoint.enabled:
-        # Raises CheckpointError for a changed input or exhausted segments. The deadline is read
-        # from the environment pw.x is launched with.
-        plan = qe_checkpoint.prepare(
-            work_dir,
-            input_path,
-            checkpoint,
-            timeout_sec,
-            stdout_name=stdout_name,
-            environ=child_env,
-        )
+    result: PWResult | None = None
+    # One launch per checkpoint segment; a segment that stopped at checkpoint.segment_sec is
+    # relaunched here, in the same job, from its saved state (qe_checkpoint.relaunch_in_place).
+    while True:
+        plan = None
+        if checkpoint is not None and checkpoint.enabled:
+            # Raises CheckpointError for a changed input or exhausted segments. The deadline is
+            # read from the environment pw.x is launched with.
+            try:
+                plan = qe_checkpoint.prepare(
+                    work_dir,
+                    input_path,
+                    checkpoint,
+                    timeout_sec,
+                    stdout_name=stdout_name,
+                    environ=child_env,
+                )
+            except qe_checkpoint.CheckpointError:
+                if result is None:
+                    raise
+                return result  # a capped segment stopped with saved state; a later job resumes it
 
-    t0 = time.time()
-    with open(stdout_path, "w") as out:
-        rc = run_launcher(argv, cwd=work_dir, stdout=out, timeout_sec=timeout_sec, env=child_env)
-    elapsed = time.time() - t0
+        t0 = time.time()
+        with open(stdout_path, "w") as out:
+            rc = run_launcher(
+                argv, cwd=work_dir, stdout=out, timeout_sec=timeout_sec, env=child_env
+            )
+        elapsed = time.time() - t0
 
-    result = parse_pw_stdout(stdout_path, return_code=rc)
-    if result.wall_time_sec is None:
-        result.wall_time_sec = elapsed
-    if plan is not None:
+        result = parse_pw_stdout(stdout_path, return_code=rc)
+        if result.wall_time_sec is None:
+            result.wall_time_sec = elapsed
+        if plan is None:
+            return result
         status = qe_checkpoint.finish(
             plan, rc, job_done=result.job_done, timed_out=rc == TIMEOUT_RETURN_CODE
         )
         result.checkpoint_status = status
         if status != "done":
             result.converged = False
-    return result
+        if not qe_checkpoint.relaunch_in_place(plan, status):
+            return result
 
 
 def find_default_launcher() -> str | None:
