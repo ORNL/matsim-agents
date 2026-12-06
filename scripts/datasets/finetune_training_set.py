@@ -12,7 +12,7 @@
 
     finetune_training_set.py build \\
         --round round-0/labelled.extxyz round-0/manifest.json [--round ... ...] \\
-        [--validation-sets 0-F 0-G] --out training/ft1
+        [--validation-sets 0-F 0-G] [--moment-head] --out training/ft1
 
 ``labelled.extxyz`` is the output of ``near_equilibrium_qe.py collect`` on the round's
 ``structures.extxyz``. ``manifest.json`` is the round manifest of ``finetune_round0.py build``.
@@ -38,7 +38,12 @@ Frames:
   ``finetune_hydragnn_newhead --energy-labels formation`` run cannot mix QE protocols.
 - Frames with a k-point correction are refused: the protocol labels are used as computed.
 - Exact duplicate labels are dropped (``data.governance.label_identity``). For example, an AFM
-  start that converged to zero moments duplicates the NM label of the same geometry.
+  start that converged to zero moments duplicates the NM label of the same geometry. With
+  ``--moment-head`` (a ``finetune_hydragnn_newhead --magnetic-moment-head`` dataset) the
+  starting directions are part of the key: there the start is a model input, and the collapsed
+  frame is the zero-size target of that input.
+- A training label that duplicates a validation label is dropped from training (counted in the
+  training summary's ``duplicate``).
 
 References: for each element the candidates are its pure-element frames whose variant is
 ``eq`` or ``eos-*``, grouped by structure (e.g. ``Hf-bcc``, ``Hf-hcp``) and magnetic state.
@@ -137,7 +142,7 @@ def reference_candidates(frames) -> dict[str, dict[tuple[str, str], list]]:
 
 
 def fit_group(frames, min_points: int) -> dict:
-    """The energy per atom of one structure and magnetic state: an EOS minimum or its lowest frame."""
+    """Energy per atom of one structure and magnetic state: EOS minimum, else lowest frame."""
     from ase import units
     from ase.eos import EquationOfState
 
@@ -199,28 +204,37 @@ def _reference_geometry(group: list, volume_per_atom: float):
 def physics_state(group: list, fit: dict, mag: str) -> tuple[str | None, dict]:
     """The ``--crystal`` spec and the QE reference values of one selected group.
 
-    The lattice parameters are the manifest's, scaled isotropically to the fitted volume (the
-    geometry of :func:`_reference_geometry`). A lattice other than bcc/fcc/hcp gives no spec.
+    ``a_A`` is the lattice constant of the selected volume per atom (the geometry of
+    :func:`_reference_geometry`, which may come from a strained ``eos-*`` frame); hcp keeps the
+    manifest's c/a. A lattice other than bcc/fcc/hcp gives no spec. An FM or AFM group whose
+    moments converged to zero (``LABEL_MOMENT_DECIMALS``) is evaluated as nm (no field).
     """
+    from matsim_agents.data.governance import LABEL_MOMENT_DECIMALS
+
     eq = [a for a in group if a.info["round_record"].get("variant") == "eq"]
     base = eq[0] if eq else min(group, key=lambda a: a.get_potential_energy() / len(a))
     rec = base.info["round_record"]
     lattice, symbol = rec.get("lattice"), base.get_chemical_symbols()[0]
     if lattice not in ("bcc", "fcc", "hcp") or "a_A" not in rec:
         return None, {}
-    scale = (fit["volume_A3_per_atom"] * len(base) / base.get_volume()) ** (1.0 / 3.0)
-    ref = {"a_A": round(float(rec["a_A"] * scale), 5)}
+    volume = float(fit["volume_A3_per_atom"])
+    if lattice == "hcp":
+        covera = float(rec["c_A"]) / float(rec["a_A"])
+        a = np.cbrt(4.0 * volume / (np.sqrt(3.0) * covera))  # 2 atoms in (sqrt(3)/2) a^2 c
+    else:
+        a = np.cbrt({"bcc": 2.0, "fcc": 4.0}[lattice] * volume)  # atoms per cubic cell
+    ref = {"a_A": round(float(a), 5)}
     fields = [symbol, lattice, f"{ref['a_A']:.5f}"]
     if lattice == "hcp":
-        ref["c_over_a"] = round(float(rec["c_A"]) / float(rec["a_A"]), 5)
+        ref["c_over_a"] = round(covera, 5)
         fields.append(f"{ref['c_over_a']:.5f}")
     eos = fit.get("eos")
     if fit["source"] == "eos-fit" and eos:
         ref["B_EOS_GPa"] = round(float(eos["B_GPa"]), 2)
     moments = np.abs(np.asarray(getattr(base.calc, "results", {}).get("magmoms", [0.0])))
-    if mag in ("fm", "afm"):
-        fields.append(f"{mag}={float(moments.mean()):.3f}")
-    elif mag != "nm":
+    if mag in ("fm", "afm") and np.round(moments, LABEL_MOMENT_DECIMALS).any():
+        fields.append(f"{mag}={float(moments.mean()):.6g}")
+    elif mag not in ("nm", "fm", "afm"):
         return None, ref
     return ":".join(fields), ref
 
@@ -280,7 +294,7 @@ def write_references(frames, out_dir: Path, signature: str, min_points: int) -> 
     return manifest
 
 
-def _validated(frames, expected_numbers):
+def _validated(frames, expected_numbers, existing=(), start_pattern=False):
     from matsim_agents.data.governance import validate_labelled_frames
 
     wrapped = [
@@ -291,18 +305,34 @@ def _validated(frames, expected_numbers):
         )
         for a in frames
     ]
-    accepted, summary = validate_labelled_frames(wrapped, expected_atomic_numbers=expected_numbers)
+    accepted, summary = validate_labelled_frames(
+        wrapped,
+        existing_frames=existing,
+        expected_atomic_numbers=expected_numbers,
+        start_pattern=start_pattern,
+    )
     return [w.atoms for w in accepted], summary
 
 
-def write_split(frames, path: Path, signature: str, role: str, expected_numbers):
-    """Write one split and its dataset sidecar; returns the validation summary."""
+def write_split(
+    frames,
+    path: Path,
+    signature: str,
+    role: str,
+    expected_numbers,
+    existing=(),
+    start_pattern=False,
+):
+    """Write one split and its dataset sidecar; returns the validation summary.
+
+    Labels duplicating one of ``existing`` (an already written split) are dropped.
+    """
     from ase.io import write
 
     from matsim_agents.core.energy_conventions import native_total_energy
     from matsim_agents.data.governance import write_dataset_manifest
 
-    accepted, summary = _validated(frames, expected_numbers)
+    accepted, summary = _validated(frames, expected_numbers, existing, start_pattern)
     for a in accepted:
         a.info.pop("round_record", None)
     write(path, accepted, format="extxyz")
@@ -338,15 +368,29 @@ def build(args) -> int:
         "train": Counter(a.info["round_record"].get("set") for a in train),
         "validation": Counter(a.info["round_record"].get("set") for a in valid),
     }
-    summary = {"method_signature": signature, "sets": sets, "references": {}}
+    summary = {
+        "method_signature": signature,
+        "moment_head": bool(args.moment_head),
+        "sets": sets,
+        "references": {},
+    }
     for element, spec in refs["references"].items():
         summary["references"][element] = {
             k: spec[k] for k in ("structure", "magnetic_state", "source", "energy_eV")
         }
-    for name, split, role in (("train", train, "training_pool"), ("validation", valid, "validation")):
+    # Validation first: a training label equal to a validation label is dropped from training,
+    # so no label selects the epoch it was trained on.
+    written = []
+    for name, split, role in (
+        ("validation", valid, "validation"),
+        ("train", train, "training_pool"),
+    ):
         if not split:
             continue
-        accepted, check = write_split(split, out / f"{name}.extxyz", signature, role, expected)
+        accepted, check = write_split(
+            split, out / f"{name}.extxyz", signature, role, expected, written, args.moment_head
+        )
+        written = written + accepted
         summary[name] = {"frames": len(accepted), **check.model_dump(mode="json")}
     atomic_write_text(out / "summary.json", json.dumps(summary, indent=1, default=dict) + "\n")
     print(json.dumps(summary, indent=1, default=dict))
@@ -367,6 +411,11 @@ def main(argv=None) -> int:
     )
     b.add_argument("--validation-sets", nargs="+", default=None, help="sets held out, e.g. 0-F 0-G")
     b.add_argument("--min-eos-points", type=int, default=DEFAULT_MIN_EOS_POINTS)
+    b.add_argument(
+        "--moment-head",
+        action="store_true",
+        help="a moment-size-head dataset: the starting directions are part of the duplicate key",
+    )
     b.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     return {"build": build}[args.cmd](args)

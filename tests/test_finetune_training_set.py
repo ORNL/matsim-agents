@@ -126,7 +126,7 @@ def test_build_selects_ground_state_references_and_splits(tmp_path):
     assert physics["W"]["B_EOS_GPa"] == pytest.approx(0.1 * 16.0 * 160.21766, rel=0.02)
     specs = (out / "eval-crystals.txt").read_text().split()
     assert specs == [
-        f"Cr:bcc:{physics['Cr']['a_A']:.5f}:afm=1.000",
+        f"Cr:bcc:{physics['Cr']['a_A']:.5f}:afm=1",
         f"W:bcc:{physics['W']['a_A']:.5f}",
     ]
 
@@ -183,3 +183,78 @@ def test_unknown_frames_corrections_and_unused_validation_sets_are_refused(tmp_p
     write(labelled, frames, format="extxyz")
     with pytest.raises(ValueError, match="not in"):
         _build(tmp_path / "y", labelled, manifest)
+
+
+def _collapsed_afm_screen(tmp_path, set_name="0-C"):
+    """The round plus an AFM start on the Cr NM eq geometry that converged to zero moments."""
+    from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY
+
+    labelled, manifest = _round(tmp_path)
+    frames = read(labelled, index=":")
+    nm_eq = next(a for a in frames if a.info["frame_id"] == "Cr-nm-eq")
+    screen = _labelled(nm_eq, nm_eq.get_potential_energy(), "Cr-afm-screen")
+    screen.arrays[STARTING_MOMENTS_ARRAY] = np.array([0.1, -0.1])
+    write(labelled, [*frames, screen], format="extxyz")
+    records = json.loads(manifest.read_text())
+    records["frames"]["Cr-afm-screen"] = {
+        "set": set_name,
+        "training": True,
+        "structure": "Cr-bcc",
+        "variant": "screen",
+        "mag": "afm",
+        "lattice": "bcc",
+    }
+    manifest.write_text(json.dumps(records))
+    return labelled, manifest
+
+
+def test_moment_head_keeps_a_collapsed_start_apart_from_the_nm_label(tmp_path):
+    labelled, manifest = _collapsed_afm_screen(tmp_path)
+    plain = _build(tmp_path, labelled, manifest)
+    ids = [a.info["frame_id"] for a in read(plain / "train.extxyz", index=":")]
+    assert "Cr-nm-eq" in ids and "Cr-afm-screen" not in ids  # same geometry, same label
+
+    out = tmp_path / "head"
+    argv = ["build", "--round", str(labelled), str(manifest), "--out", str(out), "--moment-head"]
+    assert fts.main(argv) == 0
+    ids = [a.info["frame_id"] for a in read(out / "train.extxyz", index=":")]
+    assert "Cr-nm-eq" in ids and "Cr-afm-screen" in ids  # a different moment-head input
+    assert json.loads((out / "summary.json").read_text())["moment_head"] is True
+
+
+def test_a_training_label_equal_to_a_validation_label_goes_to_validation_only(tmp_path):
+    labelled, manifest = _collapsed_afm_screen(tmp_path)
+    out = _build(tmp_path, labelled, manifest, "--validation-sets", "0-C")
+    train = [a.info["frame_id"] for a in read(out / "train.extxyz", index=":")]
+    valid = [a.info["frame_id"] for a in read(out / "validation.extxyz", index=":")]
+    assert valid == ["Cr-afm-screen"]
+    assert "Cr-nm-eq" not in train and "Cr-nm-eq-eos-p0.015" not in valid
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["train"]["duplicate"] == 1
+
+
+def _group(a_ideal, strain, moments, variant):
+    atoms = bulk("Cr", "bcc", a=a_ideal * (1 + strain), cubic=True)
+    atoms.calc = SinglePointCalculator(atoms, energy=-18.0, magmoms=np.asarray(moments))
+    atoms.info["round_record"] = {"variant": variant, "lattice": "bcc", "a_A": a_ideal}
+    return [atoms]
+
+
+def test_physics_state_takes_the_lattice_constant_of_a_strained_eos_frame():
+    group = _group(2.88, 0.01, [0.0, 0.0], "eos-p010")
+    fit = {"volume_A3_per_atom": group[0].get_volume() / 2, "source": "lowest-frame"}
+    spec, ref = fts.physics_state(group, fit, "nm")
+    assert ref["a_A"] == pytest.approx(2.88 * 1.01, abs=1e-5)
+    assert spec == f"Cr:bcc:{ref['a_A']:.5f}"
+
+
+def test_a_collapsed_magnetic_reference_is_evaluated_as_nm_and_small_moments_stay_positive():
+    ev = _load("scripts/diagnostics/mlip_physics_eval.py", "mlip_physics_eval")
+    group = _group(2.88, 0.0, [0.0, 0.0], "eq")
+    fit = {"volume_A3_per_atom": group[0].get_volume() / 2, "source": "lowest-frame"}
+    spec, _ = fts.physics_state(group, fit, "afm")
+    assert spec == f"Cr:bcc:{np.cbrt(2 * fit['volume_A3_per_atom']):.5f}"  # nm
+    assert not ev._crystal(spec).get_initial_magnetic_moments().any()
+    spec, _ = fts.physics_state(_group(2.88, 0.0, [0.002, -0.002], "eq"), fit, "afm")
+    assert spec.endswith(":afm=0.002")
+    assert np.allclose(np.abs(ev._crystal(spec).get_initial_magnetic_moments()), 0.002)

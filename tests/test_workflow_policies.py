@@ -10,6 +10,7 @@
 ##############################################################################
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -825,6 +826,37 @@ def test_label_identity_keeps_distinct_spin_arrangements_on_one_geometry():
     # A nonmagnetic label keys by geometry alone.
     assert label_identity(state([0.0, 0.0, 0.0, 0.0])) == structure_identity(base)
     assert label_identity(paired) != structure_identity(base)
+
+
+def test_label_identity_with_start_pattern_separates_a_collapsed_start_from_nm():
+    from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY
+    from matsim_agents.data.governance import label_identity, validate_labelled_frames
+
+    base = Atoms("Cr2", scaled_positions=[[0, 0, 0], [0.5, 0.5, 0.5]], cell=[2.9] * 3, pbc=True)
+    nm = base.copy()
+    nm.arrays["magmoms"] = np.zeros(2)
+    collapsed = nm.copy()
+    collapsed.arrays[STARTING_MOMENTS_ARRAY] = np.array([0.1, -0.1])
+    # The label alone is the NM label; only the moment-head key keeps the start apart.
+    assert label_identity(collapsed) == label_identity(nm)
+    assert label_identity(collapsed, start_pattern=True) != label_identity(nm, start_pattern=True)
+    # Without a start the moment-head key is the plain key; magnitudes of the start do not count.
+    assert label_identity(nm, start_pattern=True) == label_identity(nm)
+    rescaled = nm.copy()
+    rescaled.arrays[STARTING_MOMENTS_ARRAY] = np.array([0.3, -0.3])
+    assert label_identity(rescaled, start_pattern=True) == label_identity(
+        collapsed, start_pattern=True
+    )
+
+    def labelled(atoms):
+        return SimpleNamespace(atoms=atoms, energy_eV=-1.0, forces_eV_per_A=np.zeros((2, 3)))
+
+    frames = [labelled(nm), labelled(collapsed)]
+    assert validate_labelled_frames(frames)[1].duplicate == 1
+    assert validate_labelled_frames(frames, start_pattern=True)[1].duplicate == 0
+    # existing_frames use the same key.
+    _, summary = validate_labelled_frames([labelled(collapsed)], existing_frames=[nm])
+    assert summary.duplicate == 1
 
 
 def test_label_validation_rejects_malformed_or_nonfinite_moments():

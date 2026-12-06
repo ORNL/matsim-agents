@@ -64,8 +64,33 @@ def test_crystal_spec_sets_cell_and_moments(spec, n, moments):
     assert np.allclose(atoms.get_initial_magnetic_moments(), moments)
 
 
+@pytest.mark.parametrize("spec", ["Cr:bcc:2.88", "Cr:bcc:2.88:nm", "Hf:hcp:3.2:1.58"])
+def test_nm_specs_carry_explicit_zero_moments(spec):
+    """A magnetic model reads per-site moments; nm (and the default) must not need a map."""
+    from matsim_agents.backends.mlip.hydragnn_magnetic import magnetic_spec, requested_moments
+
+    atoms = ev._crystal(spec)
+    assert "initial_magmoms" in atoms.arrays
+    mspec = magnetic_spec(
+        num_radial=4,
+        cutoff=4.0,
+        hidden_dim=8,
+        moment_scale=1.0,
+        magnetizable_elements=["Cr", "Hf"],
+    )
+    assert not requested_moments(atoms, mspec).any()
+
+
 @pytest.mark.parametrize(
-    "spec", ["Cu:fcc:3.6:afm=1.0", "Cu:bcc:2.88:afm=-1", "Cu:bcc:2.88:xm=1", "Cu:bcc:2.88:1.6"]
+    "spec",
+    [
+        "Cu:fcc:3.6:afm=1.0",
+        "Hf:hcp:3.2:1.58:afm=1.0",
+        "Hf:hcp:3.2:afm=1.0",
+        "Cu:bcc:2.88:afm=-1",
+        "Cu:bcc:2.88:xm=1",
+        "Cu:bcc:2.88:1.6",
+    ],
 )
 def test_bad_magnetic_specs_are_refused(spec):
     with pytest.raises(ValueError):

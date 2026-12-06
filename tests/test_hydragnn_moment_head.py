@@ -395,6 +395,38 @@ def test_finetune_refuses_a_head_without_a_positive_size_weight(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_resuming_a_head_without_magnetic_flags_still_needs_a_positive_size_weight(
+    tmp_path, monkeypatch
+):
+    """The head inherited from a resumed logdir is checked like an explicit one."""
+    import matsim_agents.data.formation_training as formation_training
+    from matsim_agents.backends.mlip.training import finetune_hydragnn_newhead as ft
+
+    (tmp_path / "newhead.json").write_text("{}")
+    monkeypatch.setattr(formation_training, "prepare_hydragnn_training_frames", lambda *a: [])
+    monkeypatch.setattr(ft, "_frame_conditioning", lambda *a, **k: (0.0, 0.0))
+    monkeypatch.setattr(ft, "_resolve_hydragnn_paths", lambda root: (tmp_path, tmp_path))
+    monkeypatch.setattr(ft, "verify_ft_repo", lambda repo: {})
+    monkeypatch.setattr(ft, "check_recorded_ft_repo", lambda *a: None)
+    monkeypatch.setattr(ft, "verify_hydragnn_source", lambda logdir: {})
+    monkeypatch.setattr(
+        ft, "_load_resume_metadata", lambda logdir, ckpt, **k: ({}, None, k["head_index"])
+    )
+    monkeypatch.setattr(ft, "newhead_readout", lambda meta: ft.GRAPH_READOUT)
+    monkeypatch.setattr(ft, "newhead_field", lambda meta, name: 20)
+    monkeypatch.setattr(ft, "newhead_activations", lambda meta: ("relu", "relu"))
+    monkeypatch.setattr(ft, "newhead_magnetic", lambda meta: dict(SPEC))
+
+    with pytest.raises(ValueError, match="moment_size_weight > 0"):
+        ft.finetune_hydragnn_newhead(
+            tmp_path / "train.extxyz",
+            tmp_path / "out",
+            gfm_logdir=tmp_path,
+            seed=0,
+            moment_size_weight=0.0,
+        )
+
+
 def test_cli_head_needs_the_magnetic_inputs(tmp_path, capsys):
     from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import main
 

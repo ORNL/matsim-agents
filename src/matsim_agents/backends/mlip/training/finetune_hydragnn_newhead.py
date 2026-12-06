@@ -669,6 +669,22 @@ def _save_single_head_logdir(
 # --------------------------------------------------------------------------- #
 
 
+def _check_magnetic_training(
+    magnetic_features: dict | None, energy_labels: str, moment_size_weight: float
+) -> None:
+    """Refuse magnetic inputs on moment-free labels and a moment-size head without size loss."""
+    if magnetic_features is not None and energy_labels == "pretraining":
+        raise ValueError(
+            "pretraining subsets carry no per-atom moments; magnetic features need DFT magmoms"
+        )
+    if moment_head(magnetic_features) is not None and not (
+        moment_size_weight > 0 and math.isfinite(moment_size_weight)
+    ):
+        raise ValueError(
+            f"a moment-size head needs moment_size_weight > 0; got {moment_size_weight}"
+        )
+
+
 def finetune_hydragnn_newhead(
     dataset_path: str | Path,
     output_dir: str | Path,
@@ -745,16 +761,7 @@ def finetune_hydragnn_newhead(
         if value is not None and value not in ACTIVATIONS:
             raise ValueError(f"{name} must be one of {ACTIVATIONS}; got {value!r}")
     magnetic_features = check_magnetic_spec(magnetic_features)
-    if magnetic_features is not None and energy_labels == "pretraining":
-        raise ValueError(
-            "pretraining subsets carry no per-atom moments; magnetic features need DFT magmoms"
-        )
-    if moment_head(magnetic_features) is not None and not (
-        moment_size_weight > 0 and math.isfinite(moment_size_weight)
-    ):
-        raise ValueError(
-            f"a moment-size head needs moment_size_weight > 0; got {moment_size_weight}"
-        )
+    _check_magnetic_training(magnetic_features, energy_labels, moment_size_weight)
     code_record = matsim_agents_source_record()  # the code that trains, before any work
     load_pretrained, freeze_mode = _STRATEGY_SPEC[strategy]
     head_index = _resolve_head_index(head)
@@ -881,6 +888,8 @@ def finetune_hydragnn_newhead(
                 f"cannot resume as {magnetic_features!r}"
             )
         magnetic_features = resumed_magnetic
+        # The resumed record may add a moment-size head the arguments did not name.
+        _check_magnetic_training(magnetic_features, energy_labels, moment_size_weight)
     readout = readout or GRAPH_READOUT
     if readout == NODE_SUM_READOUT:
         node_head_layers = [int(d) for d in (node_head_layers or DEFAULT_NODE_HEAD_LAYERS)]

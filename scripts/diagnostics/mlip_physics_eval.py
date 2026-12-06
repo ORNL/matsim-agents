@@ -44,8 +44,9 @@ Per crystal:
 ``--reference`` (YAML: ``SYMBOL: {property: value}``, property names as in the output) adds
 signed relative errors. It is repeatable: the first fills ``vs_reference`` (read by
 ``mlip_qualification_gate.py``), and every one fills ``vs_references[<path>]``, so one run
-compares with, e.g., the PBE literature and the campaign's own QE labels. The model must implement stress. No thresholds are applied here: the
-output records the numbers and the numerical checks; interpretation belongs to the report.
+compares with, e.g., the PBE literature and the campaign's own QE labels. The model must
+implement stress. No thresholds are applied here: the output records the numbers and the
+numerical checks; interpretation belongs to the report.
 """
 
 from __future__ import annotations
@@ -82,21 +83,21 @@ def _crystal(spec: str):
     rest = parts[3:]
     mag_field = rest.pop() if rest and rest[-1][:1].isalpha() else None
     kind, moment = _magnetic_state(mag_field)
+    if kind == "afm" and lattice != "bcc":
+        raise ValueError(f"{spec}: afm is defined for bcc only")
     if lattice == "hcp":
         covera = float(rest[0]) if rest else 1.633
         atoms = bulk(symbol, "hcp", a=a, covera=covera)
     elif rest:
         raise ValueError(f"{spec}: only hcp takes a c/a field")
     elif kind == "afm":
-        if lattice != "bcc":
-            raise ValueError(f"{spec}: afm is defined for bcc only")
         atoms = bulk(symbol, "bcc", a=a, cubic=True)  # corner and body centre: two sublattices
     else:
         atoms = bulk(symbol, lattice, a=a)
-    if kind == "fm":
-        atoms.set_initial_magnetic_moments([moment] * len(atoms))
-    elif kind == "afm":
+    if kind == "afm":
         atoms.set_initial_magnetic_moments([moment, -moment])
+    else:  # explicit zeros for nm: a magnetic model reads per-site moments, not element defaults
+        atoms.set_initial_magnetic_moments([moment] * len(atoms))
     return atoms
 
 

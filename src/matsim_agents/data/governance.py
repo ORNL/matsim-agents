@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 
 from matsim_agents.core.energy_conventions import FORMATION_ENERGY_REFERENCE, native_total_energy
 from matsim_agents.core.hashing import sha256_file
-from matsim_agents.core.magnetic_labels import validated_moments
+from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY, validated_moments
 
 
 class DatasetValidationSummary(BaseModel):
@@ -118,29 +118,47 @@ def _label_moments(frame: Any, atoms: Any):
     return moments
 
 
-def label_identity(frame: Any) -> str:
+# Moments that agree to this many decimals (muB) are the same label; all-zero is nonmagnetic.
+LABEL_MOMENT_DECIMALS = 3
+
+
+def label_identity(frame: Any, *, start_pattern: bool = False) -> str:
     """Duplicate key of a DFT label: the geometry, plus its magnetic state when it has one.
 
     Labels of one geometry in different magnetic states (nonmagnetic, ferromagnetic,
-    antiferromagnetic) are distinct labels. Each site's moment (rounded to 1e-3 muB) is
-    canonicalized together with its element and position, so two spin arrangements on one
-    geometry share a key only when a translation and atom reordering maps one onto the
-    other. All-zero or unrecorded moments add nothing, so a nonmagnetic label keys by
-    geometry alone.
+    antiferromagnetic) are distinct labels. Each site's moment (rounded to
+    ``LABEL_MOMENT_DECIMALS``) is canonicalized together with its element and position, so
+    two spin arrangements on one geometry share a key only when a translation and atom
+    reordering maps one onto the other. All-zero or unrecorded moments add nothing, so a
+    nonmagnetic label keys by geometry alone.
+
+    ``start_pattern`` adds each site's starting direction (``STARTING_MOMENTS_ARRAY``): for a
+    moment-size head the start is a model input, so an FM or AFM start that converged to zero
+    moments is a different input from the NM label of the same geometry.
     """
     import numpy as np
 
     atoms = getattr(frame, "atoms", frame)
+    n = len(atoms)
+    columns = {}
     moments = _label_moments(frame, atoms)
-    if moments is None:
+    if moments is not None:
+        # Malformed or nonfinite moments raise, so validate_labelled_frames rejects the label.
+        rounded = np.round(validated_moments(moments, n).reshape(n, -1), LABEL_MOMENT_DECIMALS)
+        if rounded.any():
+            columns["magnetic"] = rounded + 0.0
+    start = atoms.arrays.get(STARTING_MOMENTS_ARRAY) if start_pattern else None
+    if start is not None:
+        start = validated_moments(start, n).reshape(n, -1)
+        norm = np.linalg.norm(start, axis=1, keepdims=True)
+        directions = np.divide(start, norm, out=np.zeros_like(start), where=norm > 0)
+        if directions.any():
+            columns["start"] = np.round(directions, LABEL_MOMENT_DECIMALS) + 0.0
+    if not columns:
         return structure_identity(atoms)
-    # Malformed or nonfinite moments raise, so validate_labelled_frames rejects the label.
-    rounded = np.round(validated_moments(moments, len(atoms)).reshape(len(atoms), -1), 3) + 0.0
-    if not rounded.any():
-        return structure_identity(atoms)
-    labels = [tuple(map(float, row)) for row in rounded]
+    labels = [tuple(map(float, row)) for row in np.hstack(list(columns.values()))]
     return hashlib.sha256(
-        json.dumps(["magnetic", _canonical_sites_hash(atoms, labels)]).encode("utf-8")
+        json.dumps(["+".join(columns), _canonical_sites_hash(atoms, labels)]).encode("utf-8")
     ).hexdigest()
 
 
@@ -149,14 +167,19 @@ def validate_labelled_frames(
     *,
     existing_frames: Iterable[Any] = (),
     expected_atomic_numbers: set[int] | None = None,
+    start_pattern: bool = False,
 ) -> tuple[list[Any], DatasetValidationSummary]:
-    """Reject malformed/non-finite labels and exact duplicates (``label_identity``)."""
+    """Reject malformed/non-finite labels and exact duplicates (``label_identity``).
+
+    A frame duplicating one of ``existing_frames`` is dropped too. ``start_pattern`` is passed
+    to ``label_identity`` (moment-size-head datasets).
+    """
 
     import numpy as np
 
     accepted: list[Any] = []
     summary = DatasetValidationSummary()
-    seen = {label_identity(existing) for existing in existing_frames}
+    seen = {label_identity(e, start_pattern=start_pattern) for e in existing_frames}
     for index, frame in enumerate(frames):
         try:
             atoms = getattr(frame, "atoms", frame)
@@ -181,7 +204,7 @@ def validate_labelled_frames(
                 or not np.isfinite(positions).all()
             ):
                 raise ValueError("energy, forces, and positions must be finite")
-            key = label_identity(frame)
+            key = label_identity(frame, start_pattern=start_pattern)
             if key in seen:
                 summary.duplicate += 1
                 continue
@@ -273,6 +296,7 @@ def write_dataset_manifest(
 __all__ = [
     "DatasetManifest",
     "DatasetValidationSummary",
+    "LABEL_MOMENT_DECIMALS",
     "label_identity",
     "load_training_manifest",
     "reject_formation_frames",
