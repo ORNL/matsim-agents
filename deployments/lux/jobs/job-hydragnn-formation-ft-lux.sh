@@ -71,6 +71,11 @@ for v in ${VARIANTS}; do
   if [[ "${mag}" != 0 && -z "${MAG_ELEMENTS}" ]]; then
     echo "variant ${v} is magnetic: set FT_MAGNETIC_ELEMENTS" >&2; exit 2
   fi
+  # The moment head needs collapsed FM/AFM starts kept as separate samples (build --moment-head).
+  if [[ "${mag}" == 2 ]] && ! grep -q '"moment_head": true' "${DATA}/summary.json" 2>/dev/null; then
+    echo "variant ${v}: ${DATA} was not built with finetune_training_set.py build --moment-head" >&2
+    exit 2
+  fi
 done
 mkdir -p "${OUT}"
 

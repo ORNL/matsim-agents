@@ -280,7 +280,11 @@ Per round:
    forces, stress, `magmoms` and the `qe_settings_sha256` of the settings they were computed with.
 4. **Training set:** `scripts/datasets/finetune_training_set.py build --round
    round-N/labelled.extxyz round-N/manifest.json` (once per round so far)
-   `[--validation-sets …] --out training/ft<N>`. It writes:
+   `[--validation-sets …] [--moment-head] --out training/ft<N>`. With `--moment-head` the duplicate
+   key includes the starting moment directions, so an FM/AFM start that collapsed to zero is kept
+   as a sample beside the NM label of the same geometry. The fine-tune job refuses magnetic
+   variant 2 on a set built without it. Labels in both splits are kept in validation only.
+   It writes:
    - `train.extxyz` and `validation.extxyz`, each with a dataset sidecar whose method signature
      is the shared `qe_settings_sha256` (mixed settings are refused);
    - the elemental reference manifest (`references/`);
