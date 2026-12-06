@@ -578,8 +578,8 @@ and 463387 (0.05 and 0.30) were still running, and only rat03 FM was missing fro
   consistent with batch 1: E(140) − E(100) = 1.84 − 6.07 = −4.23 meV/atom for Mo, as measured.
 - 140/1680 passes 0.1 GPa but not 1 meV/atom: its spread is 1.56, and Hf, Mo and V each exceed
   1 meV/atom. This supports 180/2160 over 140/1680.
-- How close 180/2160 itself is to a denser cutoff was not measured. Answering it needs a denser
-  point (for example 220/2640) on the same six cells. 180/2160 remains the owner's decision.
+- 180/2160 was not compared with a denser cutoff. It is the owner's decision, and no further
+  cutoff checks are planned.
 - The W27Mo27 force reference at 180/2160 has converged, but the 100/1200 and 140/1680 runs of
   that frame have not, so it has no comparison yet.
 
@@ -595,10 +595,10 @@ and 463387 (0.05 and 0.30) were still running, and only rat03 FM was missing fro
   V₂ stress (0.15 GPa against 0.1) and the Cr54 force (12.4 meV/Å max against 5).
 - These runs are below the k floor: n·L is 38 Å for the 2-atom cells and about 50 Å for Cr54,
   against 57 Å. At a fixed mesh, the difference between two smearings includes k-sampling error
-  that the larger smearing hides. So the numbers show that 0.010 is not yet shown converged, but
-  they do not measure its error at the production meshes.
-- The settling check is 0.005 against 0.010 at 180/2160 on the floor meshes: 18×18×18 for the
-  2-atom cells and 6×6×6 for Cr54. It has not been run. Round 0 uses 0.010.
+  that the larger smearing hides. These numbers therefore do not measure the smearing error at
+  the production meshes.
+- MV 0.010 Ry is the owner's decision and is used by round 0. No smearing check at production
+  settings is planned.
 - These are not run-to-run noise. The batch-3 repeat of Cr54 rat03 AFM at ±0.10 reproduces the
   batch-1 run exactly: ΔE, ΔF, Δσ and ΔM are all 0.0.
 
@@ -618,6 +618,8 @@ and 463387 (0.05 and 0.30) were still running, and only rat03 FM was missing fro
   - A run that ends at `electron_maxstep` is checkpointed as `done`, not `stopped`. The next
     link therefore reruns it from scratch with the same input and does not continue from its
     saved state.
+  - The second links (463384, 463388) were rerunning the frame from scratch. They were cancelled
+    on 2026-12-05 after about 1 h 22 min, before converging, so the check ends here.
 
 *Round-0 k-point check at production settings* (`r0-bin-W27Mo27-sqs01`, eq, NM, 180/2160;
 job 463662, `k666-e180/round-0/runs/`). The positions, cell and QE settings are identical to the
