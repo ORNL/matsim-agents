@@ -136,7 +136,7 @@ def _save_fm_collapse_state(work_dir: str, state: dict[str, Any]) -> None:
     atomic_write_text(str(state_path), json.dumps(state, indent=2))
 
 
-def find_collapse(text: str, cfg: FMCollapseConfig, work_dir: str = "") -> Collapse | None:
+def find_collapse(text: str, cfg: FMCollapseConfig, work_dir: str) -> Collapse | None:
     """The first iteration at which the collapse rule holds in ``text``, or None.
     
     When continuing from a checkpoint restart, the iteration count and low-moment window
@@ -146,14 +146,14 @@ def find_collapse(text: str, cfg: FMCollapseConfig, work_dir: str = "") -> Colla
     totals = [abs(x) for x in total_magnetizations(text)]
     
     # Load state from previous segments if this is a restart
-    prev_state = _load_fm_collapse_state(work_dir) if work_dir else {}
+    prev_state = _load_fm_collapse_state(work_dir)
     prev_totals = prev_state.get("totals", [])
     
     # Merge previous and current totals (assume fresh SCF if none recorded)
     all_totals = prev_totals + totals
     
     # Save state for next restart before checking collapse
-    if work_dir and all_totals:
+    if all_totals:
         _save_fm_collapse_state(work_dir, {"totals": all_totals})
     
     start = max(cfg.min_iterations, cfg.window)
@@ -196,7 +196,6 @@ def run_watched(
     env: Mapping[str, str] | None,
     cfg: FMCollapseConfig,
     exit_files: list[str] | tuple[str, ...] = (),
-    received_signals: list[int] | None = None,
 ) -> tuple[int, bool, Collapse | None]:
     """Run the launcher like ``subprocess.run``, reading its output every ``poll_sec``.
 
@@ -206,16 +205,10 @@ def run_watched(
     launcher's process group is stopped (SIGTERM, then SIGKILL; srun cancels its step). The
     EXIT files are removed before returning.
     
-    When ``received_signals`` is passed (a list that signal handlers populate), termination
-    stops the launcher promptly on external signals. If not passed, signal handling is set up
-    locally to track SIGTERM.
+    Signal handling (SIGTERM) is set up to stop the launcher promptly when the Python driver
+    receives termination signals.
     """
-    # Set up signal tracking if not provided
-    local_signals: list[int] = []
-    restore_signals = None
-    if received_signals is None:
-        received_signals, restore_signals = _handle_fm_collapse_signals(None)
-    
+    received_signals, restore_signals = _handle_fm_collapse_signals(None)
     deadline = None if timeout_sec is None else time.monotonic() + timeout_sec
     try:
         with open(stdout_path, "w") as logf:
@@ -230,7 +223,7 @@ def run_watched(
             next_check = time.monotonic() + cfg.poll_sec
             try:
                 while proc.poll() is None:
-                    # Check for external signals (from launcher's signal handlers)
+                    # Check for external signals (SIGTERM)
                     if received_signals:
                         stop_process_group(proc)
                         return TIMEOUT_RETURN_CODE, False, None
@@ -255,8 +248,7 @@ def run_watched(
                     Path(name).unlink(missing_ok=True)
         return proc.returncode, False, None
     finally:
-        if restore_signals is not None:
-            restore_signals()
+        restore_signals()
 
 
 def _stop_on_exit_file(proc, exit_files, cfg: FMCollapseConfig, deadline: float | None) -> int:
