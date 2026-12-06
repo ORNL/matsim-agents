@@ -30,3 +30,24 @@ def test_moment_head_detection(tmp_path):
     )
     assert not _trains_moment_head(plain)  # no newhead.json: nothing inherited
     assert not _trains_moment_head(SimpleNamespace(magnetic=None, backend="mace"))
+
+
+def test_control_initializer_magnetic_metadata(tmp_path):
+    import json
+
+    from matsim_agents.backends.mlip.hydragnn_magnetic import magnetic_spec
+    from matsim_agents.backends.mlip.hydragnn_newhead import initializer_magnetic
+
+    assert initializer_magnetic(tmp_path) is None  # the GFM: no newhead.json
+    (tmp_path / "newhead.json").write_text(json.dumps({"magnetic_features": None}))
+    assert initializer_magnetic(tmp_path) is None  # a previous non-magnetic control
+    spec = magnetic_spec(num_radial=4, cutoff=4.0, hidden_dim=16, moment_scale=2.0,
+                         magnetizable_elements=["Cr"])  # fmt: skip
+    (tmp_path / "newhead.json").write_text(json.dumps({"magnetic_features": spec}))
+    assert initializer_magnetic(tmp_path) == spec  # a magnetic model: refused as a control
+    (tmp_path / "newhead.json").write_text("{not json")
+    with pytest.raises(ValueError, match="unreadable"):
+        initializer_magnetic(tmp_path)
+    (tmp_path / "newhead.json").write_text(json.dumps({"head": "x"}))
+    with pytest.raises(ValueError, match="magnetic_features"):
+        initializer_magnetic(tmp_path)
