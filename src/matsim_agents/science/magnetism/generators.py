@@ -296,7 +296,11 @@ def seeded_collinear_alternatives(
     seed: int,
     up_fraction: float = 0.5,
 ) -> list[MagneticConfiguration]:
-    """Distinct random up/down assignments on magnetic species; no full enumeration."""
+    """Distinct random up/down assignments on magnetic species; no full enumeration.
+
+    Returns fewer than ``n`` when the cell has fewer distinct assignments (``C(sites, up)``);
+    drawing stops as soon as they are all found.
+    """
     if n < 1 or not 0.0 < up_fraction < 1.0:
         raise ValueError("n must be >= 1 and up_fraction in (0, 1)")
     ids = _atom_ids(atoms)
@@ -305,12 +309,13 @@ def seeded_collinear_alternatives(
     if len(magnetic) < 2:
         raise ValueError("at least two magnetic atoms are needed for antiparallel patterns")
     n_up = min(max(1, round(up_fraction * len(magnetic))), len(magnetic) - 1)
+    available = math.comb(len(magnetic), n_up)
     rng = numpy_rng(seed)
     sym_of = dict(zip(ids, symbols, strict=True))
     seen: set[str] = set()
     out: list[MagneticConfiguration] = []
     for _ in range(20 * n):
-        if len(out) == n:
+        if len(out) == n or len(out) == available:
             break
         up = set(rng.choice(magnetic, size=n_up, replace=False).tolist())
         moments = {i: (1.0 if i in up else -1.0) * float(magnitudes[sym_of[i]]) for i in magnetic}

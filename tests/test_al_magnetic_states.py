@@ -417,14 +417,43 @@ def test_dlm_patterns_add_seeded_random_sign_labels():
         assert np.all(m[~cr] == 0) and np.allclose(np.abs(m[cr]), 1.0)
         assert m[cr].sum() == 0  # half up, half down
         qe = c.magnetic_config.qe_starting_magnetization
-        assert np.allclose(np.abs(np.asarray(qe)[cr]), 0.1)  # QE gets the signed start
+        qe = np.asarray(qe)
+        assert np.allclose(np.abs(qe[cr]), 0.1) and np.all(qe[~cr] == 0)
+        assert np.array_equal(np.sign(qe[cr]), np.sign(m[cr]))  # QE gets the signed start
         assert c.metadata["magnetic_parent_candidate_id"] == "c0"  # budgeted with its geometry
         patterns.append(tuple(np.sign(m[cr])))
     assert len(set(patterns)) == 5
     again = expand_magnetic_states([Candidate(candidate_id="c0", atoms=_cr_alloy())], _dlm_cfg(5))
     assert [c.candidate_id for c in again] == [c.candidate_id for c in out]  # resumable
     other = expand_magnetic_states([Candidate(candidate_id="c1", atoms=_cr_alloy())], _dlm_cfg(5))
-    assert {c.candidate_id[3:] for c in other} != {c.candidate_id[3:] for c in out}
+    other_patterns = {
+        tuple(np.sign(c.atoms.get_initial_magnetic_moments()[cr]))
+        for c in other
+        if c.metadata["magnetic_dlm"]
+    }
+    assert other_patterns != set(patterns)  # the seed depends on the candidate
+
+
+def test_dlm_patterns_stop_when_the_cell_has_no_more_distinct_patterns(monkeypatch):
+    import matsim_agents.science.magnetism.generators as gen
+
+    draws = []
+
+    class _Counting:
+        def __init__(self, rng):
+            self.rng = rng
+
+        def choice(self, *args, **kwargs):
+            draws.append(1)
+            return self.rng.choice(*args, **kwargs)
+
+    real = gen.numpy_rng
+    monkeypatch.setattr(gen, "numpy_rng", lambda *a: _Counting(real(*a)))
+    atoms = _cr_alloy(2)
+    atoms.arrays["atom_id"] = np.arange(len(atoms))
+    out = gen.seeded_collinear_alternatives(atoms, "two", {"Cr": 1.0}, n=1000, seed=3)
+    assert len(out) == 2  # C(2, 1): up-down and down-up
+    assert len(draws) < 100  # stops once both are found, not after 20 * 1000 draws
 
 
 def test_dlm_patterns_skip_cells_without_two_magnetic_sites():
