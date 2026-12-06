@@ -200,7 +200,7 @@ def test_training_graphs_keep_every_sites_dft_moment():
 
 
 def test_loss_adds_the_induced_vector_error_and_trains_the_induced_head():
-    from torch_geometric.data import Batch
+    Batch = pytest.importorskip("torch_geometric.data").Batch
 
     from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import (
         _batch_loss_single_head_impl,
@@ -261,3 +261,23 @@ def test_a_collapsed_neighbour_moment_induces_nothing():
         model.magnetic_conditioning.size_head[-1].bias.fill_(-60.0)  # softplus(-60) ~ 1e-26
     _, induced = predict_moment_parts(model, _data(_crystal(), AFM))
     assert float(induced.detach().abs().max()) < 1e-20
+
+
+def test_frames_with_moments_but_no_directed_site_are_refused():
+    from matsim_agents.backends.mlip.hydragnn_magnetic import check_induced_sources
+
+    def frame(dft, start):
+        atoms = _crystal()
+        atoms.calc = SinglePointCalculator(
+            atoms, energy=-1.0, forces=np.zeros((4, 3)), magmoms=np.asarray(dft, dtype=float)
+        )
+        atoms.set_array(STARTING_MOMENTS_ARRAY, np.asarray(start, dtype=float))
+        atoms.info["config_id"] = "source-free"
+        return atoms
+
+    # Every site started at 0: the induced head can only predict zero, so 0.4 muB is refused.
+    with pytest.raises(ValueError, match="no directed site.*source-free"):
+        check_induced_sources([frame([0, 0, 0, 0.4], [0, 0, 0, 0])], SPEC, 0.1)
+    # Below the tolerance, or with a directed Cr site, the frame is accepted.
+    check_induced_sources([frame([0, 0, 0, 0.05], [0, 0, 0, 0])], SPEC, 0.1)
+    check_induced_sources([frame([0.9, 0, 0, 0.4], [1, 0, 0, 0])], SPEC, 0.1)

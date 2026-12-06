@@ -389,6 +389,33 @@ def check_training_moments(frames, spec: dict, induced_tolerance: float) -> None
         )
 
 
+def check_induced_sources(frames, spec: dict, tolerance: float) -> None:
+    """Refuse frames with DFT moments above ``tolerance`` (muB) but no directed site.
+
+    An induced-moment head predicts every undirected site from its directed neighbours
+    (:func:`induced_targets`), so in a frame whose training pattern (:func:`moment_pattern`)
+    has no direction at all every predicted moment is zero whatever the weights. Training on
+    such a frame would ask the energy pass for moments inference cannot reproduce, e.g. an
+    Fe-only frame without a starting pattern when only Cr is magnetizable.
+    """
+    if not (tolerance >= 0 and math.isfinite(tolerance)):
+        raise ValueError(f"induced moment tolerance must be finite and >= 0; got {tolerance}")
+    bad: list[str] = []
+    for k, atoms in enumerate(frames):
+        directions, _ = moment_pattern(atoms, spec)
+        if np.any(np.linalg.norm(directions, axis=1) > 0):
+            continue
+        largest = float(np.max(np.linalg.norm(labelled_moments(atoms), axis=1), initial=0.0))
+        if largest > tolerance:
+            bad.append(f"{atoms.info.get('config_id', k)} ({largest:.3g} muB)")
+    if bad:
+        raise ValueError(
+            f"{len(bad)} frame(s) carry DFT moments above {tolerance} muB but no directed "
+            f"site, so the induced head would predict zero there: {', '.join(bad[:5])}"
+            + (" ..." if len(bad) > 5 else "")
+        )
+
+
 def moment_directions(moments) -> np.ndarray:
     """Unit ``(N, 3)`` directions of requested moments; a zero moment stays zero.
 
