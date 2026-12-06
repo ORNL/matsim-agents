@@ -27,6 +27,7 @@ from matsim_agents.backends.dft.base import DFTJobSpec, make_backend
 from matsim_agents.backends.dft.runner import run_dft_batch
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY
 from matsim_agents.core.restart import KeyedResultLog
 from matsim_agents.core.seeding import stream_seed
 from matsim_agents.data.governance import (
@@ -438,6 +439,7 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
             geometry_id = candidate.candidate_id
         if candidate.magnetic_config is not None:
             _record_magnetic_outcome(candidate, getattr(frame, "magmoms_muB", None), info)
+            _record_starting_pattern(candidate, frame.atoms)
         method = candidate.atoms.info.get("sampling_method", candidate.sampling_method)
         if method == "md":
             seed = Path(candidate.seed_path).stem
@@ -463,6 +465,29 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
             info["trajectory_id"] = f"iteration-{i:04d}/{seed}"
             info["time_index"] = int(candidate.md_step or 0)
             info["initial_structure_id"] = seed
+
+
+def _record_starting_pattern(candidate: Candidate, atoms: Any) -> None:
+    """Keep each site's starting direction (``STARTING_MOMENTS_ARRAY``) on the label.
+
+    A moment-size head takes the start as its input (``moment_pattern``); without it an FM or
+    AFM start that converged below the sign threshold would train as a zero-direction site.
+    The DFT run keeps the candidate's site order, so the candidate's requested moments label
+    the frame's sites. Only the signs are stored (+1, -1, 0 for an unstarted site): they are
+    what the head and the duplicate key read, and they carry no claim about QE units.
+    """
+    start = np.asarray(candidate.atoms.get_initial_magnetic_moments(), dtype=float)
+    if len(start) != len(atoms):
+        raise ValueError(
+            f"{candidate.candidate_id}: {len(start)} starting moments for {len(atoms)} sites"
+        )
+    if start.ndim == 2:  # (N, 3): keep the directions
+        norm = np.linalg.norm(start, axis=1, keepdims=True)
+        atoms.arrays[STARTING_MOMENTS_ARRAY] = np.divide(
+            start, norm, out=np.zeros_like(start), where=norm > 0
+        )
+    else:
+        atoms.arrays[STARTING_MOMENTS_ARRAY] = np.sign(start)
 
 
 def _record_magnetic_outcome(candidate: Candidate, moments: Any, info: dict) -> None:

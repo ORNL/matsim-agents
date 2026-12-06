@@ -315,8 +315,12 @@ Per round:
      2026-12-06): it is the model that every later round samples with, that later rounds
      fine-tune from, and that the campaign uses. Magnetic 0, the control without moments, is
      still trained beside it; magnetic 1 (moment inputs, sizes not predicted) is not used for
-     this campaign. The same settings for active-learning fine-tunes:
-     `examples/mlip/hydragnn-walloy-moment-head.yaml`;
+     this campaign. A later round starts the magnetic-2 variant from the previous magnetic-2
+     model (`FT_INIT`) and the control from the previous magnetic-0 control or the GFM
+     (`FT_CONTROL_INIT`): a fine-tune without magnetic flags inherits the initializer's moment
+     inputs and head, so the job refuses a magnetic-0 variant whose initializer has them. The
+     same settings for active-learning fine-tunes: `examples/mlip/hydragnn-walloy-moment-head.yaml`
+     (node-sum readout; the stress weight is still to be set);
    - `FT_DRY_RUN=1` runs one forward and loss per variant first;
    - trained on all rounds so far.
 6. **Check:**

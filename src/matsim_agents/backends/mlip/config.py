@@ -404,6 +404,21 @@ class HydraGNNConfig(MLIPBackendConfig):
         None,
         description="Fine-tune with per-atom DFT moments as node inputs (None: without).",
     )
+    fine_tune_readout: Literal["graph", "node_sum"] | None = Field(
+        None,
+        description=(
+            "Fine-tuning only: the energy readout of a new head (--readout). None leaves the "
+            "fine-tuner's default (graph) for a new head; a resumed model keeps its own and "
+            "refuses a different one."
+        ),
+    )
+    fine_tune_stress_weight: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = Field(
+        None,
+        description=(
+            "Fine-tuning only: weight of the stress loss (--stress-weight). None leaves the "
+            "fine-tuner's default 0, which disables the stress loss."
+        ),
+    )
     magnetic_moments: dict[str, Annotated[float, Field(allow_inf_nan=False)]] | None = Field(
         None,
         description=(
@@ -541,6 +556,10 @@ class HydraGNNConfig(MLIPBackendConfig):
             args += ["--ft-repo", str(self.ft_repo)]
         if self.magnetic is not None:
             args += self.magnetic.fine_tune_args()
+        if self.fine_tune_readout is not None:
+            args += ["--readout", self.fine_tune_readout]
+        if self.fine_tune_stress_weight is not None:
+            args += ["--stress-weight", str(self.fine_tune_stress_weight)]
         return args
 
     def build_calculator(self, *, enable_mc_dropout: bool = False) -> Any:

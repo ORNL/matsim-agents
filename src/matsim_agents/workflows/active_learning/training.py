@@ -123,6 +123,26 @@ def _split_training_validation_frames(
     return training, validation
 
 
+def _trains_moment_head(mlip: Any) -> bool:
+    """True when a fine-tune of ``mlip`` trains a moment-size head: its ``magnetic`` block asks
+    for one, or the model already records one in ``newhead.json`` (a resumed head keeps it)."""
+    magnetic = getattr(mlip, "magnetic", None)
+    if magnetic is not None and getattr(magnetic, "moment_head", False):
+        return True
+    if getattr(mlip, "backend", None) != "hydragnn":
+        return False
+    import json
+
+    from matsim_agents.backends.mlip.hydragnn_magnetic import moment_head
+    from matsim_agents.backends.mlip.hydragnn_newhead import newhead_magnetic
+
+    newhead = Path(mlip.newhead_ft_config or Path(mlip.logdir) / "newhead.json")
+    if not newhead.is_file():
+        return False
+    spec = newhead_magnetic(json.loads(newhead.read_text()))
+    return spec is not None and moment_head(spec) is not None
+
+
 def _trajectory_ids(frames: list[Any]) -> set[str]:
     return {str(f.info["trajectory_id"]) for f in frames if "trajectory_id" in f.info}
 
@@ -217,6 +237,9 @@ def _append_labelled_frames(
         frames,
         existing_frames=existing_frames + external_validation_frames,
         expected_atomic_numbers=expected_atomic_numbers,
+        # For a moment-size head the starting pattern is a model input: an FM/AFM start that
+        # converged to zero moments is a different sample from the NM label of that geometry.
+        start_pattern=_trains_moment_head(cfg.mlip),
     )
     # New magnetic states of an externally held-out geometry are not duplicates
     # (label_identity), but their geometry must still stay out of training.

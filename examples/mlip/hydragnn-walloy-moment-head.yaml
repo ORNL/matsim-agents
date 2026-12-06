@@ -5,18 +5,24 @@
 # 025007 (2022), doi:10.1088/2632-2153/ac6a51. Settings as in
 # docs/hydragnn-finetune-dataset-protocol.md ("Moment-size head") and variant magnetic = 2 of
 # deployments/lux/jobs/job-hydragnn-formation-ft-lux.sh.
-# HYDRAGNN_DIR: HydraGNN checkout containing examples/multidataset_hpo_sc26. After the first
-# fine-tune, point logdir (and checkpoint) at the fine-tuned moment-head model: its
-# newhead.json records the moment head, and the magnetic block below is then ignored.
+# HYDRAGNN_BEST6_LOGDIR: the BEST6 weights; HYDRAGNN_DIR: the pinned HydraGNN source checkout
+# (both from deployments/common/hydragnn-env.sh, which keeps them in separate trees). After the
+# first fine-tune, point logdir (and checkpoint) at the fine-tuned moment-head model: its
+# newhead.json records the moment head, and the magnetic block below is then ignored. The
+# readout and stress weight are passed to every fine-tune; a resumed node_sum model keeps its
+# node_sum readout.
 mlip:
   backend: hydragnn
-  logdir: ${HYDRAGNN_DIR}/examples/multidataset_hpo_sc26/multidataset_hpo-BEST6-fp64
+  logdir: ${HYDRAGNN_BEST6_LOGDIR}
   checkpoint: multidataset_hpo-BEST6-fp64_epoch_97.pk
   inference_head: OMat24
   hydragnn_root: ${HYDRAGNN_DIR}
   precision: fp32
   device: cuda
   # Fine-tuning only: the model records these in newhead.json.
+  fine_tune_readout: node_sum      # extensive: E(V), stress and phonons (protocol step 5)
+  # fine_tune_stress_weight: campaign decision with no documented value yet (the Lux job's
+  # FT_VARIANTS stress weight); unset, the fine-tuner trains without the stress loss.
   magnetic:
     cutoff: 4.5                    # first three shells of BCC Cr (2.5, 2.9, 4.1 A); not tuned
     magnetizable_elements: [Cr]
