@@ -20,8 +20,8 @@
 # A variant with supplement_repeat 0 trains on the subset only. Optional: NODEHEAD_EPOCHS (60),
 # NODEHEAD_LR (1e-4), NODEHEAD_BATCH (8), NODEHEAD_SEED (0), NODEHEAD_MAX_NEIGHBOURS (80),
 # NODEHEAD_HEAD_ACTIVATION / NODEHEAD_BACKBONE_ACTIVATION (silu), NODEHEAD_EVAL_ARGS (extra
-# mlip_physics_eval arguments), NODEHEAD_GATE ("W:bcc:3.165": extensivity gate and the subset's
-# test-split errors), NODEHEAD_EVAL_INIT=1 (evaluate NODEHEAD_INIT itself with the same settings,
+# mlip_physics_eval arguments), NODEHEAD_GATE ("W:bcc:3.165[:MAG]": extensivity gate and the subset's
+# test-split errors; MAG nm|fm=M|afm=M is the gate's --magnetic state, e.g. "Cr:bcc:2.885:afm=0.8"), NODEHEAD_EVAL_INIT=1 (evaluate NODEHEAD_INIT itself with the same settings,
 # as the baseline; the variant list may then be empty), NODEHEAD_QUALIFY_THRESHOLDS (pass/fail
 # limits for scripts/diagnostics/mlip_qualification_gate.py; defaults to
 # benchmarks/refractory_physics/gate.yaml when NODEHEAD_REFERENCE is pbe.yaml, empty disables).
@@ -70,11 +70,11 @@ evaluate() {  # evaluate NAME LOGDIR: extensivity gate + subset test split, then
   local name=$1 model=$2 dest=${OUT}/eval-$1
   mkdir -p "${dest}"
   if [[ -n "${GATE}" ]]; then
-    local gel glat ga
-    IFS=: read -r gel glat ga <<< "${GATE}"
+    local gel glat ga gmag
+    IFS=: read -r gel glat ga gmag <<< "${GATE}"
     srun -N 1 -n 1 -c 8 --gpus=0 --exact \
       "${PY}" scripts/diagnostics/hydragnn_extensivity_gate.py --logdir "${model}" \
-        --element "${gel}" --lattice "${glat}" --a "${ga}" \
+        --element "${gel}" --lattice "${glat}" --a "${ga}" ${gmag:+--magnetic "${gmag}"} \
         --test-split "${SUBSET}/testset.extxyz" --out "${dest}/extensivity-gate.json" \
         > "${dest}/gate.log" 2>&1 || return 1
   fi

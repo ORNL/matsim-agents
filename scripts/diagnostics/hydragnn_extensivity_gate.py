@@ -18,14 +18,25 @@ readout) is measured on the same structures for comparison.
 
     python scripts/diagnostics/hydragnn_extensivity_gate.py --logdir NEW --element W \\
         --lattice bcc --a 3.165 --test-split SUBSET/testset.extxyz --out gate.json \\
+        [--magnetic afm=0.8] \\
         [--baseline-logdir BEST6 --baseline-spin 1 --baseline-max-neighbours 80]
+
+``--magnetic`` is the state a magnetic model is evaluated in, as per-site ``initial_magmoms`` with
+the convention of ``mlip_physics_eval.py --crystal ...:MAG``: ``nm`` (explicit zeros), ``fm=M``
+(``M`` muB on every site) or ``afm=M`` (``bcc`` only: ``+M`` and ``-M`` on the two sublattices of
+the cubic cell, which every supercell repeats, so the primitive one-atom cell is left out). Without
+it the cells carry no moments, which a magnetic model refuses for a magnetizable element. Held-out
+frames are evaluated at their own DFT ``magmoms`` (the state they were labelled in) unless they set
+``initial_magmoms``. A model without moment inputs ignores the moments.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
+from pathlib import Path
 
 import numpy as np
 from ase.build import bulk
@@ -35,14 +46,41 @@ from ase.units import GPa
 
 from matsim_agents.backends.mlip.config import parse_mlip_config
 from matsim_agents.core.fileio import atomic_write_text
+from matsim_agents.core.magnetic_labels import dft_moments
 
 # Cubic repeats; with the primitive cell this gives 1, 2, 16, 54, 128, 250 and 432 atoms (bcc).
 REPEATS = (1, 2, 3, 4, 5, 6)
 
 
-def _lattice_series(calc, element, lattice, a):
-    cells = [bulk(element, lattice, a=a)]
-    cells += [bulk(element, lattice, a=a, cubic=True).repeat((n, n, n)) for n in REPEATS]
+def magnetic_state(field: str | None) -> tuple[str, float] | None:
+    """``nm``, ``fm=M`` or ``afm=M``, parsed as in ``mlip_physics_eval.py``; ``None``: no field."""
+    if field is None:
+        return None
+    spec = importlib.util.spec_from_file_location(
+        "mlip_physics_eval", Path(__file__).with_name("mlip_physics_eval.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod._magnetic_state(field)
+
+
+def _cell(element, lattice, a, magnetic, cubic=True):
+    """One cell with the moments of ``magnetic`` (set before any repeat, which tiles them)."""
+    atoms = bulk(element, lattice, a=a, cubic=cubic)
+    if magnetic is None:
+        return atoms
+    kind, moment = magnetic
+    if kind == "afm":  # cubic bcc: corner and body centre, the two sublattices
+        atoms.set_initial_magnetic_moments([moment, -moment])
+    else:  # explicit zeros for nm: a magnetic model reads per-site moments
+        atoms.set_initial_magnetic_moments([moment] * len(atoms))
+    return atoms
+
+
+def _lattice_series(calc, element, lattice, a, magnetic=None):
+    afm = magnetic is not None and magnetic[0] == "afm"
+    cells = [] if afm else [_cell(element, lattice, a, magnetic, cubic=False)]
+    cells += [_cell(element, lattice, a, magnetic).repeat((n, n, n)) for n in REPEATS]
     rows = []
     for atoms in cells:
         atoms.calc = calc
@@ -52,7 +90,10 @@ def _lattice_series(calc, element, lattice, a):
         if not (np.isfinite(e) and np.isfinite(forces).all()):
             raise ValueError(f"non-finite energy or forces on the {len(atoms)}-atom cell")
         f = float(np.abs(forces).max())
-        rows.append({"natoms": len(atoms), "energy_per_atom": e, "max_abs_force": f})
+        row = {"natoms": len(atoms), "energy_per_atom": e, "max_abs_force": f}
+        if magnetic is not None:
+            row["total_initial_moment_muB"] = float(atoms.get_initial_magnetic_moments().sum())
+        rows.append(row)
     epa = [r["energy_per_atom"] for r in rows]
     return {
         "cells": rows,
@@ -61,10 +102,10 @@ def _lattice_series(calc, element, lattice, a):
     }
 
 
-def _eos(calc, element, lattice, a):
+def _eos(calc, element, lattice, a, magnetic=None):
     vols, ens = [], []
     for s in np.linspace(0.94, 1.06, 13):
-        atoms = bulk(element, lattice, a=a * s, cubic=True).repeat((3, 3, 3))
+        atoms = _cell(element, lattice, a * s, magnetic).repeat((3, 3, 3))
         atoms.calc = calc
         vols.append(atoms.get_volume() / len(atoms))
         ens.append(atoms.get_potential_energy() / len(atoms))
@@ -85,6 +126,10 @@ def _test_errors(calc, frames, energy_key):
     de, df = [], []
     for ref in frames:
         atoms = ref.copy()
+        if "initial_magmoms" not in atoms.arrays:
+            moments = dft_moments(ref)  # the labelled state (copy() drops the calculator)
+            if moments is not None:
+                atoms.set_initial_magnetic_moments(moments)
         atoms.calc = calc
         target = ref.info[energy_key] if energy_key in ref.info else ref.get_potential_energy()
         de.append((atoms.get_potential_energy() - target) / len(atoms))
@@ -101,9 +146,11 @@ def _test_errors(calc, frames, energy_key):
 
 
 def measure(calc, args, frames, energy_key):
+    mag = magnetic_state(args.magnetic)
     return {
-        "lattice": _lattice_series(calc, args.element, args.lattice, args.a),
-        "eos": _eos(calc, args.element, args.lattice, args.a),
+        "magnetic": None if mag is None else {"state": mag[0], "moment_muB": mag[1]},
+        "lattice": _lattice_series(calc, args.element, args.lattice, args.a, mag),
+        "eos": _eos(calc, args.element, args.lattice, args.a, mag),
         "test": _test_errors(calc, frames, energy_key) if frames else None,
     }
 
@@ -115,6 +162,12 @@ def main(argv=None) -> int:
     p.add_argument("--lattice", required=True)
     p.add_argument("--a", type=float, required=True)
     p.add_argument("--test-split", default=None)
+    p.add_argument(
+        "--magnetic",
+        default=None,
+        metavar="nm|fm=M|afm=M",
+        help="magnetic state of the cells (per-site initial_magmoms); afm needs bcc",
+    )
     p.add_argument("--baseline-logdir", default=None)
     p.add_argument("--baseline-spin", type=float, default=0.0)
     p.add_argument("--baseline-max-neighbours", type=int, default=None)
@@ -122,6 +175,12 @@ def main(argv=None) -> int:
     p.add_argument("--force-tol", type=float, default=1e-4, help="eV/A")
     p.add_argument("--out", required=True)
     args = p.parse_args(argv)
+    try:
+        mag = magnetic_state(args.magnetic)
+    except ValueError as exc:
+        p.error(str(exc))
+    if mag is not None and mag[0] == "afm" and args.lattice != "bcc":
+        p.error("--magnetic afm is defined for bcc only")
 
     frames = list(read(args.test_split, index=":")) if args.test_split else []
     calc = parse_mlip_config({"backend": "hydragnn", "logdir": args.logdir}).build_calculator()
