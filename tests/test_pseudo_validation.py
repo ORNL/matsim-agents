@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -32,7 +33,19 @@ REAL_MANIFEST = (
     Path(__file__).resolve().parents[1]
     / "deployments/common/pseudopotentials/pslibrary-1.0.0-pbe-paw.yaml"
 )
-REAL_DIR = Path("/lustre/orion/lrn110/proj-shared/cache/pseudopotentials/pslibrary-1.0.0-pbe-paw")
+# The manifest names this directory MATSIM_PSLIBRARY_PSEUDO_DIR; the Frontier path is the default.
+REAL_DIR = Path(
+    os.environ.get("MATSIM_PSLIBRARY_PSEUDO_DIR")
+    or "/lustre/orion/lrn110/proj-shared/cache/pseudopotentials/pslibrary-1.0.0-pbe-paw"
+)
+
+
+def _is_readable_dir(path: Path) -> bool:
+    """``Path.is_dir`` raises PermissionError on a project directory the user cannot enter."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
 
 
 @pytest.fixture
@@ -245,7 +258,10 @@ def test_pw_writer_rejects_below_recommendation(pseudo_dir, tmp_path):
         write_pw_input(atoms, settings, str(tmp_path / "overridden.in"))
 
 
-@pytest.mark.skipif(not REAL_DIR.is_dir(), reason="PSlibrary cache not on this host")
+@pytest.mark.skipif(
+    not _is_readable_dir(REAL_DIR),
+    reason="PSlibrary cache not readable on this host (set MATSIM_PSLIBRARY_PSEUDO_DIR)",
+)
 def test_real_library_accepts_60_720_and_rejects_below(tmp_path):
     from matsim_agents.backends.dft.pseudo_validation import load_manifest
 
