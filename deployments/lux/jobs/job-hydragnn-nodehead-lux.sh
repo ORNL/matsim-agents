@@ -31,7 +31,9 @@ REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 cd "${REPO}"
 INIT=${NODEHEAD_INIT:?set NODEHEAD_INIT to the model logdir to continue}
 SUBSET=${NODEHEAD_SUBSET:?set NODEHEAD_SUBSET to the hydragnn_adios_subset output directory}
-OUT=${NODEHEAD_OUT:?set NODEHEAD_OUT}
+OUT="$(cd "${NODEHEAD_OUT:?set NODEHEAD_OUT}" 2>/dev/null && pwd || mkdir -p "${NODEHEAD_OUT}" && cd "${NODEHEAD_OUT}" && pwd)"
+INIT="$(cd "${INIT}" && pwd)"
+SUBSET="$(cd "${SUBSET}" && pwd)"
 VARIANTS=${NODEHEAD_VARIANTS-}
 CRYSTALS=${NODEHEAD_EVAL_CRYSTALS:?set NODEHEAD_EVAL_CRYSTALS, e.g. \"W:bcc:3.184\"}
 SUPPLEMENT=${NODEHEAD_SUPPLEMENT:-}

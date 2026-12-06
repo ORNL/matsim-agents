@@ -45,7 +45,17 @@ class CatalogConfig(BaseModel):
 
 
 def load_catalog_config(path: str | Path) -> CatalogConfig:
-    return CatalogConfig.model_validate(load_yaml_mapping(path))
+    """Load catalog config and normalize MLIP settings with variable expansion and path resolution."""
+    from matsim_agents.backends.mlip.config import parse_mlip_config
+    
+    path = Path(path)
+    config = CatalogConfig.model_validate(load_yaml_mapping(path))
+    
+    # Expand and resolve relaxation MLIP configuration relative to config directory
+    if config.relax is not None:
+        config.relax.mlip = parse_mlip_config(config.relax.mlip, config_dir=path.parent)
+    
+    return config
 
 
 def plan_catalog(config: CatalogConfig) -> dict[str, Any]:
@@ -193,7 +203,9 @@ def relax_catalog(config: CatalogConfig, out_dir: str | Path, *, calculators: An
 
     if config.relax is None:
         raise ValueError("the config has no relax block")
-    out = Path(out_dir)
+    
+    # Normalize output directory to absolute path before computing relative paths
+    out = Path(out_dir).resolve()
     manifest = read_manifest(out)
     spec = config.relax
     cache = calculators if calculators is not None else CalculatorCache()

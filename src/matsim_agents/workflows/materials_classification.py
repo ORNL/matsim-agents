@@ -249,7 +249,18 @@ def classify_material(
     kinetics_metrics: ClusterDynamicsMetrics,
     ft_metrics: FiniteTemperatureMetrics,
 ) -> MaterialClassification:
-    """Synthesize all metrics into a material classification."""
+    """Synthesize all metrics into a material classification.
+    
+    Raises:
+        ValueError: if kinetics and FT temperatures do not match.
+    """
+    # Reject mismatched temperatures before combining metrics
+    if kinetics_metrics.temperature_K != ft_metrics.temperature_K:
+        raise ValueError(
+            f"Temperature mismatch: kinetics at {kinetics_metrics.temperature_K} K "
+            f"but FT at {ft_metrics.temperature_K} K. Cannot combine predictions "
+            f"from different operating temperatures."
+        )
     
     swelling_risk, swelling_reasoning = classify_swelling_risk(kinetics_metrics, ft_metrics)
     embrittlement_risk, embr_reasoning = classify_embrittlement_risk(

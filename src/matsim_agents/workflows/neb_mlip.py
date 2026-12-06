@@ -137,10 +137,21 @@ class NebMlipConfig(_Model):
 
 
 def load_neb_mlip_config(path: str | Path) -> NebMlipConfig:
+    """Load NEB config and normalize MLIP and catalog paths."""
+    from matsim_agents.backends.mlip.config import parse_mlip_config
+    
     path = Path(path)
     config = NebMlipConfig.model_validate(load_yaml_mapping(path))
+    
+    # Resolve catalog path relative to config directory
     if config.catalog is not None and not config.catalog.is_absolute():
         config = config.model_copy(update={"catalog": (path.parent / config.catalog).resolve()})
+    
+    # Expand and resolve MLIP configuration relative to config directory
+    config = config.model_copy(
+        update={"mlip": parse_mlip_config(config.mlip, config_dir=path.parent)}
+    )
+    
     return config
 
 
@@ -418,6 +429,12 @@ def _run_one(
     label, pair, directory, settings, calculator, model_id, mlip, sampling_config_cls, sample
 ):
     initial_path, final_path = directory / "initial.extxyz", directory / "final.extxyz"
+    
+    # Clear stale NEB record before starting this attempt to avoid reusing failed barriers
+    record_path = directory / RECORD_NAME
+    if record_path.exists():
+        record_path.unlink()
+    
     ase_write(initial_path, pair.initial, format="extxyz")
     ase_write(final_path, pair.final, format="extxyz")
     transition = _refreshed(pair.transition, ase_read(initial_path), ase_read(final_path))

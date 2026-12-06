@@ -36,8 +36,19 @@ class NetworkReport(BaseModel):
     issues: tuple[str, ...]
 
 
-def validate_network(network: TransitionNetwork, initial_state_id: str) -> NetworkReport:
-    """Summarise evidence coverage and reachability from ``initial_state_id``."""
+def validate_network(
+    network: TransitionNetwork,
+    initial_state_id: str,
+    fallback_attempt_frequency_hz: float | None = None,
+) -> NetworkReport:
+    """Summarise evidence coverage and reachability from ``initial_state_id``.
+    
+    Args:
+        network: the transition network to validate
+        initial_state_id: the starting state for reachability analysis
+        fallback_attempt_frequency_hz: if set, exploratory KMC can proceed even without
+            explicit attempt frequencies on all events, using this fallback for missing ones.
+    """
     network.state(initial_state_id)
     events = network.events
     states = network.states
@@ -74,7 +85,11 @@ def validate_network(network: TransitionNetwork, initial_state_id: str) -> Netwo
     reachable_events = [e for e in events if e.source_id in seen]
     reach_qualified = all(e.qualification == "qualified" for e in reachable_events)
     reach_barriers = all(e.barrier_eV is not None for e in reachable_events)
-    reach_freq = all(e.attempt_frequency_hz is not None for e in reachable_events)
+    # Check frequency requirement: either explicit or covered by fallback
+    reach_freq = all(
+        e.attempt_frequency_hz is not None or fallback_attempt_frequency_hz is not None
+        for e in reachable_events
+    )
     runnable = bool(reachable_events)
 
     issues: list[str] = []

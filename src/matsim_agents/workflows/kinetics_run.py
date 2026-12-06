@@ -122,7 +122,8 @@ def build_network(config: BuildConfig, out: str | Path) -> tuple[Path, dict[str,
     used = 0
     for path, transition, result in loaded:
         try:
-            add_candidate_transition(network, transition)
+            # Stage the candidate transition; commit only after barrier attachment succeeds
+            events = add_candidate_transition(network, transition)
             attach_neb_result(
                 network,
                 transition,
@@ -133,6 +134,9 @@ def build_network(config: BuildConfig, out: str | Path) -> tuple[Path, dict[str,
             )
             used += 1
         except ValueError as exc:
+            # Attachment failed; remove the candidate transitions we just added
+            for event in events:
+                network.transitions = [t for t in network.transitions if t != event]
             skipped.append({"record": str(path), "reason": str(exc)})
     if used == 0:
         raise KineticsError(f"no record gave barrier evidence; skipped: {skipped}")
@@ -163,7 +167,11 @@ def _arrhenius(points: list[tuple[float, float]]) -> dict[str, float] | None:
 def run_kmc(config: KmcConfig, out_dir: str | Path) -> Path:
     network = read_network(config.network)
     initial = _resolve_initial(network, config.initial_state)
-    report = validate_network(network, initial)
+    report = validate_network(
+        network,
+        initial,
+        fallback_attempt_frequency_hz=config.fallback_attempt_frequency_hz,
+    )
     if config.require == "qualified" and not report.ready_for_qualified_kmc:
         raise KineticsError(
             "qualified KMC refused: the network lacks qualified evidence "

@@ -376,10 +376,13 @@ def _batch_loss_single_head_impl(
     f_loss = F.mse_loss(forces_pred / f_scale, batch.forces / f_scale)
     loss = e_w * e_loss + f_w * f_loss
     if use_stress:
+        mask = batch.stress_mask.view(num_graphs)
         cells = batch.cell.view(num_graphs, 3, 3).to(grads[1].dtype)
         volume = torch.linalg.det(cells).abs().view(num_graphs, 1, 1)
-        stress_pred = grads[1] / volume
-        mask = batch.stress_mask.view(num_graphs)
+        # Apply mask before division to avoid 0/0 NaN in backward pass on unlabelled frames
+        masked_volume = volume.clone()
+        masked_volume[~mask.view(-1, 1, 1)] = 1.0  # Safe denominator for masked-out frames
+        stress_pred = grads[1] / masked_volume
         target = batch.stress.view(num_graphs, 3, 3)
         loss = loss + s_w * F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
     return loss
@@ -745,6 +748,31 @@ def finetune_hydragnn_newhead(
         per_frame=energy_labels == "pretraining",
     )
     charge, spin = conditioning
+    
+    # Convert to graphs BEFORE adding supplement frames (to keep them train-only)
+    graphs = [
+        g
+        for g in (
+            _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
+            for a in frames
+        )
+        if g is not None
+    ]
+    
+    if validation_frames is not None:
+        train_graphs = graphs
+        val_graphs = [
+            g
+            for g in (
+                _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
+                for a in validation_frames
+            )
+            if g is not None
+        ]
+    else:
+        train_graphs, val_graphs = _split(graphs, val_fraction, seed)
+    
+    # Add supplement frames ONLY to training set, after split
     supplement_record = None
     if supplement_datasets:
         if energy_labels != "pretraining" or supplement_offsets is None:
@@ -763,7 +791,16 @@ def finetune_hydragnn_newhead(
             conditioning,
             repeat=supplement_repeat,
         )
-        frames = list(frames) + extra_frames
+        # Convert supplement frames to graphs and append only to training
+        supplement_graphs = [
+            g
+            for g in (
+                _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
+                for a in extra_frames
+            )
+            if g is not None
+        ]
+        train_graphs = train_graphs + supplement_graphs
         supplement_record = {
             "datasets": [
                 {"path": str(Path(p).resolve()), "sha256": sha256_file(p)}
@@ -902,25 +939,8 @@ def finetune_hydragnn_newhead(
         check_training_moments(
             [*frames, *(validation_frames or [])], magnetic_features, magnetic_induced_tolerance
         )
-    graphs = [
-        _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
-        for a in frames
-    ]
-    graphs = [g for g in graphs if g is not None]
-    if len(graphs) < 2:
-        raise ValueError(f"Only {len(graphs)} usable frames (need >=2 with energy+forces).")
-    if validation_frames is not None:
-        train_graphs = graphs
-        val_graphs = [
-            g
-            for g in (
-                _atoms_to_data(a, add_edges_pbc, param_dtype, charge, spin, magnetic=magnetic)
-                for a in validation_frames
-            )
-            if g is not None
-        ]
-    else:
-        train_graphs, val_graphs = _split(graphs, val_fraction, seed)
+    if len(train_graphs) < 2:
+        raise ValueError(f"Only {len(train_graphs)} usable frames (need >=2 with energy+forces).")
     log.info("Graphs: %d train / %d val", len(train_graphs), len(val_graphs))
 
     # Force/energy normalisation scales (train split only); 1.0 disables it.
