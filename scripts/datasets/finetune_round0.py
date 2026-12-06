@@ -11,9 +11,9 @@ x = 1/2 binary SQS in their magnetic ground state from 0-D) as the ``relax`` sub
 
 ``build`` writes into ``round-dir``:
 - ``structures.extxyz``: every training frame (pilot frames first, then 0a = A-D, then
-  0b = E-H), each with ``frame_id``, ``kpts`` "4 4 4" and, for spin-polarized frames, the
+  0b = E-H), each with ``frame_id``, ``kpts`` "6 6 6" and, for spin-polarized frames, the
   per-atom QE start ``qe_start_mag`` and ``atom_id``;
-- ``pilot-checks.extxyz``: the 6x6x6 k-point check frame (not a training frame);
+- ``pilot-checks.extxyz``: the 8x8x8 k-point check frame (not a training frame);
 - ``manifest.json``: frame_id -> set, family, formula, ordering, variant, magnetic state,
   counts, lattice constant, strain, rattle, seed, SQS result, structure fingerprint, plus the
   generator commit;
@@ -58,8 +58,10 @@ vs = _load("validation_sets")
 ROUND = 0
 MASTER_SEED = 20261205
 N_SITES = 54  # 3x3x3 conventional BCC
-KPTS = (4, 4, 4)
-CHECK_KPTS = (6, 6, 6)
+# k-points no coarser than 6x6x6 on the 54-site cell (owner decision 2026-12-05: on a six-element
+# SQS 4x4x4 was 16.6 meV/A from 8x8x8 in force, 6x6x6 4.1). The check frame is the 8x8x8 point.
+KPTS = (6, 6, 6)
+CHECK_KPTS = (8, 8, 8)
 ELEMENTS = ("W", "Ta", "Cr", "V", "Hf", "Mo")  # protocol order; also the formula order
 FORMULA_ORDER = (*ELEMENTS, "H", "He", "Re", "Os")
 MAGNETIC = "Cr"
@@ -522,7 +524,7 @@ def build_sets(r: Round):
 
 
 def pilot_ids():
-    """Round-0 frames run first (their results are reused) and the 6x6x6 check frame."""
+    """Round-0 frames run first (their results are reused) and the 8x8x8 check frame."""
     ids = []
     for m in ("nm", "fm", "afm"):
         ids += [
@@ -543,7 +545,7 @@ def pilot_ids():
     return ids
 
 
-CHECK_ID = "r0-bin-W27Mo27-sqs01-k666-nm"
+CHECK_ID = "r0-bin-W27Mo27-sqs01-k888-nm"
 
 
 def relax_targets():
@@ -594,7 +596,7 @@ def build(args) -> int:
     round_dir = Path(args.round_dir)
     r = Round(args.seed)
     build_sets(r)
-    # The 6x6x6 check frame: same geometry as the W27Mo27 SQS at V0, not for training.
+    # The 8x8x8 check frame: same geometry as the W27Mo27 SQS at V0, not for training.
     key = r.alloy({"W": 27, "Mo": 27}, "sqs", 1)
     ideal, a, info = r.structures[key]
     check = ideal.copy()
@@ -615,7 +617,7 @@ def build(args) -> int:
         "formula": formula(check.get_chemical_symbols()),
         "structure": key,
         **info,
-        "variant": "k666",
+        "variant": "k888",
         "mag": "nm",
         "kpts": list(CHECK_KPTS),
         "structure_sha256": nq.structure_fingerprint(check),

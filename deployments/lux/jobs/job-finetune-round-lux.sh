@@ -23,7 +23,7 @@
 # Environment: PSEUDO_DIR (required), SHARD_BASE=0 SHARD_TOTAL=<nodes>, STRUCTURES (default
 # <round_dir>/structures.extxyz), FRAMES_FILE (optional frame-id list), MODE=label|relax
 # (relax: set 0-I, scripts/datasets/finetune_round0.py relax), GPUS_PER_FRAME=1, GPU_THREADS=4,
-# QE_CHECKPOINT_MARGIN_SEC=900, ECUTWFC_RY=100 ECUTRHO_RY=1200 DEGAUSS_RY=0.01 CONV_THR_RY=1e-9.
+# QE_CHECKPOINT_MARGIN_SEC=900, ECUTWFC_RY=180 ECUTRHO_RY=2160 DEGAUSS_RY=0.01 CONV_THR_RY=1e-9.
 # The QE settings are those of job-near-eq-qe-lux.sh (the six alloy pseudopotentials only), except
 # electron_maxstep 300 (user, 2026-12-05: Cr54 AFM needed 118-150 of 200; conv_thr is unchanged).
 # =============================================================================
@@ -58,8 +58,8 @@ pseudo_dir: ${PSEUDO_DIR}
 pseudopotentials:
 $(for el in W Ta Mo Cr Hf; do echo "  ${el}: ${el}.pbe-spn-kjpaw_psl.1.0.0.UPF"; done)
   V: V.pbe-spnl-kjpaw_psl.1.0.0.UPF
-ecutwfc_ry: ${ECUTWFC_RY:-100.0}
-ecutrho_ry: ${ECUTRHO_RY:-1200.0}
+ecutwfc_ry: ${ECUTWFC_RY:-180.0}
+ecutrho_ry: ${ECUTRHO_RY:-2160.0}
 occupations: smearing
 smearing: mv
 degauss_ry: ${DEGAUSS_RY:-0.01}
