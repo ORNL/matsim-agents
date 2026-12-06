@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
-from matsim_agents.science.structures.composition import apportion_composition
+from matsim_agents.science.structures.composition import apportion_composition, normalize_target
 
 # A six-element target with power-of-two denominators (exact on 128 and 1024 sites, not on 16,
 # 54, 250, 432). The test data only; generic code carries no composition.
@@ -104,3 +104,11 @@ def test_1024_campaign_composition_unchanged():
     assert parent["conventional_repeats"] == [8, 8, 8]
     assert parent["composition"] == dict(apportion_composition(TARGET, 1024).counts)
     assert cfg["numerical_qualification"]["prohibit_smaller_cell_substitution"] is True
+
+
+def test_float_residual_goes_on_the_largest_fraction():
+    # sums to 1 + 5e-10 (within tolerance); Zr sorts last and is smaller than the residual
+    target = normalize_target({"Mo": 1.0000000004, "Zr": 1e-10})
+    assert sum(target.values()) == 1
+    assert target["Zr"] == Fraction("1e-10")
+    assert target["Mo"] == 1 - Fraction("1e-10")

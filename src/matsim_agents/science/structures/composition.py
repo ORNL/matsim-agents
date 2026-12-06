@@ -133,9 +133,14 @@ def normalize_target(fractions: Mapping[str, object]) -> dict[str, Fraction]:
     total = sum(target.values())
     if abs(float(total) - 1.0) > FRACTION_SUM_TOLERANCE:
         raise ValueError(f"fractions sum to {float(total)!r}, not 1")
-    if total != 1:  # float input within tolerance: put the residual on the last symbol exactly
-        last = sorted(target)[-1]
-        target[last] += 1 - total
+    if total != 1:
+        # Float input within tolerance: the residual goes on the largest fraction (ties: the
+        # first symbol). That fraction is at least 1/len(target), so it stays positive; putting
+        # the residual on a trace element could push it to zero or below.
+        largest = min(target, key=lambda sym: (-target[sym], sym))
+        target[largest] += 1 - total
+        if target[largest] <= 0:
+            raise ValueError(f"fractions sum to {float(total)!r}, not 1")
     return dict(sorted(target.items()))
 
 
