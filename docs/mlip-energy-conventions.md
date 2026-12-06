@@ -261,7 +261,13 @@ are taken as vectors along `z`.
   `nonmagnetic`, `ferromagnetic` and `antiferromagnetic` (opposite moments on
   the two sublattices of the neighbour graph cut at `nn_cutoff_A`). A geometry
   with no antiferromagnetic order is labelled in its other states, and the
-  candidate metadata records what is missing. The expansion runs after
+  candidate metadata records what is missing. `dlm_patterns: n` (default 0)
+  adds n disordered-local-moment labels per geometry with at least two
+  magnetic sites: distinct random up/down patterns at the survey moment sizes,
+  half up and half down, seeded by `survey.seed` and the candidate id (ids
+  `<candidate>-dlm-<fingerprint>`, metadata `magnetic_dlm`). n is the user's
+  choice from the DFT budget: each such geometry costs n more labels. The
+  geometries and compositions are those the loop selects; DLM adds no cells. The expansion runs after
   any `candidate_expander` and counts against `loop.max_dft_calculations`:
   geometries are kept whole, in selection order, while their states fit the
   remaining budget, and the loop ends when no selected geometry fits.

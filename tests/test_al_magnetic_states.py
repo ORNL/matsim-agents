@@ -388,3 +388,50 @@ def test_polarization_only_configuration_checks_signs():
     atoms.set_initial_magnetic_moments([2.0, -1.0, np.nan, 0.0])
     with pytest.raises(MagneticMomentsError, match="finite"):
         config.check_site_moments(atoms)
+
+
+def _cr_alloy(n_cr=16):
+    atoms = bulk("W", "bcc", a=A, cubic=True).repeat((3, 3, 3))  # 54 sites
+    symbols = atoms.get_chemical_symbols()
+    for i in range(0, 3 * n_cr, 3):
+        symbols[i] = "Cr"
+    atoms.set_chemical_symbols(symbols)
+    return atoms
+
+
+def _dlm_cfg(n):
+    return ALMagnetismConfig(
+        survey=SURVEY, states=ALL_STATES, nn_cutoff_A=bcc_nn_cutoff(A), dlm_patterns=n
+    )
+
+
+def test_dlm_patterns_add_seeded_random_sign_labels():
+    out = expand_magnetic_states([Candidate(candidate_id="c0", atoms=_cr_alloy())], _dlm_cfg(5))
+    dlm = [c for c in out if c.metadata["magnetic_dlm"]]
+    assert len(out) == 3 + 5 and len(dlm) == 5
+    assert all(c.candidate_id.startswith("c0-dlm-") for c in dlm)
+    cr = np.array(_cr_alloy().get_chemical_symbols()) == "Cr"
+    patterns = []
+    for c in dlm:
+        m = c.atoms.get_initial_magnetic_moments()
+        assert np.all(m[~cr] == 0) and np.allclose(np.abs(m[cr]), 1.0)
+        assert m[cr].sum() == 0  # half up, half down
+        qe = c.magnetic_config.qe_starting_magnetization
+        assert np.allclose(np.abs(np.asarray(qe)[cr]), 0.1)  # QE gets the signed start
+        assert c.metadata["magnetic_parent_candidate_id"] == "c0"  # budgeted with its geometry
+        patterns.append(tuple(np.sign(m[cr])))
+    assert len(set(patterns)) == 5
+    again = expand_magnetic_states([Candidate(candidate_id="c0", atoms=_cr_alloy())], _dlm_cfg(5))
+    assert [c.candidate_id for c in again] == [c.candidate_id for c in out]  # resumable
+    other = expand_magnetic_states([Candidate(candidate_id="c1", atoms=_cr_alloy())], _dlm_cfg(5))
+    assert {c.candidate_id[3:] for c in other} != {c.candidate_id[3:] for c in out}
+
+
+def test_dlm_patterns_skip_cells_without_two_magnetic_sites():
+    cfg = _dlm_cfg(4)
+    single = expand_magnetic_states([Candidate(candidate_id="s", atoms=_cr_alloy(1))], cfg)
+    assert not any(c.metadata["magnetic_dlm"] for c in single)
+    plain = expand_magnetic_states([Candidate(candidate_id="w", atoms=_cr_alloy(0))], cfg)
+    assert [c.metadata["magnetic_state"] for c in plain] == ["nonmagnetic"]
+    with pytest.raises(ValidationError):
+        _dlm_cfg(-1)

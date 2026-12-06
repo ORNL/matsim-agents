@@ -801,7 +801,10 @@ the energy over the directions is not defined for it.
 Open points (**not set**): the re-draw interval of the disordered runs, and the temperature at
 which an alloy switches from ordered to disordered. Alloying lowers T_N, and no alloy T_N of this
 element set has been measured here. Only 0-H (60 calcs) trains random-sign states, so sizes
-predicted in disordered runs are the least tested. Sample those frames with a higher quota in
+predicted in disordered runs are the least tested. From round 1 the AL label expansion can add
+disordered-local-moment labels to every Cr-bearing geometry it selects
+(`ALConfig.magnetism.dlm_patterns`, the number of seeded random-sign patterns per geometry; set
+by the user from the DFT budget, approved 2026-12-06). Sample those frames with a higher quota in
 round 1. Not implemented yet: the MD driver does not re-draw signs.
 
 ### Round 2: campaign-like active learning and the final gate
