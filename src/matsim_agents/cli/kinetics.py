@@ -76,7 +76,9 @@ def write_yields_command(
     ),
     out: Path = typer.Option(..., "--out", help="Yields JSON for build-sources."),
     observable: list[str] = typer.Option(
-        None, "--observable", help="Observable to write (repeatable); all by default."
+        None,
+        "--observable",
+        help="vacancies or interstitials (repeatable); both, where present, by default.",
     ),
 ):
     """Write the build-sources yields file from cascade yields, with the spectrum identity."""

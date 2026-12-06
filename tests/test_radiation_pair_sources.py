@@ -1493,9 +1493,60 @@ def test_write_yields_feeds_build_sources_and_checks_the_spectrum(tmp_path, pair
         run_build_sources(other, yields, config_file, tmp_path / "o2.json")
     with pytest.raises(BuildSourcesError, match="not the spectrum the cascades sampled"):
         write_yield_tables(report_file, spectrum_file, tmp_path / "y2.json")
-    with pytest.raises(BuildSourcesError, match="not in the report"):
+    with pytest.raises(BuildSourcesError, match="cannot be mapped"):
         write_yield_tables(report_file, cascade_spectrum, tmp_path / "y3.json", ["clusters"])
     report["pka_source"]["channel"] = "elastic"
     report_file.write_text(json.dumps(report))
     with pytest.raises(BuildSourcesError, match="reaction_products"):
         write_yield_tables(report_file, cascade_spectrum, tmp_path / "y4.json")
+
+
+def test_write_yields_keeps_only_mappable_observables_and_yield_entry_bins(tmp_path, pair_data):
+    import copy
+
+    from matsim_agents.workflows.radiation.build_sources import (
+        BuildSourcesError,
+        load_yields,
+        write_yield_tables,
+    )
+
+    _, records, original, _, _, _ = pair_data
+    zeroed = _labelled_with_zero_rate_helium(original)
+    cascade_spectrum = tmp_path / "cascade-spectrum.json"
+    cascade_spectrum.write_text(
+        integ.DisplacementSpectrum(channel="reaction_products", spectrum=zeroed).model_dump_json()
+    )
+    sources = build_cascade_sources(
+        zeroed, records, _interstitial_only_spec(), temperature_K=300, cascade_provenance="c"
+    )
+    # as if the cascades had sampled the emitted helium (entry 1) and counted Frenkel pairs
+    vac = sources["observables"]["vacancies"]
+    helium_bin = {**copy.deepcopy(vac["yield_bins"][0]), "spectrum_index": 1}
+    vac["yield_bins"].append(helium_bin)
+    sources["observables"]["frenkel_pairs"] = copy.deepcopy(vac)
+    report = {
+        "execution_fingerprint": "f",
+        "pka_source": {
+            "type": "spectrum",
+            "sha256": sha256_file(cascade_spectrum),
+            "channel": "reaction_products",
+        },
+        "cascade_sources": sources,
+    }
+    report_file = tmp_path / "report.json"
+    report_file.write_text(json.dumps(report))
+
+    out = write_yield_tables(report_file, cascade_spectrum, tmp_path / "y.json")
+    doc = json.loads(out.read_text())
+    assert "frenkel_pairs" not in {t["defect_class"] for t in doc["tables"]}
+    assert doc["bins_not_routed_to_yields"]["vacancies"] == 1
+    tables, _ = load_yields(out)
+    vacancies = next(t for t in tables if t.defect_class == "vacancies")
+    assert {b.spectrum_index for b in vacancies.bins} == {0}
+
+    with pytest.raises(BuildSourcesError, match="cannot be mapped"):
+        write_yield_tables(report_file, cascade_spectrum, tmp_path / "y2.json", ["frenkel_pairs"])
+    vac["yield_bins"] = [helium_bin]
+    report_file.write_text(json.dumps(report))
+    with pytest.raises(BuildSourcesError, match="no yield bins"):
+        write_yield_tables(report_file, cascade_spectrum, tmp_path / "y3.json", ["vacancies"])

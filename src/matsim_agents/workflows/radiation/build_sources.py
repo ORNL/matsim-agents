@@ -59,6 +59,7 @@ from matsim_agents.science.defects.source_terms import (
 from matsim_agents.science.irradiation.contracts import RATE_BASIS_PER_ATOM_PER_S, PKASpectrum
 from matsim_agents.science.kinetics.cluster_dynamics import SourceTerm
 from matsim_agents.workflows.radiation.source_terms import (
+    UNIT_DEFECT_STATES,
     ClusterSourceSpec,
     check_species_mappings,
     check_unit_defect_mapping,
@@ -422,9 +423,12 @@ def write_yield_tables(
 
     ``report_file`` is the ``report.json`` of the integrated cascade run and ``spectrum_file``
     the displacement-spectrum file it sampled (its SHA-256 must equal the report's
-    ``pka_source.sha256``). One table is written per observable of ``cascade_sources``
-    (``vacancies``, ``interstitials``, ``frenkel_pairs``; all by default), with the bins exactly as
-    the report gives them. The file records the spectrum's ``yield_spectrum_identity``.
+    ``pka_source.sha256``). One table is written per defect-count observable of
+    ``cascade_sources`` that build-sources can map (``vacancies``, ``interstitials``; both, where
+    present, by default). Frenkel-pair counts are refused: they do not identify a cluster state.
+    Only bins of entries routed to the yield lookup (displacement recoils and host daughters) are
+    written, with their spectrum indices unchanged; the number left out is recorded. The file
+    records the spectrum's ``yield_spectrum_identity``.
     """
     report = json.loads(report_file.read_text())
     pka = report.get("pka_source") or {}
@@ -455,17 +459,36 @@ def write_yield_tables(
                 f"cascade_sources has no {key!r}; the report predates write-yields support"
             )
     available = sources["observables"]
-    chosen = list(available) if observables is None else observables
+    if observables is None:
+        chosen = [name for name in available if name in UNIT_DEFECT_STATES]
+    else:
+        chosen = list(observables)
+        unsupported = [name for name in chosen if name not in UNIT_DEFECT_STATES]
+        if unsupported:
+            raise BuildSourcesError(
+                f"observables {unsupported} cannot be mapped by build-sources "
+                f"(supported: {sorted(UNIT_DEFECT_STATES)})"
+            )
     missing = [name for name in chosen if name not in available]
     if missing or not chosen:
         raise BuildSourcesError(
             f"observables {missing or chosen} not in the report (available: {sorted(available)})"
         )
-    tables = []
+    host = set(spectrum.scenario.composition)
+    tables, dropped = [], {}
     for name in chosen:
         bins = available[name]["yield_bins"]
         if any(b.get("spectrum_index") is None for b in bins):
             raise BuildSourcesError(f"{name} yield bins are not indexed to spectrum entries")
+        if any(not 0 <= b["spectrum_index"] < len(spectrum.spectra) for b in bins):
+            raise BuildSourcesError(f"{name} yield bins index entries outside the spectrum")
+        kept = [b for b in bins if _is_yield_entry(spectrum.spectra[b["spectrum_index"]], host)]
+        if not kept:
+            raise BuildSourcesError(
+                f"{name} has no yield bins for displacement or host-daughter entries"
+            )
+        dropped[name] = len(bins) - len(kept)
+        bins = kept
         tables.append(
             {
                 "defect_class": name,
@@ -484,6 +507,7 @@ def write_yield_tables(
             "cascade_spectrum": {"path": str(spectrum_file), "sha256": digest},
         },
         "execution_fingerprint": report.get("execution_fingerprint"),
+        "bins_not_routed_to_yields": dropped,
         "tables": tables,
     }
     load_yield_tables(out, result)  # the written file must load

@@ -164,8 +164,13 @@ Write the yields file from the integrated cascade run (channel `reaction_product
 
 - `CASCADE_SPECTRUM.json` is the displacement-spectrum file the run sampled. Its SHA-256 must equal the report's
   `pka_source.sha256`.
-- One table is written per observable of `cascade_sources.observables` (all by default), with the report's yield
-  bins unchanged. `material`, `temperature_K` and `cascade_provenance` come from the report.
+- One table is written per observable build-sources can map: `vacancies` and `interstitials` (both, where the
+  report has them, by default). `frenkel_pairs` is refused, because a pair count does not identify a cluster state.
+- Only the bins of entries routed to the yield lookup (displacement recoils and host daughters) are written, with
+  their spectrum indices unchanged. Bins of emitted light ions and non-host daughters, present when the cascades
+  sampled the full labelled spectrum, are left out; `bins_not_routed_to_yields` records how many per table. An
+  observable with no remaining bins is refused.
+- `material`, `temperature_K` and `cascade_provenance` come from the report.
 
 Zero-rate entries. A spectrum entry with zero total rate is never sampled. It therefore counts as absent in these
 places:
