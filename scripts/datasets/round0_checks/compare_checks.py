@@ -111,5 +111,23 @@ for deg, sets in (("0.005", ("smear0005", "smear0005-cr54")), ("0.020", ("smear0
             ref = load(C / "ecut100" / "runs" / fid) or load(C / "kpts" / "runs" / fid)
             out["smearing"][f"{deg} {fid}"] = diff(r, ref) if r and ref else None
 
+# Batch 3 (build_checks3.py): Cr54 starting magnetization 0.05 and 0.30 against 0.10 from the same
+# commit; the 0.10 run is also compared with the batch-1 run (kpts/, electron_maxstep 200).
+out["startmag"] = {}
+for fid in runs("startmag010"):
+    ref = load(C / "startmag010" / "runs" / fid)
+    row = {s: (diff(load(C / f"startmag{s}" / "runs" / fid), ref)
+               if ref and load(C / f"startmag{s}" / "runs" / fid) else None) for s in ("005", "030")}
+    for s in ("005", "010", "030"):
+        r = load(C / f"startmag{s}" / "runs" / fid)
+        if r:
+            m = np.asarray(r["magmoms_muB"])
+            row[f"{s}_final"] = {"state": r.get("magnetic_state"), "abs_mean_muB": float(np.abs(m).mean()),
+                                 "total_muB": float(m.sum())}
+    old = load(C / "kpts" / "runs" / fid.replace("-rat03-", "-rat03-k444-"))
+    if fid.endswith("rat03-afm"):
+        row["010_vs_batch1"] = diff(ref, old) if ref and old else None
+    out["startmag"][fid] = row
+
 (C / "compare.json").write_text(json.dumps(out, indent=1) + "\n")
 print(json.dumps(out, indent=1))

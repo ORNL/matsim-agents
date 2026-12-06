@@ -506,6 +506,36 @@ sampling of a 54-site cell at 4×4×4.
   - the six-element SQS at 180/2160, to be added only if its 140/1680 force differences are
     large.
 
+**Batch 3: Cr starting-magnetization sensitivity (submitted 2026-12-05 19:02 EST).**
+
+QE `starting_magnetization` is a fraction of the valence charge. For Cr (z_valence 14) the
+round-0 value ±0.10 is about 1.4 μB per site, already above the converged commensurate AFM
+moment (about 0.9 μB). Labels are classified by their final moments, so the check is whether the
+final state depends on the starting magnitude. The user asked for 0.05 (about 0.7 μB) and 0.30
+(about 4.2 μB, near the largest physically possible moment).
+
+| Set | Frames | Starting magnetization | Jobs (l1, continuation) |
+|---|---|---|---|
+| `startmag005/` | Cr54 bcc eq and rat03, FM and AFM, at 4×4×4 | ±0.05 | 463383, 463384 |
+| `startmag010/` | the same four | ±0.10 (reference) | 463385, 463386 |
+| `startmag030/` | the same four | ±0.30 | 463387, 463388 |
+
+- Scripts: `build_checks3.py` and `submit-checks3.sh`. The positions, cells and frame ids are
+  those of `round-0/structures.extxyz`. Only the `qe_start_mag` array is rescaled, with its
+  signs (FM all +, AFM the round-0 pattern) kept. `checks3.json` records the fingerprints.
+- Run from worktree `matsim-agents-checks3`, detached at 71ce33d5 (electron_maxstep 300). The
+  QE code and settings are otherwise those of batches 1–2: 100/1200, degauss 0.010, conv_thr
+  1e-9.
+- The ±0.10 runs are repeated from this commit, so all three magnitudes share one SCF limit.
+  The batch-1 result for rat03 AFM (`kpts/`, maxstep 200) is compared with it as a
+  cross-check (`010_vs_batch1`); the two should agree to the SCF tolerance.
+- Each set uses 4 nodes, one frame per node on 8 GPUs; the batch-1 Cr54 AFM frame took 59 min.
+- `compare_checks.py` reports, in `startmag`, 0.05 and 0.30 against 0.10 for energy, forces,
+  stress and moments, plus each run's final magnetic state, mean |m| and total moment.
+- If a magnitude reaches a different final state (for example FM collapsing to NM, or a
+  lower-energy state), that result goes to the owner. The round-0 starting values are not
+  changed without approval.
+
 **Settings that differ from the 2026-12-05 DFT implementation directive.**
 - The directive gives provisional values of `conv_thr` 1e-7, `mixing_beta` 0.1 and
   `electron_maxstep` 150.
@@ -756,3 +786,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | Cutoff check, element cells done (462923 timed out, continued by 462998): 140/1680 − 100/1200 = −1.1 to −5.4 meV/atom, spread 4.3 meV/atom, stress up to 0.18 GPa. Alloy frames and the k-point result pending. User: "we cannot compromise the accuracy", so tolerances are not relaxed; if confirmed, the cutoff is raised, to a value chosen from a scan against a denser reference |
 | 2026-12-05 | SCF limit raised to electron_maxstep 300 in `job-finetune-round-lux.sh` (user); conv_thr 1e-9 Ry unchanged. Changes the QE settings fingerprint, so round 0 is labelled afresh at the resubmission. Smoke tests are tests: not re-run, not labels |
 | 2026-12-05 | Batch 2 submitted (user: "get them done and submitted immediately"): 180/2160 element cells and W27Mo27 (463341–463344); smearing 0.005/0.020 Ry on the element cells and Cr54 AFM (463345–463352) |
+| 2026-12-05 | Batch 3 submitted (user request): Cr54 starting magnetization ±0.05, ±0.10 (reference) and ±0.30 on bcc eq and rat03, FM and AFM, 4×4×4, 100/1200, from worktree `matsim-agents-checks3` (71ce33d5, maxstep 300); jobs 463383–463388 |
