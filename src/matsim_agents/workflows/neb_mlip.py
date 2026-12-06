@@ -471,6 +471,8 @@ def _run_one(
     label, pair, directory, settings, calculator, model_id, mlip, sampling_config_cls, sample
 ):
     initial_path, final_path = directory / "initial.extxyz", directory / "final.extxyz"
+    # A failed re-run must not leave the previous attempt's record to be read as its result.
+    (directory / RECORD_NAME).unlink(missing_ok=True)
     ase_write(initial_path, pair.initial, format="extxyz")
     ase_write(final_path, pair.final, format="extxyz")
     transition = _refreshed(pair.transition, ase_read(initial_path), ase_read(final_path))

@@ -35,6 +35,9 @@ cd "${REPO}"
 INIT=${NODEHEAD_INIT:?set NODEHEAD_INIT to the model logdir to continue}
 SUBSET=${NODEHEAD_SUBSET:?set NODEHEAD_SUBSET to the hydragnn_adios_subset output directory}
 OUT=${NODEHEAD_OUT:?set NODEHEAD_OUT}
+# The eval configs are written below OUT, so a relative logdir would resolve against them.
+mkdir -p "${OUT}"
+INIT="$(cd "${INIT}" && pwd)"; SUBSET="$(cd "${SUBSET}" && pwd)"; OUT="$(cd "${OUT}" && pwd)"
 VARIANTS=${NODEHEAD_VARIANTS-}
 CRYSTALS=${NODEHEAD_EVAL_CRYSTALS:?set NODEHEAD_EVAL_CRYSTALS, e.g. \"W:bcc:3.184\"}
 SUPPLEMENT=${NODEHEAD_SUPPLEMENT:-}

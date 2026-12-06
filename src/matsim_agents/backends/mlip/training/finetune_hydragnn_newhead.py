@@ -433,8 +433,11 @@ def _batch_loss_single_head_impl(
     if use_stress:
         cells = batch.cell.view(num_graphs, 3, 3).to(grads[1].dtype)
         volume = torch.linalg.det(cells).abs().view(num_graphs, 1, 1)
-        stress_pred = grads[1] / volume
         mask = batch.stress_mask.view(num_graphs)
+        # Unlabelled (non-periodic) frames have a zero cell: dividing by their volume gives 0/0 and
+        # a NaN gradient even though the loss selects them out, so give them a unit volume.
+        volume = torch.where(mask.view(-1, 1, 1), volume, torch.ones_like(volume))
+        stress_pred = grads[1] / volume
         target = batch.stress.view(num_graphs, 3, 3)
         loss = loss + s_w * F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
     if m_loss is not None:
