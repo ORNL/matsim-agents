@@ -45,6 +45,11 @@ What this module adds:
   same job, when pw.x stopped at that cap.
 - ``finish`` runs after each launch and records the segment: ``stopped`` or ``timeout``
   (resumable from saved state), ``done`` or ``failed``.
+- ``begin_phase`` replaces the recorded input by a new one for the same structure (the SCF
+  mixing fallback, :mod:`matsim_agents.backends.dft.qe_scf_fallback`). Segments of an earlier
+  phase are never resumed with ``restart_mode='restart'``: their SCF history belongs to another
+  input. The first launch of a phase with ``reuse_density`` starts from the charge density the
+  last launch saved (``startingpot='file'``, ``restart_mode='from_scratch'``).
 
 ``neb.x`` is not handled here: its driver does not act on ``max_seconds``. NEB restarts are the
 explicit stages of :mod:`matsim_agents.backends.dft.qe_neb_stages`.
@@ -131,6 +136,7 @@ class SegmentPlan:
     started: float
     capped: bool = False  # max_seconds came from cfg.segment_sec, not from the time left
     source_text: str = ""  # the input as the caller wrote it, before the managed keys
+    reuse_density: bool = False  # started from the saved charge density of an earlier phase
 
 
 def _now_iso() -> str:
@@ -279,6 +285,33 @@ def _restart_dir(work_dir: Path, control: Mapping[str, Any]) -> Path:
     return (outdir if outdir.is_absolute() else work_dir / outdir) / f"{prefix}.save"
 
 
+def saved_density(work_dir: str | os.PathLike, input_text: str) -> bool:
+    """True when the save directory of ``input_text`` (run in ``work_dir``) holds a density."""
+    save = _restart_dir(Path(work_dir).resolve(), _namelists(input_text).get("control", {}))
+    return (save / "data-file-schema.xml").is_file() and any(save.glob("charge-density.*"))
+
+
+def set_keys(text: str, name: str, entries: Mapping[str, str]) -> str:
+    """Set ``entries`` in namelist ``&name``, replacing any assignment of the same keys."""
+    span = _block_span(text, name)
+    if span is not None and entries:
+        start, close = span
+        body = text[start:close]
+        for key in entries:
+            body = re.sub(
+                rf"""(?i)(?<![\w(]){re.escape(key)}\s*=\s*('[^']*'|"[^"]*"|[^,\s/!]+)[ \t]*,?""",
+                "",
+                body,
+            )
+        body = re.sub(r"(?m)^[ \t]*\n", "", body)
+        text = text[:start] + body + text[close:]
+    out = _set_keys(text, name, entries)
+    got = _namelists(out).get(name.lower(), {})
+    if any(key.lower() not in got for key in entries):
+        raise CheckpointError(f"could not set {sorted(entries)} in &{name.upper()}")
+    return out
+
+
 # ----- segment bookkeeping -----------------------------------------------------------------
 
 
@@ -322,12 +355,17 @@ def prepare(
     segments = list(state["segments"]) if state else []
     if len(segments) >= cfg.max_segments:
         raise CheckpointError(f"{work}: {len(segments)} segments used (max_segments)")
+    phase = state["phases"][-1] if state and state.get("phases") else None
+    current = [s for s in segments if s["segment"] >= (phase["first_segment"] if phase else 1)]
 
-    restart = False
-    if segments and segments[-1]["status"] in ("stopped", "timeout", "running"):
+    restart = reuse = False
+    if current and current[-1]["status"] in ("stopped", "timeout", "running"):
         # "timeout" (the process timeout fired) and "running" left behind (the process was
         # killed) restart only from saved state.
         restart = (_restart_dir(work, lists.get("control", {})) / "data-file-schema.xml").is_file()
+    elif phase is not None and phase.get("reuse_density"):
+        # A new phase, or one whose last launch ended: start from the last saved density.
+        reuse = saved_density(work, text)
 
     left = _time_left(cfg, timeout_sec, now=now, environ=environ)
     if left is not None and left < cfg.min_seconds:
@@ -346,33 +384,86 @@ def prepare(
     if restart:
         control["restart_mode"] = "'restart'"
         electrons.update(startingwfc="'file'", startingpot="'file'")
+    elif reuse:
+        # The wavefunctions are not reused: they may come from another parallel layout.
+        electrons["startingpot"] = "'file'"
     rendered = _set_keys(_set_keys(text, "control", control), "electrons", electrons)
     inp.write_text(rendered)
 
-    segments.append(
+    record = {
+        "segment": index,
+        "restart": restart,
+        "max_seconds": seconds,
+        "capped": capped,
+        "started": _now_iso(),
+        "status": "running",
+        "input_sha256_as_run": hashlib.sha256(rendered.encode()).hexdigest(),
+    }
+    if reuse:
+        record["reuse_density"] = True
+    segments.append(record)
+    new_state = {
+        "schema": SCHEMA,
+        "input_sha256": sha,
+        "input_file": inp.name,
+        "stdout": stdout_name,
+        "segments": segments,
+    }
+    if state and state.get("phases"):
+        new_state["phases"] = state["phases"]
+    _save_state(work, new_state)
+    return SegmentPlan(
+        work, inp, stdout_name, index, restart, seconds or 0, sha, time.time(), capped, text, reuse
+    )
+
+
+def current_phase(work_dir: str | os.PathLike) -> dict[str, Any] | None:
+    """The phase record ``begin_phase`` wrote last, or None while the first input is in use."""
+    state = load_state(work_dir)
+    return state["phases"][-1] if state and state.get("phases") else None
+
+
+def begin_phase(
+    work_dir: str | os.PathLike,
+    input_path: str | os.PathLike,
+    name: str,
+    *,
+    reason: str,
+    reuse_density: bool,
+) -> None:
+    """Record the input now at ``input_path`` as the run's input from the next segment on.
+
+    ``input_path`` must hold the input as the caller rendered it. The next ``prepare`` does not
+    resume the earlier phase's SCF; with ``reuse_density`` it starts from its saved density.
+    """
+    work = Path(work_dir).resolve()
+    inp = Path(input_path)
+    sha = hashlib.sha256(inp.read_text().encode()).hexdigest()
+    state = load_state(work) or {
+        "schema": SCHEMA,
+        "input_sha256": sha,
+        "input_file": inp.name,
+        "stdout": "pw.out",
+        "segments": [],
+    }
+    phases = list(state.get("phases") or [])
+    if not phases and state["segments"]:
+        phases.append(
+            {"name": "primary", "input_sha256": state["input_sha256"], "first_segment": 1}
+        )
+    phases.append(
         {
-            "segment": index,
-            "restart": restart,
-            "max_seconds": seconds,
-            "capped": capped,
+            "name": name,
+            "input_sha256": sha,
+            "first_segment": len(state["segments"]) + 1,
+            "reason": reason,
+            "reuse_density": bool(reuse_density),
             "started": _now_iso(),
-            "status": "running",
-            "input_sha256_as_run": hashlib.sha256(rendered.encode()).hexdigest(),
         }
     )
-    _save_state(
-        work,
-        {
-            "schema": SCHEMA,
-            "input_sha256": sha,
-            "input_file": inp.name,
-            "stdout": stdout_name,
-            "segments": segments,
-        },
-    )
-    return SegmentPlan(
-        work, inp, stdout_name, index, restart, seconds or 0, sha, time.time(), capped, text
-    )
+    state["phases"] = phases
+    state["input_sha256"] = sha
+    _save_state(work, state)
 
 
 def finish(
@@ -440,7 +531,13 @@ def relaunch_in_place(plan: SegmentPlan, status: str) -> bool:
 
 def status_note(plan: SegmentPlan, status: str) -> str:
     """One line for a result's notes."""
-    how = "restart" if plan.restart else "from scratch"
+    how = (
+        "restart"
+        if plan.restart
+        else "from the saved density"
+        if plan.reuse_density
+        else "from scratch"
+    )
     tail = "; rerun the same input to resume" if status in ("stopped", "timeout") else ""
     return (
         f"checkpoint segment {plan.segment} ({how}, max_seconds {plan.max_seconds}): {status}{tail}"

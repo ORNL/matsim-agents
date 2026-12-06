@@ -230,9 +230,19 @@ def kmesh(atoms, spacing):
 
 
 # QE settings that do not change the result: the binary (CPU or GPU build), its wrapper, the
-# timeout and the checkpoint/restart policy (a resumed SCF reaches the same conv_thr). ``kpts``
-# is per frame and part of the structure fingerprint instead.
-_NON_PHYSICS_QE_FIELDS = {"pw_bin", "pw_wrapper", "timeout_sec", "kpts", "checkpoint"}
+# timeout, the checkpoint/restart policy (a resumed SCF reaches the same conv_thr), the FM-collapse
+# watch and the SCF mixing fallback (mixing changes the path to the SCF solution, not its
+# conv_thr; backends/dft/qe_scf_fallback.py). ``kpts`` is per frame and part of the structure
+# fingerprint instead.
+_NON_PHYSICS_QE_FIELDS = {
+    "pw_bin",
+    "pw_wrapper",
+    "timeout_sec",
+    "kpts",
+    "checkpoint",
+    "fm_collapse",
+    "scf_fallback",
+}
 
 
 def _frame_kpts(f) -> tuple[int, int, int]:
@@ -468,6 +478,7 @@ def label(args) -> int:
             "kpts": list(kpts),
             "wall_time_sec": res.wall_time_sec,
             "notes": res.notes,
+            "scf_fallback": res.scf_fallback,
         }
         atomic_write_text(wd / "result.json", json.dumps(rec, indent=1) + "\n")
         print(f"[label] {fid} converged={res.converged} t={res.wall_time_sec:.0f}s", flush=True)
