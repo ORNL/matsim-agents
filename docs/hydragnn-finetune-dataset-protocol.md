@@ -593,8 +593,9 @@ and 463387 (0.05 and 0.30) were still running, and only rat03 FM was missing fro
 - 0.020 Ry is ruled out on energy, stress and forces.
 - Between 0.005 and 0.010, energy agrees within 1 meV/atom. Two values exceed the tolerances: the
   V₂ stress (0.15 GPa against 0.1) and the Cr54 force (12.4 meV/Å max against 5).
-- These runs use coarser k sampling than production: n·L is 38 Å for the 2-atom cells and about
-  50 Å for Cr54, against 56.9 Å for the production 54-atom 6×6×6 mesh. At a fixed mesh, the difference between two smearings includes k-sampling error
+- These runs are not at production k-points: the 2-atom cells used 12×12×12 and Cr54 used
+  4×4×4, while every 54-atom production frame uses 6×6×6. At a fixed mesh, the difference
+  between two smearings includes k-sampling error
   that the larger smearing hides. These numbers therefore do not measure the smearing error at
   the production meshes.
 - MV 0.010 Ry is the owner's decision and is used by round 0. No smearing check at production
@@ -604,17 +605,19 @@ and 463387 (0.05 and 0.30) were still running, and only rat03 FM was missing fro
 
 *Starting magnetization* (Cr54, 4×4×4, 100/1200; ±0.05 and ±0.30 against ±0.10):
 - On bcc eq AFM, bcc eq FM and rat03 AFM, ΔE is 0.00 meV/atom, ΔF max ≤ 0.19 meV/Å and ΔM ≤
-  0.0003 µB. The final state does not depend on the starting magnitude.
+  0.0004 µB. The final state does not depend on the starting magnitude.
 - AFM converges to a mean |m| of 0.904 µB (eq) and 0.801 µB (rat03), with a total moment ≤
   0.03 µB.
-- Every FM start collapses to a nonmagnetic solution, with mean |m| ≤ 0.0004 µB. The result
+- Every FM start that converged (bcc eq FM at ±0.05, ±0.10 and ±0.30; rat03 FM at ±0.10) ended
+  in a nonmagnetic solution, with mean |m| ≤ 0.0004 µB. The result
   still carries `magnetic_state: fm`, its starting label. This is the collapsed-start case that
   `finetune_training_set.py build --moment-head` keeps as a separate sample.
 - rat03 FM at ±0.05 (463383) and ±0.30 (463387) did not converge: both hit `electron_maxstep`
   300 after about 6,800 s, with the estimated SCF accuracy stuck between 1e-8 and 3e-7 Ry
-  (conv_thr 1e-9). Both were collapsing towards NM, with absolute magnetization 0.02 and
-  0.27 µB/cell. From ±0.10 the same frame converged in 207 iterations, to 0.02 µB/cell.
-  - So a rattled FM start of Cr54 converges slowly, not to a different state.
+  (conv_thr 1e-9). At the last iteration their absolute magnetization was 0.02 and 0.27 µB/cell.
+  From ±0.10 the same frame converged in 207 iterations, to 0.02 µB/cell.
+  - Their final magnetic state is unknown: an unconverged SCF does not establish one, and these
+    two starts give no evidence for or against a different final state.
   - A run that ends at `electron_maxstep` is checkpointed as `done`, not `stopped`. The next
     link therefore reruns it from scratch with the same input and does not continue from its
     saved state.
