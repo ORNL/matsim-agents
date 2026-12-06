@@ -294,7 +294,8 @@ Per round:
    forces, stress, `magmoms` and the `qe_settings_sha256` of the settings they were computed with.
 4. **Training set:** `scripts/datasets/finetune_training_set.py build --round
    round-N/labelled.extxyz round-N/manifest.json` (once per round so far)
-   `[--validation-sets …] [--moment-head] --out training/ft<N>`. With `--moment-head` the duplicate
+   `[--validation-sets …] --moment-head --out training/ft<N>`. This campaign always builds with
+   `--moment-head` (its model is the moment-head variant, step 5). With `--moment-head` the duplicate
    key includes the starting moment directions, so an FM/AFM start that collapsed to zero is kept
    as a sample beside the NM label of the same geometry. The fine-tune job refuses magnetic
    variant 2 on a set built without it. Labels in both splits are kept in validation only.
@@ -308,8 +309,14 @@ Per round:
    `FT_DATA=training/ft<N>`:
    - `finetune_hydragnn_newhead` from branch-7 (`newhead.json` with `head_index: 7`);
    - formation-energy labels, node-sum readout, energy, force and stress loss;
-   - variants `name:stress_weight:magnetic`. Magnetic 1 adds the moment inputs
-     (`FT_MAGNETIC_ELEMENTS`, cutoff 4.5 Å), and 0 is the control without them;
+   - variants `name:stress_weight:magnetic`. Magnetic 2 trains the moment-size head (section 6,
+     *Moment-size head*) on top of the moment inputs (`FT_MAGNETIC_ELEMENTS=Cr`, cutoff 4.5 Å).
+     **The W–Ta–Cr–V–Hf–Mo campaign's model is a magnetic-2 variant** (user's decision,
+     2026-12-06): it is the model that every later round samples with, that later rounds
+     fine-tune from, and that the campaign uses. Magnetic 0, the control without moments, is
+     still trained beside it; magnetic 1 (moment inputs, sizes not predicted) is not used for
+     this campaign. The same settings for active-learning fine-tunes:
+     `examples/mlip/hydragnn-walloy-moment-head.yaml`;
    - `FT_DRY_RUN=1` runs one forward and loss per variant first;
    - trained on all rounds so far.
 6. **Check:**
@@ -875,6 +882,7 @@ added to the documentation as the justification.
 | References selected from the labels (lowest E0 per element), not from a fixed list | Agent | The ground state at these settings is then measured, not assumed. The audit file shows every candidate |
 | Method signature = `qe_settings_sha256` of the labels | Agent | `prepare_formation_training_dataset` refuses data and references of different signatures, so one fine-tune cannot mix QE protocols |
 | Moment-input cutoff 4.5 Å | Agent | Covers the first three neighbour shells of BCC Cr (2.5, 2.9, 4.1 Å) and stays inside the 5 Å graph radius of BEST6. **Not tuned** |
+| The campaign's model is the moment-size-head variant (magnetic 2) in every fine-tune, pre-campaign rounds and active learning | **User**, 2026-12-06 | The user's multi-task design (option (a) below). Variant 1 is not used for this campaign |
 | A non-magnetic control variant in each fine-tune | Agent | Separates the effect of the moment inputs from that of the new data |
 | Magnetic models evaluated with Cr AFM, against PBE and the campaign's QE | Agent | The PBE Cr B and C_ij are AFM values (`pbe.yaml`), and the QE values use exactly the training settings |
 | Moment sizes predicted by a HydraGNN head from the local environment (option (a)), not constrained-moment DFT with dE/dm training (option (b), the mMTP route) | **User**, 2026-12-05 ~20:20 ("let's go ahead with (a)") | The user's own approach. It was first shown to work with HydraGNN in M. Lupo Pasini, P. Zhang, S. T. Reeve and J. Y. Choi, "Multi-task graph neural networks for simultaneous prediction of global and atomic properties in ferromagnetic systems", *Mach. Learn.: Sci. Technol.* **3**, 025007 (2022), doi:10.1088/2632-2153/ac6a51. That paper trained one HydraGNN (PNA layers, hard parameter sharing) to predict the mixing enthalpy, the charge transfer per atom and the magnetic moment per atom of FePt from 28,033 LSMS configurations. Learning the moments together with the enthalpy lowered the enthalpy error compared with learning it alone. Option (b) needs extra constrained-moment DFT for every frame, and option (a) reuses the moments the round-0 labels already contain. The agent's earlier note calling (a) "our own idea, no precedent found" was wrong and is corrected here. Design and limitations: section 6, *Moment-size head* |
@@ -979,3 +987,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | QE checkpoint segments capped at 3,600 s (`segment_sec`, user's choice after round-0 crashes: `pw.x` writes no restart data mid-SCF, so a crash lost the whole run). A capped stop is relaunched in the same job from its saved state; `max_segments` 48 in the round job. QE settings and their fingerprint unchanged. Applies to submissions from a checkout with this change only |
 | 2026-12-05 | Round 0 submitted at the owner's settings (6×6×6, 180/2160 Ry) from job worktree `matsim-agents-round0-k666` (bc1a8f58): jobs 463562–463663, dataset root `runs/hydragnn-finetune-WTaCrVHfMo-k666-e180/`. The held 4×4×4 jobs 462488–462541 were cancelled. Smoke tests not re-run |
 | 2026-12-06 | Round 0 moved onto the segment cap (user's go). Running link 1 of the 16 groups was kept. The 84 pending jobs were cancelled and resubmitted with the same chain shape from job worktree `matsim-agents-round0-seg` (844b89dc): label links 2–6 are 464409–464488 and relax links 1–4 are 464489–464492. Fingerprint and pristine `pw.in` unchanged. Scripts in `scripts/datasets/round0/` |
+| 2026-12-06 | Every fine-tune of this campaign uses the moment-size-head model (variant magnetic = 2; training sets built with `--moment-head`); the magnetic-0 control stays, variant 1 is not used. Active-learning fine-tunes use `examples/mlip/hydragnn-walloy-moment-head.yaml` (user's decision) |
