@@ -43,6 +43,7 @@ from matsim_agents.workflows.active_learning.labelling import (
     _dft_method_signature,
     _record_provenance,
 )
+from matsim_agents.workflows.active_learning.magnetic_states import keep_lower_energy_starts
 from matsim_agents.workflows.active_learning.trainer import (
     append_frames_to_extxyz,
     dft_results_to_frames,
@@ -160,6 +161,8 @@ def _append_labelled_frames(
     """Validate new labels against the persisted datasets, split, append, and write manifests."""
     t0 = time.time()
     frames = dft_results_to_frames(results, iteration=i)
+    if cfg.magnetism is not None and cfg.magnetism.second_start_qe_magnetization is not None:
+        frames = keep_lower_energy_starts(frames, selected)
     _record_provenance(cfg, frames, selected, i)
     existing_training_frames = []
     existing_validation_frames = []

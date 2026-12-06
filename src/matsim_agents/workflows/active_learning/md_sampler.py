@@ -119,6 +119,7 @@ def _sample_seed(
     # Own stream (spawn does not advance rng), so the thermostat noise is unchanged.
     spin_rng = rng.spawn(1)[0] if dlm_sizes is not None else None
     if dlm_sizes is not None:
+        atoms.arrays.pop("initial_magmoms", None)  # e.g. (N, 3) seed moments
         atoms.set_initial_magnetic_moments(_dlm_moments(dlm_sizes, spin_rng))
 
     MaxwellBoltzmannDistribution(atoms, temperature_K=md_cfg.temperature_K, rng=rng)
@@ -153,6 +154,7 @@ def _sample_seed(
     for step in range(md_cfg.n_steps):
         if dlm_sizes is not None and step > 0 and step % flip_every == 0:
             # Steneteg et al. (2012): new random moment state, positions and velocities kept.
+            atoms.arrays.pop("initial_magmoms", None)  # e.g. (N, 3) seed moments
             atoms.set_initial_magnetic_moments(_dlm_moments(dlm_sizes, spin_rng))
         try:
             dyn.run(1)

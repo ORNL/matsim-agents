@@ -19,12 +19,21 @@ Disordered local moments (``dlm_patterns``): seeded random collinear signs on th
 sites, half up and half down, at the survey moment sizes (Steneteg, Alling and Abrikosov,
 Phys. Rev. B 85, 144404 (2012)). The patterns of one geometry are distinct and depend only on
 ``survey.seed`` and the candidate id, so a resumed iteration draws the same ones.
+
+A frame of disordered-local-moment MD (``md.dlm_spin_flip_fs``) is labelled first in the
+sign pattern it was sampled at (``md-dlm``), with the survey's QE starting magnetizations,
+then in the requested states like any other geometry.
+
+Two QE starts (``second_start_qe_magnetization``, 0.30 in the W-alloy protocol): each
+spin-polarized state is also run from that |starting_magnetization| with the same signs;
+:func:`keep_lower_energy_starts` keeps the lower-energy converged run of each pair as the label.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import logging
+from pathlib import Path
 
 import numpy as np
 
@@ -36,6 +45,42 @@ from matsim_agents.workflows.active_learning.candidates import Candidate
 from matsim_agents.workflows.active_learning.config import ALMagnetismConfig
 
 log = logging.getLogger(__name__)
+
+_START_GROUP = "magnetic_start_group"
+_SECOND_START_SUFFIX = "-start2"
+
+
+def _md_dlm_state(
+    atoms, candidate: Candidate, cfg: ALMagnetismConfig
+) -> MagneticConfiguration | None:
+    """The collinear sign pattern a DLM-MD frame was sampled at, with QE polarizations."""
+    if candidate.metadata.get("dlm_spin_flip_fs") is None:
+        return None
+    moments = np.asarray(atoms.get_initial_magnetic_moments(), dtype=float)
+    if moments.ndim != 1:
+        raise ValueError(f"{candidate.candidate_id}: DLM-MD moments must be collinear")
+    ids = atoms.get_array("atom_id")
+    by_id = {
+        int(atom_id): float(m)
+        for atom_id, symbol, m in zip(ids, atoms.get_chemical_symbols(), moments, strict=True)
+        if symbol in cfg.survey.elements and abs(m) > 0
+    }
+    if len(by_id) < 2:
+        return None
+    config = gen.custom_collinear(atoms, candidate.candidate_id, by_id)
+    config = config.model_copy(update={"generation_method": "md_dlm_spin_flip"})
+    return _with_polarization(config, cfg.survey)
+
+
+def _second_start(config: MagneticConfiguration, magnetization: float) -> MagneticConfiguration:
+    """The same state started from ``magnetization`` (same signs) on every moment site."""
+    assert config.qe_starting_magnetization is not None
+    polarization = tuple(
+        float(np.sign(p)) * magnetization for p in config.qe_starting_magnetization
+    )
+    return MagneticConfiguration.model_validate(
+        {**config.model_dump(), "qe_starting_magnetization": polarization}
+    )
 
 
 def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) -> list[Candidate]:
@@ -76,6 +121,10 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
 
         selected: list[tuple[MagneticConfiguration, str]] = []
         selected_moments: list[np.ndarray] = []
+        md_dlm = _md_dlm_state(atoms, candidate, cfg)
+        if md_dlm is not None:
+            selected.append((md_dlm, f"{candidate.candidate_id}-md-dlm"))
+            selected_moments.append(md_dlm.moments_for_atoms(atoms))
         for mode in cfg.states:
             config = by_mode.get(mode)
             if config is not None:
@@ -123,7 +172,17 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
                     cfg.dlm_patterns,
                 )
 
+        starts: list[tuple[MagneticConfiguration, str, str]] = []
         for config, expanded_id in selected:
+            starts.append((config, expanded_id, expanded_id))
+            magnetization = cfg.second_start_qe_magnetization
+            if magnetization is None or not config.spin_polarized:
+                continue
+            twin = _second_start(config, magnetization)
+            if twin.qe_starting_magnetization != config.qe_starting_magnetization:
+                starts.append((twin, expanded_id + _SECOND_START_SUFFIX, expanded_id))
+
+        for config, expanded_id, start_group in starts:
             state_atoms = atoms.copy()
             moments = (
                 config.moments_for_atoms(state_atoms)
@@ -146,13 +205,56 @@ def expand_magnetic_states(candidates: list[Candidate], cfg: ALMagnetismConfig) 
                         "magnetic_alternative_state_limit": enumeration_limit,
                         "magnetic_alternative_states_labeled": labeled_alternatives,
                         "magnetic_enumeration_complete": enumeration_complete,
-                        "magnetic_dlm": config.generation_method == "seeded_random_collinear",
+                        "magnetic_dlm": config.generation_method
+                        in ("seeded_random_collinear", "md_dlm_spin_flip"),
+                        "magnetic_md_dlm_pattern": config.generation_method == "md_dlm_spin_flip",
+                        _START_GROUP: start_group,
+                        "magnetic_start_qe_magnetization": (
+                            max(abs(p) for p in config.qe_starting_magnetization)
+                            if config.spin_polarized and config.qe_starting_magnetization
+                            else None
+                        ),
                         "magnetic_dlm_patterns_requested": cfg.dlm_patterns,
                         "magnetic_dlm_patterns_labeled": labeled_dlm,
                     },
                 )
             )
     return expanded
+
+
+def keep_lower_energy_starts(frames: list, selected: list[Candidate]) -> list:
+    """Keep, of each state run from two QE starts, the lower-energy converged frame.
+
+    ``frames`` are labelled frames (``source_work_dir`` named by candidate id, ``energy_eV``).
+    A state without a second start passes unchanged; if only one start converged, it is the
+    label. The kept frame records the energy of every converged start
+    (``magnetic_start_energies_eV``) and which one it is (``magnetic_start_kept``).
+    """
+    by_id = {c.candidate_id: c for c in selected}
+
+    def group_of(frame) -> str | None:
+        candidate = by_id.get(Path(frame.source_work_dir).name)
+        group = None if candidate is None else candidate.metadata.get(_START_GROUP)
+        return group if group is not None and group + _SECOND_START_SUFFIX in by_id else None
+
+    members: dict[str, list] = {}
+    for frame in frames:
+        group = group_of(frame)
+        if group is not None:
+            members.setdefault(group, []).append(frame)
+    best = {group: min(fs, key=lambda f: f.energy_eV) for group, fs in members.items()}
+    kept = []
+    for frame in frames:
+        group = group_of(frame)
+        if group is None:
+            kept.append(frame)
+        elif frame is best[group]:
+            frame.atoms.info["magnetic_start_energies_eV"] = {
+                Path(f.source_work_dir).name: float(f.energy_eV) for f in members[group]
+            }
+            frame.atoms.info["magnetic_start_kept"] = Path(frame.source_work_dir).name
+            kept.append(frame)
+    return kept
 
 
 def fit_states_to_budget(expanded: list[Candidate], remaining: int | None) -> list[Candidate]:
@@ -181,4 +283,4 @@ def fit_states_to_budget(expanded: list[Candidate], remaining: int | None) -> li
     return kept
 
 
-__all__ = ["expand_magnetic_states", "fit_states_to_budget"]
+__all__ = ["expand_magnetic_states", "fit_states_to_budget", "keep_lower_energy_starts"]

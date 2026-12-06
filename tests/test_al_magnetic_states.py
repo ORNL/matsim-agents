@@ -464,3 +464,83 @@ def test_dlm_patterns_skip_cells_without_two_magnetic_sites():
     assert [c.metadata["magnetic_state"] for c in plain] == ["nonmagnetic"]
     with pytest.raises(ValidationError):
         _dlm_cfg(-1)
+
+
+def _md_dlm_candidate():
+    atoms = _cr_alloy(4)
+    signs = np.zeros(len(atoms))
+    cr = [i for i, s in enumerate(atoms.get_chemical_symbols()) if s == "Cr"]
+    signs[cr] = [1.0, -1.0, -1.0, 1.0]
+    atoms.set_initial_magnetic_moments(0.7 * signs)  # the pattern MD sampled the frame at
+    return Candidate(candidate_id="md0", atoms=atoms, metadata={"dlm_spin_flip_fs": 5.0}), signs
+
+
+def test_md_dlm_frames_are_labelled_in_their_sampled_pattern():
+    cand, signs = _md_dlm_candidate()
+    out = expand_magnetic_states([cand], _cfg())
+    first = out[0]
+    assert first.candidate_id == "md0-md-dlm"
+    assert first.metadata["magnetic_md_dlm_pattern"] and first.metadata["magnetic_dlm"]
+    np.testing.assert_array_equal(np.sign(first.atoms.get_initial_magnetic_moments()), signs)
+    # QE starts from the survey polarization with the sampled signs.
+    np.testing.assert_allclose(
+        first.magnetic_config.polarizations_for_atoms(first.atoms), 0.1 * signs
+    )
+    first.magnetic_config.check_site_moments(first.atoms)
+    assert [c.metadata["magnetic_state"] for c in out[1:]] == ALL_STATES
+
+
+def test_second_start_runs_each_polarized_state_twice_and_keeps_the_lower_energy():
+    from types import SimpleNamespace
+
+    from matsim_agents.workflows.active_learning.magnetic_states import keep_lower_energy_starts
+
+    cfg = ALMagnetismConfig(
+        survey=SURVEY,
+        states=ALL_STATES,
+        nn_cutoff_A=bcc_nn_cutoff(A),
+        second_start_qe_magnetization=0.3,
+    )
+    out = expand_magnetic_states(
+        [Candidate(candidate_id="c0", atoms=_cell(["Cr", "Cr", "W", "W"]))], cfg
+    )
+    ids = [c.candidate_id for c in out]
+    assert ids == [
+        "c0-nonmagnetic",
+        "c0-ferromagnetic",
+        "c0-ferromagnetic-start2",
+        "c0-antiferromagnetic",
+        "c0-antiferromagnetic-start2",
+    ]
+    by_id = {c.candidate_id: c for c in out}
+    for state in ("ferromagnetic", "antiferromagnetic"):
+        one, two = by_id[f"c0-{state}"], by_id[f"c0-{state}-start2"]
+        p1 = one.magnetic_config.polarizations_for_atoms(one.atoms)
+        p2 = two.magnetic_config.polarizations_for_atoms(two.atoms)
+        np.testing.assert_array_equal(np.sign(p1), np.sign(p2))
+        assert np.max(np.abs(p1)) == 0.1 and np.max(np.abs(p2)) == 0.3
+        two.magnetic_config.check_site_moments(two.atoms)
+        assert two.metadata["magnetic_parent_candidate_id"] == "c0"
+
+    def frame(cid, energy):
+        atoms = by_id[cid].atoms.copy()
+        return SimpleNamespace(atoms=atoms, energy_eV=energy, source_work_dir=f"/x/{cid}")
+
+    frames = [
+        frame("c0-nonmagnetic", -1.0),
+        frame("c0-ferromagnetic", -2.0),
+        frame("c0-ferromagnetic-start2", -2.5),  # the larger start wins
+        frame("c0-antiferromagnetic", -3.0),  # its second start did not converge
+    ]
+    kept = keep_lower_energy_starts(frames, out)
+    assert [f.source_work_dir.rsplit("/", 1)[1] for f in kept] == [
+        "c0-nonmagnetic",
+        "c0-ferromagnetic-start2",
+        "c0-antiferromagnetic",
+    ]
+    assert kept[1].atoms.info["magnetic_start_energies_eV"] == {
+        "c0-ferromagnetic": -2.0,
+        "c0-ferromagnetic-start2": -2.5,
+    }
+    assert kept[2].atoms.info["magnetic_start_kept"] == "c0-antiferromagnetic"
+    assert "magnetic_start_kept" not in kept[0].atoms.info

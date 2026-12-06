@@ -49,7 +49,7 @@ class MDConfig(BaseModel):
             "compositions, then prototype seeds)."
         ),
     )
-    timestep_fs: float = 1.0
+    timestep_fs: float = Field(1.0, gt=0, allow_inf_nan=False)
     n_steps: int = 200
     temperature_K: float = 600.0
     thermostat: Literal["langevin", "nvt-berendsen", "nve"] = "langevin"
@@ -596,6 +596,21 @@ class ALMagnetismConfig(BaseModel):
     nn_cutoff_A: float = Field(
         ..., gt=0, description="First-neighbour cutoff (A) defining the AFM sublattices."
     )
+    second_start_qe_magnetization: float | None = Field(
+        None,
+        gt=0,
+        le=1,
+        allow_inf_nan=False,
+        description=(
+            "Second QE start per spin-polarized label: the same state (same signs) is run again "
+            "with this |starting_magnetization| on every moment site, and the lower-energy "
+            "converged run is kept as the label (both runs are the same collinear state, so the "
+            "lower SCF energy is the better solution). 0.30 (about 4.2 muB on Cr, near the "
+            "largest physical moment) brackets the survey start (0.10, about 1.4 muB) from "
+            "above; docs/hydragnn-finetune-dataset-protocol.md. Doubles the DFT cost of those "
+            "labels; loop.max_dft_calculations counts both runs. None: one start."
+        ),
+    )
     dlm_patterns: int = Field(
         0,
         ge=0,
@@ -689,6 +704,16 @@ class ALConfig(BaseModel):
         if self.magnetism is not None and self.dft.backend != "qe":
             raise ValueError(
                 "magnetism labels need dft.backend='qe': only pw.x site moments are recorded"
+            )
+        md_configs = [self.md] if self.md is not None else []
+        if self.sampling is not None:
+            md_configs += [
+                s.parameters for s in self.sampling.strategies if isinstance(s, MDSamplingStrategy)
+            ]
+        if self.magnetism is None and any(m.dlm_spin_flip_fs is not None for m in md_configs):
+            raise ValueError(
+                "md.dlm_spin_flip_fs needs magnetism: its frames are labelled in the sampled "
+                "spin pattern, with the QE starting magnetizations of magnetism.survey"
             )
         return self
 

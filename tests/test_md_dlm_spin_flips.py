@@ -25,6 +25,8 @@ class _MomentRecorder(Calculator):
     def starting_moments(self, atoms):
         if "initial_magmoms" in atoms.arrays:
             m = atoms.get_initial_magnetic_moments()
+            if m.ndim == 2:
+                return m
         else:
             m = np.array([self.sizes.get(s, 0.0) for s in atoms.get_chemical_symbols()])
         return np.stack([np.zeros_like(m), np.zeros_like(m), m], axis=1)
@@ -94,3 +96,27 @@ def test_spin_flip_time_must_be_a_multiple_of_the_timestep(tmp_path):
     with pytest.raises(ValueError, match="multiple of timestep_fs"):
         _cfg(tmp_path, timestep_fs=2.0, dlm_spin_flip_fs=5.0)
     assert _cfg(tmp_path, timestep_fs=0.5, dlm_spin_flip_fs=5.0).spin_flip_steps == 10
+
+
+def test_zero_timestep_is_a_validation_error(tmp_path):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="timestep_fs"):
+        _cfg(tmp_path, timestep_fs=0.0, dlm_spin_flip_fs=5.0)
+
+
+def test_collinear_vector_seed_moments_are_replaced(tmp_path):
+    atoms = bulk("Cr", "bcc", a=2.88, cubic=True).repeat((2, 2, 2))
+    m = np.zeros((len(atoms), 3))
+    m[:, 2] = 0.5
+    atoms.set_initial_magnetic_moments(m)  # (N, 3) collinear seed
+    write(tmp_path / "seed.extxyz", atoms)
+    calc = _MomentRecorder({"Cr": 0.5})
+    _sample_seed(
+        _cfg(tmp_path, dlm_spin_flip_fs=5.0),
+        calc,
+        str(tmp_path / "seed.extxyz"),
+        tmp_path,
+        np.random.default_rng(7),
+    )
+    assert all(s.shape == (16,) and np.sum(s > 0) == 8 for s in calc.seen)

@@ -802,7 +802,9 @@ the energy over the directions is not defined for it.
 5 fs the MD draws new random collinear signs on the moment-carrying sites, half of them up, as the
 DLM labels do. Positions and velocities are kept, and so is the thermostat noise. The sizes are those
 the run started from, and with the moment-size head only the signs enter the model. Sampled frames
-carry the pattern they were evaluated at, so QE labels them from it. The basis:
+carry the pattern they were evaluated at. The AL expansion labels each such frame first in that
+pattern (`<id>-md-dlm`, QE started from ±0.10 with the sampled signs), then in the requested
+states. The option needs `magnetism` in the AL config. The basis:
 
 - Steneteg, Alling and Abrikosov (PRB **85**, 144404, 2012), who introduced the method, scanned
   the spin-flip time from 5 to 100 fs in paramagnetic CrN. The potential energy has a plateau at
@@ -831,6 +833,26 @@ the least tested. From round 1 the AL label expansion can add disordered-local-m
 every Cr-bearing geometry it selects (`ALConfig.magnetism.dlm_patterns`, the number of seeded
 random-sign patterns per geometry; set by the user from the DFT budget, approved 2026-12-06).
 Sample those frames with a higher quota in round 1.
+
+**Second QE start (opt-in, `magnetism.second_start_qe_magnetization: 0.30`).** Each
+spin-polarized label (FM, AFM, DLM patterns, the `md-dlm` frames) is run a second time in the
+same state, with the same signs, from |starting_magnetization| 0.30 instead of 0.10. Of the two
+converged runs the lower-energy one is the label. Both runs are the same collinear state, so the
+lower SCF energy is the better solution. The kept frame records both energies
+(`magnetic_start_energies_eV`) and which start it is (`magnetic_start_kept`). If only one start
+converged, it is the label. The choice of pair:
+
+- 0.10 (about 1.4 µB per Cr site) is the campaign start, as in round 0.
+- 0.30 (about 4.2 µB) is near the largest physically possible Cr moment. It is also the upper value
+  of the batch-3 sensitivity check. QE allows up to 1.0, but on Cr that is about 14 µB, far
+  outside any physical state.
+- Batch 3 found no start dependence where the runs converged: Cr54 eq and rat03 ended in the same
+  state from ±0.05, ±0.10 and ±0.30 (ΔE 0.00 meV/atom). That covers only pure Cr near
+  equilibrium. Alloy, defect and high-temperature frames can have competing low- and high-moment
+  solutions, and the second start is the check for them.
+- It doubles the DFT cost of the spin-polarized labels, and `loop.max_dft_calculations` counts
+  both runs. It is therefore off by default. It is not set for round 1 until the user sizes it
+  against the DFT budget.
 
 ### Round 2: campaign-like active learning and the final gate
 
@@ -1036,4 +1058,5 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | Round 0 submitted at the owner's settings (6×6×6, 180/2160 Ry) from job worktree `matsim-agents-round0-k666` (bc1a8f58): jobs 463562–463663, dataset root `runs/hydragnn-finetune-WTaCrVHfMo-k666-e180/`. The held 4×4×4 jobs 462488–462541 were cancelled. Smoke tests not re-run |
 | 2026-12-06 | Round 0 moved onto the segment cap (user's go). Running link 1 of the 16 groups was kept. The 84 pending jobs were cancelled and resubmitted with the same chain shape from job worktree `matsim-agents-round0-seg` (844b89dc): label links 2–6 are 464409–464488 and relax links 1–4 are 464489–464492. Fingerprint and pristine `pw.in` unchanged. Scripts in `scripts/datasets/round0/` |
 | 2026-12-06 | DLM spin-flip time for HydraGNN MD set to 5 fs (`md.dlm_spin_flip_fs`), from Steneteg et al. (PRB 85, 144404, 2012; 5–100 fs scanned, plateau at short times), Mozafari et al. (PRB 94, 054111, 2016) and AbdulHameed and Beeler (Comput. Mater. Sci., 2025), who use 5 fs. Ordered runs at ≤ 311 K (bcc-Cr T_N), DLM above it; no run temperature is near 311 K (user: decide from the literature and document) |
+| 2026-12-06 | Second QE start (`magnetism.second_start_qe_magnetization`, opt-in, not set for round 1): 0.30 (about 4.2 µB, near the largest physical Cr moment, batch-3 upper value) next to the campaign's 0.10; the lower-energy converged run is the label. DLM-MD frames are labelled in their sampled pattern first (user: choose the two starting sizes) |
 | 2026-12-06 | Every fine-tune of this campaign uses the moment-size-head model (variant magnetic = 2; training sets built with `--moment-head`); the magnetic-0 control stays, variant 1 is not used. Active-learning fine-tunes use `examples/mlip/hydragnn-walloy-moment-head.yaml` (user's decision) |
