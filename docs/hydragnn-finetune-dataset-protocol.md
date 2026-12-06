@@ -789,8 +789,8 @@ the energy over the directions is not defined for it.
   MD): long-range AFM order is gone. Use disordered local moments: random collinear signs on the
   Cr sites, re-drawn at a fixed interval during the MD. This is the method of Steneteg, Alling and
   Abrikosov, *Phys. Rev. B* **85**, 144404 (2012), doi:10.1103/PhysRevB.85.144404, for paramagnetic
-  CrN. Shulumba et al., *Phys. Rev. B* **89**, 174108 (2014), doi:10.1103/PhysRevB.89.174108, use
-  it for the vibrational free energy, which is the QHA case. An NM run is kept next to each
+  CrN, with the spin-flip time below. Shulumba et al., *Phys. Rev. B* **89**, 174108 (2014),
+  doi:10.1103/PhysRevB.89.174108, use it for the vibrational free energy, which is the QHA case. An NM run is kept next to each
   disordered run. If the predicted sizes collapse, the two runs agree, and that shows the local
   moments vanish at that temperature and volume.
 - **Moments follow the atoms**, and directions are stored per frame (`qe_start_mag`) so that a
@@ -798,14 +798,39 @@ the energy over the directions is not defined for it.
 - **Every sampled frame is relabelled by QE**, which finds the true moments. A wrong pattern
   biases which geometries are sampled, not the labels.
 
-Open points (**not set**): the re-draw interval of the disordered runs, and the temperature at
-which an alloy switches from ordered to disordered. Alloying lowers T_N, and no alloy T_N of this
-element set has been measured here. Only 0-H (60 calcs) trains random-sign states, so sizes
-predicted in disordered runs are the least tested. From round 1 the AL label expansion can add
-disordered-local-moment labels to every Cr-bearing geometry it selects
-(`ALConfig.magnetism.dlm_patterns`, the number of seeded random-sign patterns per geometry; set
-by the user from the DFT budget, approved 2026-12-06). Sample those frames with a higher quota in
-round 1. Not implemented yet: the MD driver does not re-draw signs.
+**Spin-flip time: 5 fs** (`md.dlm_spin_flip_fs: 5.0`, set 2026-12-06 from the literature). Every
+5 fs the MD draws new random collinear signs on the moment-carrying sites, half of them up, as the
+DLM labels do. Positions and velocities are kept, and so is the thermostat noise. The sizes are those
+the run started from, and with the moment-size head only the signs enter the model. Sampled frames
+carry the pattern they were evaluated at, so QE labels them from it. The basis:
+
+- Steneteg, Alling and Abrikosov (PRB **85**, 144404, 2012), who introduced the method, scanned
+  the spin-flip time from 5 to 100 fs in paramagnetic CrN. The potential energy has a plateau at
+  the shortest times and shifts by about 10 meV between 15 and 50 fs. That shift is comparable to
+  the 15 meV of a static relaxation in a frozen moment state. Long flip times let the atoms relax
+  to the momentary moment pattern, and that spin–lattice correlation is an artefact. They put the
+  physical scale, the spin decoherence time, at 20–50 fs for bcc Fe above T_C (spin-dynamics
+  simulations of Hellsvik et al., 2008), and somewhat longer for CrN. The flip time must stay
+  below it.
+- Mozafari, Shulumba, Steneteg, Alling and Abrikosov, *Phys. Rev. B* **94**, 054111 (2016),
+  doi:10.1103/PhysRevB.94.054111, concluded from those tests that 5 fs "gives reliable
+  description for CrN" and used it with a 1 fs MD step.
+- AbdulHameed and Beeler, *Comput. Mater. Sci.* (2025), doi:10.1016/j.commatsci.2025.114115
+  (paramagnetic UN), also use 5 fs. They recommend a flip time well below the decoherence time
+  for the same reason.
+
+5 fs is therefore on the plateau and below every decoherence estimate. It is a multiple of the
+1 fs MD step, as the configuration requires.
+
+**Ordered or disordered:** a run at or below 311 K, the bcc-Cr T_N, uses the ordered NM/FM/AFM
+runs; a run above it uses DLM with an NM run next to it. The alloy T_N is not known for this
+element set. No HydraGNN MD temperature here lies near 311 K: the ordered runs are at 300 K and the
+disordered ones at 1000–2000 K. So the unknown alloy T_N does not change the treatment any run
+gets. Only 0-H (60 calcs) trains random-sign states, so the sizes predicted in disordered runs are
+the least tested. From round 1 the AL label expansion can add disordered-local-moment labels to
+every Cr-bearing geometry it selects (`ALConfig.magnetism.dlm_patterns`, the number of seeded
+random-sign patterns per geometry; set by the user from the DFT budget, approved 2026-12-06).
+Sample those frames with a higher quota in round 1.
 
 ### Round 2: campaign-like active learning and the final gate
 
@@ -904,7 +929,7 @@ added to the documentation as the justification.
 | Earlier Nb–Ta–V and Ta–V data not used | **User**, 2026-12-05 08:07 | Different element set and settings |
 | Older labels of this campaign not used in any fine-tuning | **User**, 2026-12-05 08:52 | They differ from this protocol in cutoff, k-mesh or correction (section 1) |
 | HydraGNN drives the relaxations and MD of rounds 1–2 (not QE relaxations or AIMD, not MACE) | **User**, 2026-12-05 08:18 ("No, I want to use HydraGNN") | The model being fine-tuned is the one sampled from |
-| MD moment directions imposed (NM/FM/AFM below T_N; disordered local moments re-drawn above it, plus NM); sizes from the moment-size head | **User** approved the agent's revised proposal, 2026-12-05 ~20:45 | The model is trained only at self-consistent moments for imposed directions, so it cannot choose directions (no dE/dm labels). Above T_N, fixed AFM order is unphysical; disordered local moments are the established MD treatment of a paramagnet (Steneteg et al., PRB 85, 144404, 2012). Re-draw interval **not set** |
+| MD moment directions imposed (NM/FM/AFM below T_N; disordered local moments re-drawn above it, plus NM); sizes from the moment-size head | **User** approved the agent's revised proposal, 2026-12-05 ~20:45 | The model is trained only at self-consistent moments for imposed directions, so it cannot choose directions (no dE/dm labels). Above T_N, fixed AFM order is unphysical; disordered local moments are the established MD treatment of a paramagnet (Steneteg et al., PRB 85, 144404, 2012). Re-draw interval 5 fs (2026-12-06, section 5: Steneteg et al. 2012; Mozafari et al., PRB 94, 054111, 2016) |
 | Active learning labels only frames sampled at an interval from the trajectories | **User**, 2026-12-05 07:13 | Avoids redundant, correlated frames and the cost of labelling every MD step |
 | Random orderings in addition to SQS | **User**, 2026-12-05 08:27 | SQS cells represent only the ideal random alloy. Random orderings add the short-range-order variation that MD will visit |
 | SQS objective α = 0 in shells 1 and 2 | Agent | The standard SQS target (Zunger et al., *Phys. Rev. Lett.* 65, 353, 1990). Two shells are what a 54-site cell can constrain |
@@ -995,4 +1020,5 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | QE checkpoint segments capped at 3,600 s (`segment_sec`, user's choice after round-0 crashes: `pw.x` writes no restart data mid-SCF, so a crash lost the whole run). A capped stop is relaunched in the same job from its saved state; `max_segments` 48 in the round job. QE settings and their fingerprint unchanged. Applies to submissions from a checkout with this change only |
 | 2026-12-05 | Round 0 submitted at the owner's settings (6×6×6, 180/2160 Ry) from job worktree `matsim-agents-round0-k666` (bc1a8f58): jobs 463562–463663, dataset root `runs/hydragnn-finetune-WTaCrVHfMo-k666-e180/`. The held 4×4×4 jobs 462488–462541 were cancelled. Smoke tests not re-run |
 | 2026-12-06 | Round 0 moved onto the segment cap (user's go). Running link 1 of the 16 groups was kept. The 84 pending jobs were cancelled and resubmitted with the same chain shape from job worktree `matsim-agents-round0-seg` (844b89dc): label links 2–6 are 464409–464488 and relax links 1–4 are 464489–464492. Fingerprint and pristine `pw.in` unchanged. Scripts in `scripts/datasets/round0/` |
+| 2026-12-06 | DLM spin-flip time for HydraGNN MD set to 5 fs (`md.dlm_spin_flip_fs`), from Steneteg et al. (PRB 85, 144404, 2012; 5–100 fs scanned, plateau at short times), Mozafari et al. (PRB 94, 054111, 2016) and AbdulHameed and Beeler (Comput. Mater. Sci., 2025), who use 5 fs. Ordered runs at ≤ 311 K (bcc-Cr T_N), DLM above it; no run temperature is near 311 K (user: decide from the literature and document) |
 | 2026-12-06 | Every fine-tune of this campaign uses the moment-size-head model (variant magnetic = 2; training sets built with `--moment-head`); the magnetic-0 control stays, variant 1 is not used. Active-learning fine-tunes use `examples/mlip/hydragnn-walloy-moment-head.yaml` (user's decision) |

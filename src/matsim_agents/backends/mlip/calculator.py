@@ -153,13 +153,16 @@ def _build_single_head_calculator(
             self.model = model
             self.graph_attr = torch.tensor([charge, spin], dtype=torch.float32)
 
+        def starting_moments(self, atoms):
+            """``(N, 3)`` moments ``atoms`` is evaluated at (only their directions with a
+            moment-size head); ``None`` for a model that takes no moments."""
+            if magnetic is None:
+                return None
+            return requested_moments(atoms, magnetic, element_moments, moment_pattern, moment_seed)
+
         def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
             super().calculate(atoms, properties, system_changes)
-            magmom = (
-                requested_moments(atoms, magnetic, element_moments, moment_pattern, moment_seed)
-                if magnetic is not None
-                else None
-            )
+            magmom = self.starting_moments(atoms)
             if predicts_sizes:
                 magmom = moment_directions(magmom)
             data = atoms_to_graph(atoms, self.graph_attr, radius, max_neighbours, magmom=magmom).to(

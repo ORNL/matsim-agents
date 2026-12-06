@@ -57,6 +57,37 @@ class MDConfig(BaseModel):
     sample_every: int = 10  # snapshot every N steps for the candidate pool
     max_force_threshold_eV_per_A: float = 50.0  # discard exploding frames
     max_displacement_A: float = 5.0  # discard frames moving > X Å from start
+    dlm_spin_flip_fs: float | None = Field(
+        None,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "Disordered-local-moment MD (paramagnetic state, above the Néel temperature): "
+            "every this many fs the collinear moment signs are re-drawn at random, half of the "
+            "moment-carrying sites up, with positions and velocities kept. Needs a magnetic "
+            "HydraGNN model; a multiple of timestep_fs. 5 fs is the literature value "
+            "(Steneteg et al., PRB 85, 144404 (2012); docs/hydragnn-finetune-dataset-protocol.md). "
+            "None (default): the starting pattern is kept for the whole run."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_spin_flip_interval(self) -> MDConfig:
+        if self.dlm_spin_flip_fs is not None:
+            steps = self.dlm_spin_flip_fs / self.timestep_fs
+            if steps < 1 - 1e-9 or abs(steps - round(steps)) > 1e-6:
+                raise ValueError(
+                    f"dlm_spin_flip_fs ({self.dlm_spin_flip_fs}) must be a positive multiple of "
+                    f"timestep_fs ({self.timestep_fs})"
+                )
+        return self
+
+    @property
+    def spin_flip_steps(self) -> int | None:
+        """MD steps between DLM sign re-draws (``None`` without them)."""
+        if self.dlm_spin_flip_fs is None:
+            return None
+        return round(self.dlm_spin_flip_fs / self.timestep_fs)
 
 
 class NebKineticsConfig(BaseModel):

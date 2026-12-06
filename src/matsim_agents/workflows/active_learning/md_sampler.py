@@ -61,6 +61,33 @@ def _max_displacement(start: np.ndarray, current: np.ndarray) -> float:
     return float(np.max(np.linalg.norm(current - start, axis=1)))
 
 
+def _dlm_sizes(calculator, atoms: Atoms) -> np.ndarray:
+    """Per-site moment sizes (muB) the DLM sign re-draws act on: those the calculator would
+    start ``atoms`` at. Sites at zero (non-magnetic elements) stay at zero."""
+    getter = getattr(calculator, "starting_moments", None)
+    moments = None if getter is None else getter(atoms)
+    if moments is None:
+        raise ValueError(
+            "md.dlm_spin_flip_fs needs a magnetic HydraGNN calculator (a model that takes "
+            "per-site moments)"
+        )
+    m = np.asarray(moments, dtype=float)
+    if not np.allclose(m[:, :2], 0.0):
+        raise ValueError("DLM spin flips are collinear; the starting moments are non-collinear")
+    return np.abs(m[:, 2])
+
+
+def _dlm_moments(sizes: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Random collinear signs on the moment-carrying sites, half up, as the DLM labels
+    (``seeded_collinear_alternatives``): zero net moment for equal sizes."""
+    magnetic = np.flatnonzero(sizes > 0)
+    n_up = min(max(1, round(0.5 * len(magnetic))), len(magnetic) - 1)
+    signs = np.zeros_like(sizes)
+    signs[magnetic] = -1.0
+    signs[rng.choice(magnetic, size=n_up, replace=False)] = 1.0
+    return sizes * signs
+
+
 def _sample_seed(
     md_cfg: MDConfig,
     calculator,
@@ -78,6 +105,21 @@ def _sample_seed(
 
     atoms = _read_structure(seed_path)
     atoms.calc = calculator
+
+    flip_every = md_cfg.spin_flip_steps
+    dlm_sizes = None
+    if flip_every is not None:
+        dlm_sizes = _dlm_sizes(calculator, atoms)
+        if np.count_nonzero(dlm_sizes) < 2:
+            log.info(
+                "MD seed=%s: fewer than two moment-carrying sites; no DLM spin flips",
+                Path(seed_path).stem,
+            )
+            dlm_sizes = None
+    # Own stream (spawn does not advance rng), so the thermostat noise is unchanged.
+    spin_rng = rng.spawn(1)[0] if dlm_sizes is not None else None
+    if dlm_sizes is not None:
+        atoms.set_initial_magnetic_moments(_dlm_moments(dlm_sizes, spin_rng))
 
     MaxwellBoltzmannDistribution(atoms, temperature_K=md_cfg.temperature_K, rng=rng)
 
@@ -109,6 +151,9 @@ def _sample_seed(
     skipped_drift = 0
 
     for step in range(md_cfg.n_steps):
+        if dlm_sizes is not None and step > 0 and step % flip_every == 0:
+            # Steneteg et al. (2012): new random moment state, positions and velocities kept.
+            atoms.set_initial_magnetic_moments(_dlm_moments(dlm_sizes, spin_rng))
         try:
             dyn.run(1)
         except Exception as exc:  # noqa: BLE001 — calculator may diverge
@@ -160,6 +205,11 @@ def _sample_seed(
                 metadata={
                     "temperature_K": float(md_cfg.temperature_K),
                     "thermostat": md_cfg.thermostat,
+                    **(
+                        {"dlm_spin_flip_fs": float(md_cfg.dlm_spin_flip_fs)}
+                        if dlm_sizes is not None
+                        else {}
+                    ),
                 },
             )
         )
