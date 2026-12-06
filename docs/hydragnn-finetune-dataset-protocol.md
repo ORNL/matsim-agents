@@ -610,7 +610,26 @@ and 463387 (0.05 and 0.30) were still running, and only rat03 FM was missing fro
 - Every FM start collapses to a nonmagnetic solution, with mean |m| ≤ 0.0004 µB. The result
   still carries `magnetic_state: fm`, its starting label. This is the collapsed-start case that
   `finetune_training_set.py build --moment-head` keeps as a separate sample.
-- Still pending: rat03 FM at ±0.05 and ±0.30.
+- rat03 FM at ±0.05 (463383) and ±0.30 (463387) did not converge: both hit `electron_maxstep`
+  300 after about 6,800 s, with the estimated SCF accuracy stuck between 1e-8 and 3e-7 Ry
+  (conv_thr 1e-9). Both were collapsing towards NM, with absolute magnetization 0.02 and
+  0.27 µB/cell. From ±0.10 the same frame converged in 207 iterations, to 0.02 µB/cell.
+  - So a rattled FM start of Cr54 converges slowly, not to a different state.
+  - A run that ends at `electron_maxstep` is checkpointed as `done`, not `stopped`. The next
+    link therefore reruns it from scratch with the same input and does not continue from its
+    saved state.
+
+*Round-0 k-point check at production settings* (`r0-bin-W27Mo27-sqs01`, eq, NM, 180/2160;
+job 463662, `k666-e180/round-0/runs/`). The positions, cell and QE settings are identical to the
+round-0 label; only `kpts` differs.
+
+| Mesh vs 8×8×8 | ΔE (meV/atom) | ΔF max / RMS (meV/Å) | max \|Δσ\| (GPa) |
+|---|---|---|---|
+| 6×6×6 | 1.12 | 3.41 / 1.35 | 0.017 |
+
+This agrees with the same comparison at 100/1200 (1.12, 3.4 / 1.3, 0.017), so the k-point error
+does not depend on the cutoff. Forces and stress are within tolerance. Energy is 0.12 meV/atom
+above 1 meV/atom, as already measured before the owner's 6×6×6 decision.
 
 **Settings that differ from the 2026-12-05 DFT implementation directive.**
 - The directive gives provisional values of `conv_thr` 1e-7, `mixing_beta` 0.1 and
