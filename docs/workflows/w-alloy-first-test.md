@@ -143,12 +143,6 @@ between such a cell and the 128- or 1,024-site cell are therefore not pure finit
 Compare sizes at matched composition where possible, and report the composition error next to
 any size comparison.
 
-Cutoff scans must respect the UPF minima of the library in use. For pslibrary 1.0.0 PBE PAW,
-the highest suggested minimums are 54 Ry for wavefunctions (Os) and 645 Ry for the density (V)
-(read from the headers on Lux on 2026-12-05; all ten files match `SHA256SUMS`). A scan at
-60 Ry with density ratio 8 or 10, or at 80 Ry with ratio 8, is below the V density minimum.
-Those points must fail closed, not run.
-
 ## 5. Full 1,024-atom SCF
 
 Run this only after step 4 converges and a non-debug QoS, wall time and node-hour budget are approved.
