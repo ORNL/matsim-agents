@@ -72,8 +72,11 @@ Resume refuses an iteration containing DFT work outside this archive instead of 
 ```bash
 # 1. Generate a campaign directory from your own seeds or compositions.
 #    Nothing in it is approved yet.
+# The W-Ta-Cr-V-Hf-Mo campaign fine-tunes HydraGNN with the moment-size head
+# (examples/mlip/hydragnn-walloy-moment-head.yaml; see
+# docs/hydragnn-finetune-dataset-protocol.md, "Moment-size head").
 matsim-agents al init-campaign campaigns/wtacrvhfmo \
-  --mlip-config examples/mlip/hydragnn-gfm.yaml \
+  --mlip-config examples/mlip/hydragnn-walloy-moment-head.yaml \
   --dft-backend qe \
   --composition W --composition Ta --composition Cr \
   --composition V --composition Hf --composition Mo \

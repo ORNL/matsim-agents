@@ -1,0 +1,25 @@
+# W-Ta-Cr-V-Hf-Mo campaign: the model every fine-tune of this campaign uses (user's decision,
+# 2026-12-06). Branch-7 (OMat24) fine-tuned with finetune_hydragnn_newhead and the moment-size
+# head: the model takes only moment directions and predicts the sizes from the local
+# environment, the multi-task approach of Lupo Pasini et al., Mach. Learn.: Sci. Technol. 3,
+# 025007 (2022), doi:10.1088/2632-2153/ac6a51. Settings as in
+# docs/hydragnn-finetune-dataset-protocol.md ("Moment-size head") and variant magnetic = 2 of
+# deployments/lux/jobs/job-hydragnn-formation-ft-lux.sh.
+# HYDRAGNN_DIR: HydraGNN checkout containing examples/multidataset_hpo_sc26. After the first
+# fine-tune, point logdir (and checkpoint) at the fine-tuned moment-head model: its
+# newhead.json records the moment head, and the magnetic block below is then ignored.
+mlip:
+  backend: hydragnn
+  logdir: ${HYDRAGNN_DIR}/examples/multidataset_hpo_sc26/multidataset_hpo-BEST6-fp64
+  checkpoint: multidataset_hpo-BEST6-fp64_epoch_97.pk
+  inference_head: OMat24
+  hydragnn_root: ${HYDRAGNN_DIR}
+  precision: fp32
+  device: cuda
+  # Fine-tuning only: the model records these in newhead.json.
+  magnetic:
+    cutoff: 4.5                    # first three shells of BCC Cr (2.5, 2.9, 4.1 A); not tuned
+    magnetizable_elements: [Cr]
+    moment_head: true              # required for this campaign
+    sign_threshold: 0.1            # muB: a converged sign from this size overrides the start
+    moment_size_weight: 1.0
