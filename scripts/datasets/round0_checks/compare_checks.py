@@ -65,7 +65,11 @@ for name, pat in systems.items():
     if ref is not None:
         out["kpts"][name]["888_wall_s"] = ref.get("wall_time_sec")
 
-ids = sorted(p.name for p in (C / "ecut140" / "runs").glob("*") if p.is_dir()) if (C / "ecut140" / "runs").exists() else []
+ids = (
+    sorted(p.name for p in (C / "ecut140" / "runs").glob("*") if p.is_dir())
+    if (C / "ecut140" / "runs").exists()
+    else []
+)
 for fid in ids:
     hi = load(C / "ecut140" / "runs" / fid)
     lo = load(C / "ecut100" / "runs" / fid) or load(C / "kpts" / "runs" / fid)
@@ -73,15 +77,24 @@ for fid in ids:
 el = [v["dE_meV_per_atom"] for k, v in out["ecut"].items() if v and "-el-" in k]
 if el:
     out["ecut_element_offset_spread_meV_per_atom"] = max(el) - min(el)
-# What reaches a formation-energy label: alloy offset minus the composition-weighted element offsets.
-offsets = {k.split("-")[2].rstrip("0123456789"): v["dE_meV_per_atom"]
-           for k, v in out["ecut"].items() if v and "-el-" in k}
-alloys = {"r0-bin-W27Mo27-sqs01-k444-nm": {"W": 0.5, "Mo": 0.5},
-          "r0-hea-W9Ta9Cr9V9Hf9Mo9-sqs01-k444-nm": {e: 1 / 6 for e in ("W", "Ta", "Cr", "V", "Hf", "Mo")}}
+# What reaches a formation-energy label: alloy offset minus the composition-weighted element
+# offsets.
+offsets = {
+    k.split("-")[2].rstrip("0123456789"): v["dE_meV_per_atom"]
+    for k, v in out["ecut"].items()
+    if v and "-el-" in k
+}
+alloys = {
+    "r0-bin-W27Mo27-sqs01-k444-nm": {"W": 0.5, "Mo": 0.5},
+    "r0-hea-W9Ta9Cr9V9Hf9Mo9-sqs01-k444-nm": {e: 1 / 6 for e in ("W", "Ta", "Cr", "V", "Hf", "Mo")},
+}
 for fid, x in alloys.items():
     v = out["ecut"].get(fid)
     if v and all(e in offsets for e in x):
-        v["formation_offset_meV_per_atom"] = v["dE_meV_per_atom"] - sum(x[e] * offsets[e] for e in x)
+        v["formation_offset_meV_per_atom"] = v["dE_meV_per_atom"] - sum(
+            x[e] * offsets[e] for e in x
+        )
+
 
 # Batch 2 (build_checks2.py): 180/2160 as the denser reference for 140/1680 and 100/1200, and the
 # smearing scan against 0.010 Ry. Missing sets or unfinished frames give None.
@@ -104,7 +117,10 @@ for cut in ("100_vs_180", "140_vs_180"):
     if len(el) > 1:
         out[f"ecut180_element_offset_spread_{cut}_meV_per_atom"] = max(el) - min(el)
 out["smearing"] = {}
-for deg, sets in (("0.005", ("smear0005", "smear0005-cr54")), ("0.020", ("smear0020", "smear0020-cr54"))):
+for deg, sets in (
+    ("0.005", ("smear0005", "smear0005-cr54")),
+    ("0.020", ("smear0020", "smear0020-cr54")),
+):
     for s in sets:
         for fid in runs(s):
             r = load(C / s / "runs" / fid)
@@ -116,14 +132,23 @@ for deg, sets in (("0.005", ("smear0005", "smear0005-cr54")), ("0.020", ("smear0
 out["startmag"] = {}
 for fid in runs("startmag010"):
     ref = load(C / "startmag010" / "runs" / fid)
-    row = {s: (diff(load(C / f"startmag{s}" / "runs" / fid), ref)
-               if ref and load(C / f"startmag{s}" / "runs" / fid) else None) for s in ("005", "030")}
+    row = {
+        s: (
+            diff(load(C / f"startmag{s}" / "runs" / fid), ref)
+            if ref and load(C / f"startmag{s}" / "runs" / fid)
+            else None
+        )
+        for s in ("005", "030")
+    }
     for s in ("005", "010", "030"):
         r = load(C / f"startmag{s}" / "runs" / fid)
         if r:
             m = np.asarray(r["magmoms_muB"])
-            row[f"{s}_final"] = {"state": r.get("magnetic_state"), "abs_mean_muB": float(np.abs(m).mean()),
-                                 "total_muB": float(m.sum())}
+            row[f"{s}_final"] = {
+                "state": r.get("magnetic_state"),
+                "abs_mean_muB": float(np.abs(m).mean()),
+                "total_muB": float(m.sum()),
+            }
     old = load(C / "kpts" / "runs" / fid.replace("-rat03-", "-rat03-k444-"))
     if fid.endswith("rat03-afm"):
         row["010_vs_batch1"] = diff(ref, old) if ref and old else None

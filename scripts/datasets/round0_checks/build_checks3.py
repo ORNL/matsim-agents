@@ -29,17 +29,27 @@ fr0 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fr0)
 nq = fr0.nq
 
-IDS = ["r0-el-Cr54-bcc-eq-fm", "r0-el-Cr54-bcc-eq-afm",
-       "r0-el-Cr54-bcc-rat03-fm", "r0-el-Cr54-bcc-rat03-afm"]
-frames = {a.info["frame_id"]: a for a in read(C.parent / "round-0" / "structures.extxyz", ":")
-          if a.info["frame_id"] in IDS}
+IDS = [
+    "r0-el-Cr54-bcc-eq-fm",
+    "r0-el-Cr54-bcc-eq-afm",
+    "r0-el-Cr54-bcc-rat03-fm",
+    "r0-el-Cr54-bcc-rat03-afm",
+]
+frames = {
+    a.info["frame_id"]: a
+    for a in read(C.parent / "round-0" / "structures.extxyz", ":")
+    if a.info["frame_id"] in IDS
+}
 assert sorted(frames) == sorted(IDS), sorted(frames)
 for a in frames.values():
     m = a.arrays[nq.START_MAG_ARRAY]
     assert np.allclose(np.abs(m), 0.1), (a.info["frame_id"], np.unique(m))
 
-record = {"purpose": "Cr54 starting-magnetization sensitivity (+-0.05, +-0.10, +-0.30)",
-          "repo_commit": "71ce33d5", "sets": {}}
+record = {
+    "purpose": "Cr54 starting-magnetization sensitivity (+-0.05, +-0.10, +-0.30)",
+    "repo_commit": "71ce33d5",
+    "sets": {},
+}
 for name, mag in (("startmag005", 0.05), ("startmag010", 0.10), ("startmag030", 0.30)):
     d = C / name
     if (d / "structures.extxyz").exists():
@@ -52,8 +62,14 @@ for name, mag in (("startmag005", 0.05), ("startmag010", 0.10), ("startmag030", 
     (d / "jobs").mkdir(parents=True)
     write(d / "structures.extxyz", out, format="extxyz")
     record["sets"][name] = [
-        {"frame_id": a.info["frame_id"], "kpts": " ".join(map(str, list(a.info["kpts"]))),
-         "n_atoms": len(a), "start_mag": sorted(set(a.arrays[nq.START_MAG_ARRAY].tolist())),
-         "structure_sha256": nq.structure_fingerprint(a)} for a in out]
+        {
+            "frame_id": a.info["frame_id"],
+            "kpts": " ".join(map(str, list(a.info["kpts"]))),
+            "n_atoms": len(a),
+            "start_mag": sorted(set(a.arrays[nq.START_MAG_ARRAY].tolist())),
+            "structure_sha256": nq.structure_fingerprint(a),
+        }
+        for a in out
+    ]
 (C / "checks3.json").write_text(json.dumps(record, indent=1) + "\n")
 print(json.dumps(record, indent=1))
