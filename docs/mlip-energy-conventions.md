@@ -145,7 +145,15 @@ terms. Forces are still the negative position gradient of that energy.
 - **Checking a model.** `scripts/diagnostics/hydragnn_extensivity_gate.py`
   measures the spread of energy per atom and the largest force on perfect
   lattices of increasing size, fits an equation of state and reports test-split
-  errors, with pretrained branch-7 as the baseline.
+  errors, with pretrained branch-7 as the baseline. For a magnetic model,
+  `--magnetic nm|fm=M|afm=M` sets per-site moments on every cell with the
+  convention of `mlip_physics_eval.py` (`afm`: bcc only, `+M`/`-M` on the two
+  sublattices of the cubic cell, which every supercell repeats). Held-out frames
+  are evaluated at the DFT `magmoms` they were labelled with
+  (`core.magnetic_labels.evaluation_probe`): a frame's own `initial_magmoms`
+  are the SCF starting guess and are dropped, and a frame without DFT moments
+  is evaluated with none. Without `--magnetic` the cells carry
+  no moments, which a magnetic model refuses for a magnetizable element.
 
 #### Magnetic-moment inputs
 
