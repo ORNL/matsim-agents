@@ -138,24 +138,24 @@ def _save_fm_collapse_state(work_dir: str, state: dict[str, Any]) -> None:
 
 def find_collapse(text: str, cfg: FMCollapseConfig, work_dir: str) -> Collapse | None:
     """The first iteration at which the collapse rule holds in ``text``, or None.
-    
+
     When continuing from a checkpoint restart, the iteration count and low-moment window
     history from previous segments are loaded and merged, ensuring short segments accumulate
     toward the collapse threshold.
     """
     totals = [abs(x) for x in total_magnetizations(text)]
-    
+
     # Load state from previous segments if this is a restart
     prev_state = _load_fm_collapse_state(work_dir)
     prev_totals = prev_state.get("totals", [])
-    
+
     # Merge previous and current totals (assume fresh SCF if none recorded)
     all_totals = prev_totals + totals
-    
+
     # Save state for next restart before checking collapse
     if all_totals:
         _save_fm_collapse_state(work_dir, {"totals": all_totals})
-    
+
     start = max(cfg.min_iterations, cfg.window)
     for end in range(start, len(all_totals) + 1):
         window = all_totals[end - cfg.window : end]
@@ -166,24 +166,24 @@ def find_collapse(text: str, cfg: FMCollapseConfig, work_dir: str) -> Collapse |
 
 def _handle_fm_collapse_signals(handler) -> tuple[list[int], Any]:
     """Install signal handler for SIGTERM during fm_collapse watch.
-    
+
     Returns (received_signals_list, restore_handler_func).
     """
     if threading.current_thread() is not threading.main_thread():
         return [], lambda: None
-    
+
     received: list[int] = []
-    
+
     def wrapped_handler(signum, frame):
         received.append(signum)
         if handler:
             handler(signum, frame)
-    
+
     old_sigterm = signal.signal(signal.SIGTERM, wrapped_handler)
-    
+
     def restore():
         signal.signal(signal.SIGTERM, old_sigterm)
-    
+
     return received, restore
 
 
@@ -204,7 +204,7 @@ def run_watched(
     its next check and writes its density; after ``exit_wait_sec`` (or at the timeout) the
     launcher's process group is stopped (SIGTERM, then SIGKILL; srun cancels its step). The
     EXIT files are removed before returning.
-    
+
     Signal handling (SIGTERM) is set up to stop the launcher promptly when the Python driver
     receives termination signals.
     """
@@ -227,7 +227,7 @@ def run_watched(
                     if received_signals:
                         stop_process_group(proc)
                         return TIMEOUT_RETURN_CODE, False, None
-                        
+
                     now = time.monotonic()
                     if deadline is not None and now >= deadline:
                         stop_process_group(proc)
@@ -235,7 +235,8 @@ def run_watched(
                     if now >= next_check:
                         next_check = now + cfg.poll_sec
                         logf.flush()
-                        found = find_collapse(Path(stdout_path).read_text(errors="replace"), cfg, work_dir=cwd)
+                        log_text = Path(stdout_path).read_text(errors="replace")
+                        found = find_collapse(log_text, cfg, work_dir=cwd)
                         if found is not None:
                             return _stop_on_exit_file(proc, exit_files, cfg, deadline), False, found
                     time.sleep(min(1.0, cfg.poll_sec))

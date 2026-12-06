@@ -65,6 +65,7 @@ CandidateSelector = Callable[[list[Candidate], np.ndarray, int], list[Candidate]
 
 class TerminalNoLabelOutcome:
     """Marker for a terminal no-label outcome (e.g., FM collapse) that should not be rerun."""
+
     def __init__(self, attempt_id: str):
         self.attempt_id = attempt_id
         self.converged = False
@@ -244,9 +245,13 @@ def _label_with_dft(
     if reused:
         log.info("Iter %d: reusing %d saved DFT labels from %s", i, len(reused), ledger)
     state.n_dft_reused = len(reused)
-    
+
     if terminal_outcomes:
-        log.info("Iter %d: %d specs have terminal no-label outcomes (not rerunning)", i, len(terminal_outcomes))
+        log.info(
+            "Iter %d: %d specs have terminal no-label outcomes (not rerunning)",
+            i,
+            len(terminal_outcomes),
+        )
 
     by_job = dict(reused)
     # Add terminal outcomes to by_job with marker objects
@@ -255,10 +260,10 @@ def _label_with_dft(
 
     def save(spec: DFTJobSpec, result: Any) -> None:
         from matsim_agents.backends.dft.qe_fm_collapse import STOP_REASON
-        
+
         by_job[spec.job_id] = result
         hashes = _artifact_hashes(Path(spec.work_dir), backend.name) if result.converged else {}
-        
+
         # FM collapse is a terminal no-label outcome: stopped by the watcher, will be rerun
         # with SCF fallback mixing in a later iteration. Mark it so it is not rerun on resume.
         status = "converged" if result.converged else "failed"
@@ -270,7 +275,7 @@ def _label_with_dft(
         }
         if not result.converged and result.notes and STOP_REASON in result.notes:
             attempt_fields["no_label_terminal"] = True
-        
+
         update_attempt(Path(spec.work_dir).parent, **attempt_fields)
         if result.converged:
             _save_dft_label(ledger, _dft_label_key(cfg, spec), result)
