@@ -561,6 +561,9 @@ def collect(args) -> int:
             results["magmoms"] = np.asarray(rec["magmoms_muB"], dtype=float)
         elif _start_magnetization(f) is None:
             results["magmoms"] = np.zeros(len(a))
+        else:
+            failed.append(fid)  # spin-polarized run whose site moments were not parsed
+            continue
         a.calc = SinglePointCalculator(a, **results)
         a.info["dft_backend"] = "qe"
         # The settings fingerprint becomes the dataset's DFT method signature

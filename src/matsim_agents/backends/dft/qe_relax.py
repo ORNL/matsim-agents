@@ -38,6 +38,7 @@ from ase import units
 
 from matsim_agents.backends.dft import qe_checkpoint
 from matsim_agents.backends.dft.process import (
+    TIMEOUT_RETURN_CODE,
     child_environment,
     launcher_from_environment,
     run_launcher,
@@ -811,25 +812,32 @@ def run_pw(
         else:
             argv += [input_path]
 
+    child_env = child_environment(env)
     plan = None
     if checkpoint is not None and checkpoint.enabled:
-        # Raises CheckpointError for a changed input or exhausted segments.
+        # Raises CheckpointError for a changed input or exhausted segments. The deadline is read
+        # from the environment pw.x is launched with.
         plan = qe_checkpoint.prepare(
-            work_dir, input_path, checkpoint, timeout_sec, stdout_name=stdout_name
+            work_dir,
+            input_path,
+            checkpoint,
+            timeout_sec,
+            stdout_name=stdout_name,
+            environ=child_env,
         )
 
     t0 = time.time()
     with open(stdout_path, "w") as out:
-        rc = run_launcher(
-            argv, cwd=work_dir, stdout=out, timeout_sec=timeout_sec, env=child_environment(env)
-        )
+        rc = run_launcher(argv, cwd=work_dir, stdout=out, timeout_sec=timeout_sec, env=child_env)
     elapsed = time.time() - t0
 
     result = parse_pw_stdout(stdout_path, return_code=rc)
     if result.wall_time_sec is None:
         result.wall_time_sec = elapsed
     if plan is not None:
-        status = qe_checkpoint.finish(plan, rc, job_done=result.job_done)
+        status = qe_checkpoint.finish(
+            plan, rc, job_done=result.job_done, timed_out=rc == TIMEOUT_RETURN_CODE
+        )
         result.checkpoint_status = status
         if status != "done":
             result.converged = False

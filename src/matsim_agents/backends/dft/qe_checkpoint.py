@@ -34,8 +34,8 @@ What this module adds:
   - it refuses a changed input instead of restarting from foreign state;
   - it keeps the previous output as ``<stdout>.segNN``;
   - it sets ``max_seconds`` and, when there is state to continue from, the restart keys.
-- ``finish`` runs after each launch and records the segment: ``stopped`` (resumable),
-  ``done`` or ``failed``.
+- ``finish`` runs after each launch and records the segment: ``stopped`` or ``timeout``
+  (resumable from saved state), ``done`` or ``failed``.
 
 ``neb.x`` is not handled here: its driver does not act on ``max_seconds``. NEB restarts are the
 explicit stages of :mod:`matsim_agents.backends.dft.qe_neb_stages`.
@@ -169,15 +169,37 @@ def segment_seconds(
 # ----- namelist editing --------------------------------------------------------------------
 
 
+def _terminator(text: str, pos: int, name: str) -> int:
+    """Index of the ``/`` that closes the namelist whose body starts at ``pos``.
+
+    Skips ``/`` inside quoted values and ``!`` comments, so an inline ``&CONTROL ... /`` and a
+    commented ``/ ! end`` close their own block.
+    """
+    quote = None
+    i = pos
+    while i < len(text):
+        c = text[i]
+        if quote is not None:
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "!":
+            nl = text.find("\n", i)
+            i = len(text) if nl < 0 else nl
+            continue
+        elif c == "/":
+            return i
+        i += 1
+    raise CheckpointError(f"&{name.upper()} namelist has no closing '/'")
+
+
 def _block_span(text: str, name: str) -> tuple[int, int] | None:
-    """(start of the ``&name`` line, start of its closing ``/`` line), or None."""
-    start = re.search(rf"(?im)^[ \t]*&{name}\b.*$", text)
+    """(start of the ``&name`` line, index of its closing ``/``), or None."""
+    start = re.search(rf"(?im)^[ \t]*&{name}\b", text)
     if start is None:
         return None
-    end = re.compile(r"(?m)^[ \t]*/[ \t]*$").search(text, start.end())
-    if end is None:
-        raise CheckpointError(f"&{name.upper()} namelist has no closing '/'")
-    return start.start(), end.start()
+    return start.start(), _terminator(text, start.end(), name)
 
 
 def _set_keys(text: str, name: str, entries: Mapping[str, str]) -> str:
@@ -187,13 +209,20 @@ def _set_keys(text: str, name: str, entries: Mapping[str, str]) -> str:
     lines = "".join(f"  {key} = {value}\n" for key, value in entries.items())
     span = _block_span(text, name)
     if span is None:
-        closes = list(re.finditer(r"(?m)^[ \t]*/[ \t]*$\n?", text))
-        if not closes:
+        heads = list(re.finditer(r"(?m)^[ \t]*&(\w+)", text))
+        if not heads:
             raise CheckpointError("pw.x input has no namelist to append to")
-        at = closes[-1].end()
+        close = _terminator(text, heads[-1].end(), heads[-1].group(1))
+        nl = text.find("\n", close)
+        at = len(text) if nl < 0 else nl + 1
         prefix = "" if text[:at].endswith("\n") else "\n"
         return text[:at] + f"{prefix}&{name.upper()}\n{lines}/\n" + text[at:]
-    return text[: span[1]] + lines + text[span[1] :]
+    close = span[1]
+    line_start = text.rfind("\n", 0, close) + 1
+    if text[line_start:close].strip():
+        # Inline terminator (``&CONTROL calculation='scf' /``): the keys go on their own lines.
+        return text[:close] + "\n" + lines + text[close:]
+    return text[:line_start] + lines + text[line_start:]
 
 
 def _namelists(text: str) -> dict[str, dict[str, Any]]:
@@ -256,8 +285,9 @@ def prepare(
         raise CheckpointError(f"{work}: {len(segments)} segments used (max_segments)")
 
     restart = False
-    if segments and segments[-1]["status"] in ("stopped", "running"):
-        # "running" left behind means the process was killed: restart only from saved state.
+    if segments and segments[-1]["status"] in ("stopped", "timeout", "running"):
+        # "timeout" (the process timeout fired) and "running" left behind (the process was
+        # killed) restart only from saved state.
         restart = (_restart_dir(work, lists.get("control", {})) / "data-file-schema.xml").is_file()
 
     seconds = segment_seconds(cfg, timeout_sec, now=now, environ=environ)
@@ -302,12 +332,20 @@ def prepare(
     return SegmentPlan(work, inp, stdout_name, index, restart, seconds or 0, sha, time.time())
 
 
-def finish(plan: SegmentPlan, return_code: int, *, job_done: bool | None = None) -> str:
+def finish(
+    plan: SegmentPlan,
+    return_code: int,
+    *,
+    job_done: bool | None = None,
+    timed_out: bool = False,
+) -> str:
     """Record the outcome of the launch ``plan`` described; returns the segment status.
 
     ``stopped``: pw.x stopped at ``max_seconds`` or on an EXIT file and can be resumed.
     ``done``: pw.x finished (``JOB DONE.`` with return code 0, or ``job_done``).
-    ``failed``: anything else; a later ``prepare`` still restarts from saved state if any.
+    ``timeout``: the process timeout killed it (``timed_out``); a later ``prepare`` restarts
+    from saved state if any.
+    ``failed``: anything else; a later ``prepare`` starts from scratch.
     """
     stdout = plan.work_dir / plan.stdout_name
     text = stdout.read_text(errors="replace") if stdout.is_file() else ""
@@ -315,6 +353,8 @@ def finish(plan: SegmentPlan, return_code: int, *, job_done: bool | None = None)
         status = "stopped"
     elif (job_done if job_done is not None else "JOB DONE." in text) and return_code == 0:
         status = "done"
+    elif timed_out:
+        status = "timeout"
     else:
         status = "failed"
     state = load_state(plan.work_dir)
@@ -335,7 +375,7 @@ def finish(plan: SegmentPlan, return_code: int, *, job_done: bool | None = None)
 def status_note(plan: SegmentPlan, status: str) -> str:
     """One line for a result's notes."""
     how = "restart" if plan.restart else "from scratch"
-    tail = "; rerun the same input to resume" if status == "stopped" else ""
+    tail = "; rerun the same input to resume" if status in ("stopped", "timeout") else ""
     return (
         f"checkpoint segment {plan.segment} ({how}, max_seconds {plan.max_seconds}): {status}{tail}"
     )

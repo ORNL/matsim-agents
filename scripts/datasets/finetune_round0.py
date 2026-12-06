@@ -731,6 +731,15 @@ def _summary(r):
 # ----------------------------------------------------------------------------- relax (0-I)
 
 
+def relax_record_matches(rec: dict, ground: str, frame, settings_sha: str) -> bool:
+    """True when a relaxation result was started from ``frame`` (``ground``) with these settings."""
+    return (
+        rec.get("from_frame") == ground
+        and rec.get("start_structure_sha256") == nq.structure_fingerprint(frame)
+        and rec.get("qe_settings_sha256") == settings_sha
+    )
+
+
 def relax(args) -> int:
     from ase.io import read
 
@@ -771,6 +780,17 @@ def relax(args) -> int:
         ground = min(recs, key=lambda f: recs[f]["energy_eV"])
         jobs.append((key, ground))
     print(f"[relax] {len(jobs)} ready, {len(waiting)} waiting for their eq frames: {waiting}")
+    # A relaxation of another start frame, structure or QE protocol is refused, not reused or
+    # overwritten (as label --refuse-stale does for single points).
+    stale = []
+    for _key, ground in jobs:
+        wd = round_dir / "runs" / ground.replace("-eq-", "-relax-")
+        rec = nq._read_result(wd / "result.json")
+        if rec is not None and not relax_record_matches(rec, ground, frames[ground], settings_sha):
+            stale.append(wd.name)
+    if stale:
+        print(f"[relax] refusing: results of another start frame or QE protocol: {stale}")
+        return 2
     host = args.host or socket.gethostname().split(".")[0]
 
     def run(slot, key, ground):

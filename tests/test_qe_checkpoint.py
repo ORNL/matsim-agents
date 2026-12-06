@@ -18,6 +18,7 @@ restart; no Quantum ESPRESSO run takes place.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -282,3 +283,120 @@ def test_run_pw_marks_a_stopped_relaxation_and_resumes_it(tmp_path, monkeypatch)
     second = qe_relax.run_pw(str(inp), str(tmp_path), ["pw.x"], timeout_sec=3600, checkpoint=CFG)
     assert second.checkpoint_status == "done"
     assert second.to_dict()["checkpoint_status"] == "done"
+
+
+# ----- review fixes (PR 143) -----------------------------------------------------------------
+
+INLINE_IN = """&CONTROL calculation='scf', outdir='./tmp/' /
+&SYSTEM
+  ibrav = 0
+/ ! end of system
+&ELECTRONS
+  conv_thr = 1e-09
+/   ! end of electrons
+ATOMIC_SPECIES
+Cr 51.996 Cr.pbe-spn-kjpaw_psl.1.0.0.UPF
+"""
+
+
+def test_keys_go_into_an_inline_namelist_not_the_next_one():
+    out = ck._set_keys(INLINE_IN, "control", {"max_seconds": "3000"})
+    lists = ck._namelists(out)
+    assert lists["control"]["max_seconds"] == 3000
+    assert lists["control"]["outdir"] == "./tmp/"
+    assert "max_seconds" not in lists["system"]
+
+
+def test_a_commented_terminator_closes_its_own_namelist():
+    out = ck._set_keys(INLINE_IN, "electrons", {"startingpot": "'file'"})
+    lists = ck._namelists(out)
+    assert lists["electrons"]["startingpot"] == "file"
+    assert lists["electrons"]["conv_thr"] == 1e-09
+    added = ck._set_keys(INLINE_IN.replace("&ELECTRONS", "&IONS"), "electrons", {"a": "1"})
+    assert ck._namelists(added)["electrons"] == {"a": 1}
+    assert added.index("&ELECTRONS") < added.index("ATOMIC_SPECIES")
+
+
+def test_timed_out_segment_restarts_from_saved_state(tmp_path):
+    plan = ck.prepare(tmp_path, _write_input(tmp_path), CFG, 3600, environ={})
+    save = tmp_path / "tmp" / "pwscf.save"
+    save.mkdir(parents=True)
+    (save / "data-file-schema.xml").write_text("")
+    (tmp_path / "pw.out").write_text("     iteration #  7\n")
+    assert ck.finish(plan, 124, timed_out=True) == "timeout"
+    assert "rerun the same input to resume" in ck.status_note(plan, "timeout")
+    nxt = ck.prepare(tmp_path, _write_input(tmp_path), CFG, 3600, environ={})
+    assert nxt.restart
+    # A failure that is not a timeout still starts from scratch.
+    ck.finish(nxt, 1)
+    assert not ck.prepare(tmp_path, _write_input(tmp_path), CFG, 3600, environ={}).restart
+
+
+def test_timed_out_segment_without_saved_state_starts_from_scratch(tmp_path):
+    plan = ck.prepare(tmp_path, _write_input(tmp_path), CFG, 3600, environ={})
+    assert ck.finish(plan, 124, timed_out=True) == "timeout"
+    assert not ck.prepare(tmp_path, _write_input(tmp_path), CFG, 3600, environ={}).restart
+
+
+def test_run_pw_records_a_launcher_timeout_as_resumable(tmp_path, monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
+
+    def launcher(argv, *, cwd, stdout, timeout_sec, env):
+        save = Path(cwd) / "tmp" / "pwscf.save"
+        save.mkdir(parents=True, exist_ok=True)
+        (save / "data-file-schema.xml").write_text("")
+        return qe_relax.TIMEOUT_RETURN_CODE
+
+    monkeypatch.setattr(qe_relax, "run_launcher", launcher)
+    res = qe_relax.run_pw(
+        str(_write_input(tmp_path)), str(tmp_path), ["pw.x"], timeout_sec=3600, checkpoint=CFG
+    )
+    assert res.checkpoint_status == "timeout" and not res.converged
+
+
+def test_run_pw_takes_the_deadline_from_the_launch_environment(tmp_path, monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
+    seen = {}
+
+    def launcher(argv, *, cwd, stdout, timeout_sec, env):
+        seen["env"] = env
+        seen["control"] = ck._namelists(Path(argv[-1]).read_text())["control"]
+        (Path(cwd) / "pw.out").write_text(FINISHED)
+        return 0
+
+    monkeypatch.setattr(qe_relax, "run_launcher", launcher)
+    end = str(int(time.time()) + 4000)
+    res = qe_relax.run_pw(
+        str(_write_input(tmp_path)),
+        str(tmp_path),
+        ["pw.x"],
+        env={"SLURM_JOB_END_TIME": end},
+        checkpoint=CFG,
+    )
+    assert res.checkpoint_status == "done"
+    assert seen["env"]["SLURM_JOB_END_TIME"] == end
+    assert 3300 <= seen["control"]["max_seconds"] <= 3400
+
+
+def test_run_one_takes_the_deadline_from_the_launch_environment(tmp_path, monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
+    backend, atoms = _backend(tmp_path, monkeypatch)
+    end = str(int(time.time()) + 2000)
+    launch = LAUNCH.model_copy(update={"env": {"SLURM_JOB_END_TIME": end}})
+    backend.run_one(DFTJobSpec("cr2", atoms, str(tmp_path / "job"), launch=launch))
+    state = ck.load_state(tmp_path / "job")
+    # The job end (2000 s) is earlier than timeout_sec (3600 s).
+    assert 1300 <= state["segments"][0]["max_seconds"] <= 1400
+
+
+def test_run_one_records_a_process_timeout_as_resumable(tmp_path, monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
+    backend, atoms = _backend(tmp_path, monkeypatch)
+
+    def run(argv, **kwargs):
+        raise qe_module.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(qe_module.subprocess, "run", run)
+    result = backend.run_one(DFTJobSpec("cr2", atoms, str(tmp_path / "job"), launch=LAUNCH))
+    assert not result.converged
+    assert "timeout; rerun the same input to resume" in result.notes

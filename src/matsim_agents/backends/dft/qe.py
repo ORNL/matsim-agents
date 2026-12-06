@@ -42,6 +42,7 @@ from ase.io import read as ase_read
 
 from matsim_agents.backends.dft import qe_checkpoint
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
+from matsim_agents.backends.dft.process import TIMEOUT_RETURN_CODE
 from matsim_agents.backends.dft.qe_relax import (
     QESettings,
     recommend_settings,
@@ -161,11 +162,13 @@ class QEBackend:
             *launch.wrapper_args(),
         ]
 
+        # The checkpoint deadline is read from the environment pw.x is launched with.
+        env = launch.environment()
         plan = None
         if cfg.checkpoint.enabled:
             try:
                 plan = qe_checkpoint.prepare(
-                    spec.work_dir, input_path, cfg.checkpoint, cfg.timeout_sec
+                    spec.work_dir, input_path, cfg.checkpoint, cfg.timeout_sec, environ=env
                 )
             except qe_checkpoint.CheckpointError as exc:
                 return DFTResult(
@@ -185,6 +188,7 @@ class QEBackend:
 
         stdout_path = os.path.join(spec.work_dir, "pw.out")
         t0 = time.time()
+        timed_out = False
         with open(stdout_path, "w") as logf:
             try:
                 proc = subprocess.run(
@@ -194,11 +198,11 @@ class QEBackend:
                     stderr=subprocess.STDOUT,
                     timeout=cfg.timeout_sec,
                     check=False,
-                    env=launch.environment(),
+                    env=env,
                 )
                 rc = proc.returncode
             except subprocess.TimeoutExpired:
-                rc = 124
+                rc, timed_out = TIMEOUT_RETURN_CODE, True
         elapsed = time.time() - t0
 
         result = _parse_pw_out(
@@ -209,7 +213,7 @@ class QEBackend:
             backend_name=self.name,
         )
         if plan is not None:
-            status = qe_checkpoint.finish(plan, rc)
+            status = qe_checkpoint.finish(plan, rc, timed_out=timed_out)
             if status != "done":
                 result.converged = False
             note = qe_checkpoint.status_note(plan, status)
