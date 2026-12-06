@@ -60,7 +60,8 @@ for name, pat in systems.items():
         res[n] = r
     ref = res["888"]
     out["kpts"][name] = {
-        n: (diff(r, ref) if r is not None and ref is not None else None) for n in ("444", "666")
+        n: (diff(res[n], ref) if res[n] is not None and ref is not None else None)
+        for n in ("444", "666")
     }
     if ref is not None:
         out["kpts"][name]["888_wall_s"] = ref.get("wall_time_sec")

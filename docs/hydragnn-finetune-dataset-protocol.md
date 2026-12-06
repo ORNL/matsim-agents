@@ -463,8 +463,27 @@ sampling of a 54-site cell at 4×4×4.
 - Still running: Cr54 at 8×8×8, the reference for both Cr frames, and the SQS at 4×4×4 and
   6×6×6.
 - The 6×6×6 W27Mo27 point is job 462540.
-- The force and stress differences against the 5 meV/Å rule are pending. Round 0 stays on hold
-  until they are in.
+- First differences against 8×8×8 (2026-12-05 19:20 EST, 100/1200, degauss 0.010):
+
+  | System | Mesh | ΔE (meV/atom) | ΔF max (meV/Å) | ΔF RMS (meV/Å) | Δσ max (GPa) |
+  |---|---|---|---|---|---|
+  | W9Ta9Cr9V9Hf9Mo9 SQS NM | 4×4×4 | 0.78 | 16.6 | 6.1 | 0.048 |
+  | W9Ta9Cr9V9Hf9Mo9 SQS NM | 6×6×6 | 0.03 | 4.1 | 1.3 | 0.035 |
+  | W27Mo27 NM | 6×6×6 | 1.12 | 3.4 | 1.3 | 0.017 |
+
+  - The SQS force RMS at 8×8×8 is 741 meV/Å: the frame sits on ideal bcc sites and is not
+    relaxed.
+  - At 4×4×4 the six-element SQS fails the 5 meV/Å force rule, on both the max and the RMS
+    difference. 6×6×6 passes it.
+  - The SQS energy and stress at 4×4×4 are within 1 meV/atom and 0.1 GPa.
+  - Wall time on one node: SQS 4×4×4 25 min, 6×6×6 51 min, 8×8×8 106 min.
+  - Still running: W27Mo27 at 4×4×4, and Cr54 at 8×8×8 (the reference for both Cr54 meshes;
+    its SCF is slow).
+  - Changing the round-0 mesh (4×4×4 to 6×6×6, roughly 2–3× the label cost) is the owner's
+    decision. Round 0 stays on hold.
+- `compare_checks.py` before 2026-12-05 19:20 EST compared every mesh with 8×8×8 against itself
+  (a leftover loop variable), giving zeros. No numbers from it were recorded; fixed in the same
+  commit as this table.
 
 **SCF behaviour seen in the checks.**
 - The Cr54 AFM frames need 118–150 SCF iterations at `mixing_beta` 0.3. 150 is close to the
@@ -787,3 +806,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-05 | SCF limit raised to electron_maxstep 300 in `job-finetune-round-lux.sh` (user); conv_thr 1e-9 Ry unchanged. Changes the QE settings fingerprint, so round 0 is labelled afresh at the resubmission. Smoke tests are tests: not re-run, not labels |
 | 2026-12-05 | Batch 2 submitted (user: "get them done and submitted immediately"): 180/2160 element cells and W27Mo27 (463341–463344); smearing 0.005/0.020 Ry on the element cells and Cr54 AFM (463345–463352) |
 | 2026-12-05 | Batch 3 submitted (user request): Cr54 starting magnetization ±0.05, ±0.10 (reference) and ±0.30 on bcc eq and rat03, FM and AFM, 4×4×4, 100/1200, from worktree `matsim-agents-checks3` (71ce33d5, maxstep 300); jobs 463383–463388 |
+| 2026-12-05 | k-point check, first result: the six-element SQS at 4×4×4 differs from 8×8×8 by 16.6 meV/Å (max) and 6.1 meV/Å (RMS) in force, failing the 5 meV/Å rule; 6×6×6 passes (4.1, 1.3). Energy 0.78 meV/atom, stress 0.05 GPa at 4×4×4. W27Mo27 4×4×4 and Cr54 8×8×8 pending. Mesh change is the owner's decision; round 0 stays held. Fixed a `compare_checks.py` bug that had reported zero k-point differences |
