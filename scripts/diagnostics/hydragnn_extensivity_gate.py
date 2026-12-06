@@ -26,8 +26,9 @@ the convention of ``mlip_physics_eval.py --crystal ...:MAG``: ``nm`` (explicit z
 (``M`` muB on every site) or ``afm=M`` (``bcc`` only: ``+M`` and ``-M`` on the two sublattices of
 the cubic cell, which every supercell repeats, so the primitive one-atom cell is left out). Without
 it the cells carry no moments, which a magnetic model refuses for a magnetizable element. Held-out
-frames are evaluated at their own DFT ``magmoms`` (the state they were labelled in) unless they set
-``initial_magmoms``. A model without moment inputs ignores the moments.
+frames are evaluated at their DFT ``magmoms`` (the state they were labelled in), via
+``evaluation_probe``: their own ``initial_magmoms`` (the SCF starting guess) are dropped, and a
+frame without DFT moments carries none. A model without moment inputs ignores the moments.
 
 ``hcp`` cells use ``--c-over-a`` (ASE's reference c/a for the element when unset; pass the same
 value as ``mlip_physics_eval.py --crystal El:hcp:A:C_OVER_A``). An hcp crystal has no cubic cell,
