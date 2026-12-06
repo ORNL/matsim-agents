@@ -320,7 +320,8 @@ Per round:
      (`FT_CONTROL_INIT`): a fine-tune without magnetic flags inherits the initializer's moment
      inputs and head, so the job refuses a magnetic-0 variant whose initializer has them. The
      same settings for active-learning fine-tunes: `examples/mlip/hydragnn-walloy-moment-head.yaml`
-     (node-sum readout; the stress weight is still to be set);
+     (node-sum readout; stress weight 1.0, the unit weight of the normalised loss, which
+     scales energy, force and stress residuals to O(1) and weights energy and forces at 1);
    - `FT_DRY_RUN=1` runs one forward and loss per variant first;
    - trained on all rounds so far.
 6. **Check:**

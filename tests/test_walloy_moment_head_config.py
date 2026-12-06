@@ -31,7 +31,7 @@ def test_walloy_fine_tune_trains_the_moment_head(monkeypatch, tmp_path):
     assert args[args.index("--magnetic-sign-threshold") + 1] == "0.1"
     assert args[args.index("--moment-size-weight") + 1] == "1.0"
     assert args[args.index("--readout") + 1] == "node_sum"
-    assert "--stress-weight" not in args  # no documented campaign value yet
+    assert args[args.index("--stress-weight") + 1] == "1.0"  # unit weight, normalised loss
 
 
 def test_fine_tune_args_forward_stress_weight(tmp_path):

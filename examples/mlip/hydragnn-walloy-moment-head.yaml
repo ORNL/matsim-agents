@@ -21,8 +21,10 @@ mlip:
   device: cuda
   # Fine-tuning only: the model records these in newhead.json.
   fine_tune_readout: node_sum      # extensive: E(V), stress and phonons (protocol step 5)
-  # fine_tune_stress_weight: campaign decision with no documented value yet (the Lux job's
-  # FT_VARIANTS stress weight); unset, the fine-tuner trains without the stress loss.
+  # Unit weight, as energy and forces: the fine-tuner's normalised loss scales each residual
+  # to O(1) (stress by the RMS training stress), so the terms balance at 1
+  # (finetune_hydragnn_newhead._loss_weights; docs/hydragnn-stress-and-phonons.md).
+  fine_tune_stress_weight: 1.0
   magnetic:
     cutoff: 4.5                    # first three shells of BCC Cr (2.5, 2.9, 4.1 A); not tuned
     magnetizable_elements: [Cr]
