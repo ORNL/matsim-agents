@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Any, Literal
 
+from matsim_agents.core.site_moments import set_species_with_moments
+
 Prototype = Literal["bcc", "fcc", "hcp", "laves_c14", "laves_c15", "a15", "sigma"]
 UNARY_PROTOTYPES: tuple[str, ...] = ("bcc", "fcc", "hcp")
 BINARY_PROTOTYPES: tuple[str, ...] = ("laves_c14", "laves_c15", "a15", "sigma")
@@ -229,7 +231,7 @@ def substitute_fraction(atoms: Any, source: str, replacement: str, fraction: flo
     symbols = out.get_chemical_symbols()
     for i in chosen:
         symbols[i] = replacement
-    out.set_chemical_symbols(symbols)
+    set_species_with_moments(out, symbols)
     return out
 
 
