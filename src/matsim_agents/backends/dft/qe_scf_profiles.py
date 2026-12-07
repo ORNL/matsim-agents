@@ -34,7 +34,7 @@ Built-in profiles
     starting magnetization) and Mo/V/Ta/Hf/W semicore PAW on the OLCF Lux GPU pw.x build.
     Broyden mixing with the usual beta 0.2-0.3 diverged or stalled there; a smaller beta (0.1)
     with a longer Broyden history (12 instead of 8) converged the 128-atom W-Ta-Cr-V-Hf-Mo test
-    cell (k4: 42 SCF iterations, k6: 41) and is the AI4Science Studio Lux W-alloy default.
+    cell (k4: 42 SCF iterations, k6: 41).
     These are solver-stability settings, not physics: the converged energy is set by the
     convergence threshold, not by the mixing path.
 """

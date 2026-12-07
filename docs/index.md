@@ -72,6 +72,8 @@ the framework.
   and [Lux](quantum-espresso-lux.md) (GPU build and launcher for `pw.x`, `neb.x`, `ph.x`,
   `hp.x`, and post-processing tools; CPU build for `epw.x`)
 - [vLLM on Aurora](vllm-aurora.md)
+- [QE calculation sidecars and resource limits](qe-calculation-sidecars.md): timing-probe key
+  allow-list, per-calculation `workload.json` and `outcome.json`, resource-limit variables
 - [HPC task coordination](hpc-task-coordination.md) and
   [Aurora task-board read check](aurora-task-board-check.md)
 
