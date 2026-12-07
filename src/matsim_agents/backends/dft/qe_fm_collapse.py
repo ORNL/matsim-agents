@@ -136,25 +136,29 @@ def _save_fm_collapse_state(work_dir: str, state: dict[str, Any]) -> None:
     atomic_write_text(str(state_path), json.dumps(state, indent=2))
 
 
-def find_collapse(text: str, cfg: FMCollapseConfig, work_dir: str) -> Collapse | None:
+def find_collapse(text: str, cfg: FMCollapseConfig, work_dir: str | None = None) -> Collapse | None:
     """The first iteration at which the collapse rule holds in ``text``, or None.
 
-    When continuing from a checkpoint restart, the iteration count and low-moment window
-    history from previous segments are loaded and merged, ensuring short segments accumulate
-    toward the collapse threshold.
+    With ``work_dir``, when continuing from a checkpoint restart, the iteration count and
+    low-moment window history from previous segments are loaded and merged, ensuring short
+    segments accumulate toward the collapse threshold. Without it the call is stateless and
+    judges ``text`` alone (a finished log).
     """
     totals = [abs(x) for x in total_magnetizations(text)]
 
-    # Load state from previous segments if this is a restart
-    prev_state = _load_fm_collapse_state(work_dir)
-    prev_totals = prev_state.get("totals", [])
+    if work_dir is None:
+        all_totals = totals
+    else:
+        # Load state from previous segments if this is a restart
+        prev_state = _load_fm_collapse_state(work_dir)
+        prev_totals = prev_state.get("totals", [])
 
-    # Merge previous and current totals (assume fresh SCF if none recorded)
-    all_totals = prev_totals + totals
+        # Merge previous and current totals (assume fresh SCF if none recorded)
+        all_totals = prev_totals + totals
 
-    # Save state for next restart before checking collapse
-    if all_totals:
-        _save_fm_collapse_state(work_dir, {"totals": all_totals})
+        # Save state for next restart before checking collapse
+        if all_totals:
+            _save_fm_collapse_state(work_dir, {"totals": all_totals})
 
     start = max(cfg.min_iterations, cfg.window)
     for end in range(start, len(all_totals) + 1):

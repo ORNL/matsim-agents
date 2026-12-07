@@ -79,6 +79,7 @@ def _al_yaml(tmp_path: Path) -> Path:
 @pytest.fixture
 def hydragnn_env(monkeypatch, tmp_path):
     monkeypatch.setenv("HYDRAGNN_DIR", str(tmp_path / "HydraGNN"))
+    monkeypatch.setenv("HYDRAGNN_BEST6_LOGDIR", str(tmp_path / "BEST6"))
 
 
 @pytest.mark.parametrize("path", SELECTIONS, ids=lambda path: path.stem)
