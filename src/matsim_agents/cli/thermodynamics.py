@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import typer
@@ -48,4 +49,49 @@ def finite_temperature(
         )
     if "hull" in report:
         console.print(f"Hull target: {report['hull']['target_formula']}", markup=False)
+    console.print(f"report: {report['output_path']}", markup=False)
+
+
+def _load_competing_phases(config: Path):
+    from pydantic import ValidationError
+
+    from matsim_agents.workflows.competing_phases import load_competing_phases_config
+
+    try:
+        return load_competing_phases_config(config)
+    except (ValidationError, ValueError, OSError, KeyError) as exc:
+        console.print(f"error: {config}: {exc}", markup=False)
+        raise typer.Exit(code=1) from None
+
+
+@thermodynamics_app.command("competing-phases-plan")
+def competing_phases_plan(
+    config: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="Competing-phases YAML config."
+    ),
+) -> None:
+    """List the targets and competing prototypes that would be relaxed; relaxes nothing."""
+    from matsim_agents.workflows.competing_phases import plan_competing_phases
+
+    console.print_json(json.dumps(plan_competing_phases(_load_competing_phases(config))))
+
+
+@thermodynamics_app.command("competing-phases-run")
+def competing_phases_run(
+    config: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="Competing-phases YAML config."
+    ),
+) -> None:
+    """Relax targets and competing phases with the MLIP and report hull-based phase stability."""
+    from matsim_agents.workflows.competing_phases import run_competing_phases
+
+    report = run_competing_phases(
+        _load_competing_phases(config), log=lambda line: console.print(line, markup=False)
+    )
+    for target in report["targets"]:
+        console.print(
+            f"{target['label']}: phase_stability={target['phase_stability']} "
+            f"E_hull={target.get('energy_above_hull_eV_per_atom')}",
+            markup=False,
+        )
     console.print(f"report: {report['output_path']}", markup=False)
