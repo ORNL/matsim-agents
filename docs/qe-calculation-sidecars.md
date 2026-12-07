@@ -80,3 +80,19 @@ come from `pw.out` through the existing parsers (`parse_pw_stdout`, `parse_obser
 
 A sidecar that cannot be written (for example a read-only directory) is logged and never fails the
 calculation.
+
+## Resource limits passed through the environment
+
+An external launcher or scheduler that owns the allocation can set two limits without editing any
+configuration. Both are read when a QE run is launched (`QEBackend`, and `run_pw` for relaxations).
+Unset or empty means the variable is ignored and behaviour is unchanged; a value that is not a
+positive integer raises `ValueError` naming the variable, so a requested limit is never dropped
+silently. Generated `pw.in` files do not depend on either variable.
+
+| Variable | Effect when set |
+| --- | --- |
+| `MATSIM_DFT_NPOOL` | exports `QE_NPOOL=<value>` to the launch environment; the step launchers (for example `deployments/lux/launchers/_qe-step-lux.sh`) turn it into `pw.x -nk`. It replaces an inherited `QE_NPOOL`. A launcher that does not read `QE_NPOOL` is unaffected. |
+| `MATSIM_DFT_TIMEOUT_SEC` | timeout of one `pw.x` launch in seconds; replaces the configured `dft.qe.timeout_sec` (default 7200). Checkpointing (`dft.qe.checkpoint`) uses the same value. |
+
+The pool count in effect is also recorded in `workload.json` (`intended.npool`) and, as pw.x
+reports it, in `outcome.json` (`npool`).

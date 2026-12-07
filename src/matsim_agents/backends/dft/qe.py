@@ -42,6 +42,7 @@ from ase.io import read as ase_read
 
 from matsim_agents.backends.dft import qe_checkpoint, qe_fm_collapse, qe_scf_fallback
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
+from matsim_agents.backends.dft.launch_env import dft_timeout_sec, with_npool
 from matsim_agents.backends.dft.process import TIMEOUT_RETURN_CODE
 from matsim_agents.backends.dft.qe_relax import (
     QESettings,
@@ -64,7 +65,8 @@ class QEBackend:
 
     def __init__(self, cfg: QEBackendConfig) -> None:
         self.cfg = cfg
-        self.timeout_sec = cfg.timeout_sec
+        # MATSIM_DFT_TIMEOUT_SEC (when set) replaces the configured timeout; see launch_env.
+        self.timeout_sec = dft_timeout_sec(cfg.timeout_sec)
 
     # ----- input prep -------------------------------------------------------
 
@@ -215,6 +217,7 @@ class QEBackend:
     def _run_one(self, spec: DFTJobSpec) -> DFTResult:
         cfg = self.cfg
         launch = spec.require_launch()
+        timeout_sec = dft_timeout_sec(cfg.timeout_sec)  # MATSIM_DFT_TIMEOUT_SEC, when set
         os.makedirs(spec.work_dir, exist_ok=True)
 
         input_path = os.path.join(spec.work_dir, "pw.in")
@@ -242,7 +245,7 @@ class QEBackend:
         ]
 
         # The checkpoint deadline is read from the environment pw.x is launched with.
-        env = launch.environment()
+        env = with_npool(launch.environment())  # QE_NPOOL from MATSIM_DFT_NPOOL, if set
         exit_files = [
             os.path.join(spec.work_dir, "pwscf.EXIT"),
             os.path.join(spec.work_dir, "tmp", "pwscf.EXIT"),
@@ -262,7 +265,7 @@ class QEBackend:
             if cfg.checkpoint.enabled:
                 try:
                     plan = qe_checkpoint.prepare(
-                        spec.work_dir, input_path, cfg.checkpoint, cfg.timeout_sec, environ=env
+                        spec.work_dir, input_path, cfg.checkpoint, timeout_sec, environ=env
                     )
                 except qe_checkpoint.CheckpointError as exc:
                     if result is not None:
@@ -293,7 +296,7 @@ class QEBackend:
                     argv,
                     cwd=spec.work_dir,
                     stdout_path=stdout_path,
-                    timeout_sec=cfg.timeout_sec,
+                    timeout_sec=timeout_sec,
                     env=env,
                     cfg=cfg.fm_collapse,
                     exit_files=exit_files,
@@ -306,7 +309,7 @@ class QEBackend:
                             cwd=spec.work_dir,
                             stdout=logf,
                             stderr=subprocess.STDOUT,
-                            timeout=cfg.timeout_sec,
+                            timeout=timeout_sec,
                             check=False,
                             env=env,
                         )
