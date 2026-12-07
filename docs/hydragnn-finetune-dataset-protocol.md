@@ -5,7 +5,8 @@ W–Ta–Cr–V–Hf–Mo campaign. Every calculation in the dataset must be tra
 - If a setting here changes, the change is a new commit to this file.
 - Calculations already run keep the commit they were run under.
 
-Status (2026-12-05): the layout, naming convention, DFT settings and round plan are fixed. Round 0
+Status (2026-12-07): a production active-learning strategy (size-tiered, seed ensemble) is
+proposed in "Production active learning" below. Earlier status (2026-12-05): the layout, naming convention, DFT settings and round plan are fixed. Round 0
 is implemented: the generator `scripts/datasets/finetune_round0.py`, magnetic labelling and
 collection in `scripts/datasets/near_equilibrium_qe.py`, and the job script
 `deployments/lux/jobs/job-finetune-round-lux.sh` (section 4). Rounds 1 and 2 are still
@@ -916,6 +917,147 @@ The 128-atom cells of 2-A also use 4×4×4, about 60 GPU-h per NM frame.
 
 Only a passing checkpoint is used in the campaign.
 
+### Production active learning (campaign, after the round-2 gate)
+
+Config: `campaigns/wtacrvhfmo/al.yaml`. It is separate from the round budget in "Totals". The
+numbers below are **proposals** from the measurements and the paper cited in this section. Those
+marked "calibrate" must be set from the first cycle. Costs beyond 54 sites are extrapolations.
+
+#### Why labels are collected at several cell sizes
+
+Lupo Pasini, Karabin and Eisenbach (MLST 5, 025015, 2024) trained HydraGNN on 256-atom NiPt
+lattices and tested on 864 and 2,048 atoms:
+- short-range physics transfers across sizes; the residual error comes from long-range
+  interactions;
+- adding 10–20 % of data from each larger size removes it, and matches training on the full
+  2,048-atom set at about half the training time;
+- transfer is one-directional: 864-atom data helps 2,048 atoms, 2,048-atom data does not help 864;
+- training cost is linear in atom count.
+
+Limits of that evidence: formation energy only, a classical NiPt potential, no defects, no
+magnetism. Whether it holds for DFT W–Ta–Cr–V–Hf–Mo with a moment head is **not established**.
+Hence the transfer gate below. Rule: many labels in cheap small cells, fewer in each larger cell,
+and a label at a larger size only when the smaller sizes do not already predict it.
+
+#### Tier ladder
+
+Conventional bcc r×r×r cells (2r³ sites). Target W 62.5, Ta 12.5, Cr 6.25, V 9.375, Hf 3.125,
+Mo 6.25 at.%. Compare tiers at matched composition and report the composition error.
+
+| Tier (sites) | r | Composition vs target | k-mesh | Runs / cycle | `n_select` | `max_dft_calculations` | Labels / cycle | Share |
+|---|---|---|---|---|---|---|---|---|
+| 54 | 3 | max error 0.69 at.% | 6×6×6 | 4 (300, 1000, 1500, 2000 K) | 12 | 24 | 96 | 57 % |
+| 128 | 4 | exact | 5×5×5 | 4 (same) | 6 | 12 | 48 | 29 % |
+| 250 | 5 | error 0.175 at.% | 4×4×4 | 4 (same) | 2 | 4 | 16 | 10 % |
+| 432 | 6 | error 0.116 at.% | 3×3×3 | 2 (1000, 2000 K) | 2 | 4 | 8 | 5 % |
+| 1,024 | 8 | exact | 3×3×3 | none | | | 0 | 0 % |
+
+- Each selected frame gets two labels: NM plus the sampled DLM pattern above 311 K, NM plus AFM
+  at 300 K (`magnetism.states`, `md.dlm_spin_flip_fs`). FM starts are left to rounds 0–2.
+- The 1,024-site tier is a benchmark only: its production QE reference uses the owner's 3×3×3.
+- Non-cubic 256 (4×4×8) and 512 (4×8×8) are exact in composition and can replace 250 and 432.
+- k-mesh rule: about ceil(18 / r) per axis, so the k-point spacing is never coarser than the
+  6×6×6 on 54 sites. `kpts` is excluded from `qe_settings_sha256` and stored per frame, so the
+  per-tier meshes keep one method signature. Cutoffs and pseudopotentials stay identical.
+- There is no per-size quota in the AL code. A tier is one `al run` with the values of its row
+  exported (`AL_KPTS`, `AL_N_SELECT`, `AL_MAX_DFT`, `AL_T_K`, `AL_DLM_FS`, `AL_MAG_STATES`).
+
+#### Cost
+
+Measured round-0 wall hours per converged 54-site frame (6×6×6, 180/2160 Ry, 1 GPU per frame):
+
+| State | Frames | Median | Mean | Max |
+|---|---|---|---|---|
+| NM | 824 | 0.82 | 0.73 | 1.88 |
+| AFM | 140 | 4.38 | 3.94 | 10.47 |
+| FM | 113 | 2.16 | 3.22 | 10.03 |
+
+Extrapolation, **estimates**: cost scales as k-points × N² to N³ (k-points ≈ k³ / 2).
+GPU-h per labelled frame (NM + AFM or DLM, medians) and per cycle:
+
+| Tier | Factor vs 54 | GPU-h / frame | Frames / cycle | GPU-h / cycle |
+|---|---|---|---|---|
+| 54 | 1 | 5.2 (measured) | 48 | ~250 |
+| 128 | 3.3–7.8 | 17–41 | 24 | 410–980 |
+| 250 | 6.3–29 | 33–153 | 8 | 260–1,220 |
+| 432 | 8.3–66 | 43–343 | 4 | 170–1,370 |
+| **Cycle** | | | **84** | **~1,100–3,800** |
+
+- Label counts shrink 12-fold from 54 to 432 sites, but the GPU-h share does not: the large tiers
+  cost as much as the small ones. This is the reason for the gate.
+- Whether one GPU holds a 432-site frame at 3×3×3 is untested. Measure one frame of each tier
+  before the first cycle and replace the estimates.
+- Ensemble: four fine-tunes (seeds 0–3) per cycle, 4× the single fine-tune cost. Measure it from
+  fine-tune 3.
+
+#### Uncertainty source: seed ensemble
+
+- `acquisition.strategy: ensemble` with `mlip.ensemble_models` (three members) plus the primary:
+  four moment-head models (variant magnetic = 2), fine-tuned on identical data from the same
+  branch-7 start (`FT_INIT` = BEST6, `FT_SEED=0..3`,
+  `deployments/lux/jobs/job-hydragnn-formation-ft-lux.sh`). Only seeds differ.
+- Score: force RMS disagreement of the four members, in eV/Å.
+- `min_uncertainty_eV_per_A: 0.02` is a start value; **calibrate** to the median disagreement on
+  the t054 benchmark after cycle 0. If every candidate is below it the top `n_select` are taken
+  anyway, so the threshold alone never stops a run. Stopping is the rule below.
+- The loop retrains only the primary. The members are retrained between cycles outside the loop,
+  hence `trainer.enabled: false` and `loop.n_iterations: 1`.
+- Prerequisite: the four seeds of fine-tune 3 (the round-2 model) exist before cycle 1.
+
+#### Selection
+
+- Frames: Langevin MD, 1 fs, 5,000 steps, `sample_every` 250 (250 fs, about two periods of the
+  fastest W-dominated mode near 7 THz). 20 candidates per seed structure.
+- Seed structures: at least 8 per run for 54 and 128 sites, at least 4 for 250 and 432
+  (at least 80 candidates). Strata, a proposal: 50 % campaign composition, 30 % near-composition
+  variants (±3 at.% per element), 20 % sub-systems (quaternary to quinary).
+- Diversity (`diversity_filter`): greedy farthest-point on the 118-element composition fraction
+  vector plus the score, both weights 1. The weights are not configurable. Composition fractions
+  span 0–1 and the score 0.02–0.3 eV/Å, so composition dominates the choice and the score seeds
+  it. Per-composition quotas are realised by the seed strata, not by a quota setting.
+- Temperatures: 300 K ordered (NM, AFM), 1000 and 1500 K DLM (5 fs) plus NM, 2000 K DLM plus NM.
+
+#### Transfer gate (before labelling at a larger tier)
+
+All five tiers are scored every run (`loop.benchmark_sets` t054 to t1024, frozen, built at
+matched composition, disjoint from every training label). In cycle 1, run the tiers in order.
+Label tier t+1 only if, for the primary model on benchmark t(t+1), either of these holds:
+- force MAE exceeds 1.5× the force MAE on benchmark t(t) and is above 0.01 eV/Å;
+- formation-energy MAE exceeds 1.5× that of benchmark t(t) and is above 5 meV/atom.
+
+The 1.5× factor and the floors are proposals, **calibrate** them on the first scores. If tier
+t+1 fails the gate in cycle 1, its labels follow the share in the ladder table. If it passes,
+its share is halved in the next cycle. Re-check the gate every cycle: adding a smaller-tier
+label can never fix a larger-tier error that persists. Tier 1,024 has no labels: if its
+benchmark fails the gate at the end, its fix is a one-off 1,024-site label set (the paper's
+20 %-from-largest rule), decided by the owner.
+
+#### Stopping
+
+Stop the campaign AL at the first of:
+- Budget: 6 cycles, about 6,500–23,000 GPU-h (estimates), and `max_dft_calculations` per run
+  (the table).
+- Plateau: after retraining the four members, the force MAE and formation-energy MAE on every
+  benchmark of t054 to t432 improve by less than 5 % over the previous cycle, in 2 consecutive
+  cycles. The 5 % is a proposal.
+
+No code applies the plateau rule. `state.benchmark[name]["metrics"]` in each run's iteration
+state (`force_mae_eV_per_A`, `formation_energy_mae_eV_per_atom`) gives the numbers, and the
+cycle decision is taken by hand from them. Because the loop does not retrain, the benchmarks of a
+run score the models of the **previous** cycle: the plateau is read from the first run of the
+next cycle.
+
+#### Cycle
+
+1. Fine-tune the four seeds on all labels so far.
+2. For each tier in ascending order, subject to the gate, for each temperature: one `al run` with
+   the tier's values (fresh `AL_OUT`).
+3. Read the benchmarks, apply the stopping rule, repeat.
+
+Superseded text: the 4×4×4, 100/1200 Ry wording of sections 2 and 5 (and the 4×4×4 and about 60
+GPU-h per NM frame of the 128-atom cells of 2-A above) predates the owner's 6×6×6, 180/2160 Ry
+decision of 2026-12-05; the decision log is authoritative.
+
 ### Totals
 
 | | QE calcs | ≈ GPU-h | ≈ node-h |
@@ -1104,3 +1246,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-06 | Collapsed FM starts are labels: the moment-size head must learn that FM order dies in those environments (user). A collapsed FM start, and any spin-polarized SCF that reaches `electron_maxstep`, is rerun once from its saved density with `mixing_mode='local-TF'`, `mixing_beta` 0.1 (`dft.qe.scf_fallback`) to the same `conv_thr`. No DFT tolerance changed; settings fingerprint unchanged |
 | 2026-12-06 | Round 0 moved onto the FM collapse stop (user's go). Running link 1 of the 16 groups was kept. The 84 pending jobs (464409–464492) were cancelled and resubmitted with the same chain shape from job worktree `matsim-agents-round0-fm` (5e43e110): label links 2–6 are 465065–465144 and relax links 1–4 are 465145–465148. Fingerprint and pristine `pw.in` unchanged. Script `scripts/datasets/round0/resubmit-round0-fmstop.sh` |
 | 2026-12-06 | Round 0 stays on 5e43e110 (user: option (a)): links 2–6 and the relaxations run unchanged; the FM starts that collapse in them are stopped without a label. Once the fallback is merged, one extra label link from a new job worktree reruns only the unconverged and collapsed frames (the fallback starts from each frame's saved density); it is submitted after the user's go with a cost estimate |
+| 2026-12-07 | Production active learning proposed (`campaigns/wtacrvhfmo/al.yaml`, validated with `al validate-config`): one run per cell-size tier (54, 128, 250, 432 sites; label share 57/29/10/5 %), uncertainty from a four-seed moment-head ensemble, per-tier k-meshes (kpts is outside the method signature), transfer gate on frozen per-size benchmarks, stop at the budget or a 5 % plateau in 2 cycles. Basis: Lupo Pasini et al., MLST 5, 025015 (2024). Numbers are proposals to calibrate; costs beyond 54 sites are estimates |
