@@ -47,7 +47,9 @@ from matsim_agents.backends.dft.qe_probe import PROBE_ALLOWED_KEYS
 from matsim_agents.backends.dft.qe_relax import parse_pw_stdout
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
+from matsim_agents.core.node_hour_cap import external_node_hour_cap
 from matsim_agents.core.upf import UPFError, parse_upf_header
+from matsim_agents.execution.budget import BudgetLedger
 
 WORKLOAD_FILE = "workload.json"
 OUTCOME_FILE = "outcome.json"
@@ -183,7 +185,10 @@ class OutcomeRecord(_Record):
     error_text: str | None = None
     node_hours_consumed: float | None = Field(None, ge=0.0)
     node_hours_source: str | None = Field(
-        None, description="Where node_hours_consumed came from, e.g. 'ledger' or 'launch'."
+        None, description="Where node_hours_consumed came from, e.g. 'ledger' or 'caller'."
+    )
+    node_hour_cap: float | None = Field(
+        None, description="External node-hour cap (MATSIM_MAX_NODE_HOURS) in force, if any."
     )
 
 
@@ -557,16 +562,26 @@ def build_outcome(
     wall_time_sec: float | None = None,
     node_hours: float | None = None,
     node_hours_source: str | None = None,
+    ledger: BudgetLedger | None = None,
     output_name: str = OUTPUT_FILE,
 ) -> OutcomeRecord:
     """Summarize the finished (or interrupted) run in *calc_dir* from its ``pw.out``.
 
     *wall_time_sec* is used only when pw.x printed no wall time (a killed run). A missing or
     empty output gives an unconverged record with ``error_text`` set, never an exception.
+
+    Node-hours: *node_hours* (with *node_hours_source*) if given; otherwise, when a *ledger* is
+    given, the actual node-hours it recorded for this calculation's latest attempt, if that
+    attempt is consumed. The external ``MATSIM_MAX_NODE_HOURS`` cap in force is recorded as
+    ``node_hour_cap``.
     """
     directory = Path(calc_dir)
     output = directory / output_name
     input_path = directory / INPUT_FILE
+    if node_hours is None and ledger is not None:
+        entry = ledger.latest_entry(calc_id or directory.name)
+        if entry is not None and entry.state == "consumed":
+            node_hours, node_hours_source = entry.actual_node_hours or 0.0, "ledger"
     fields: dict[str, Any] = {
         "engine_version": engine_version(),
         "engine_commit": commit if commit is not None else engine_commit(),
@@ -576,6 +591,7 @@ def build_outcome(
         "wall_time_sec": wall_time_sec,
         "node_hours_consumed": node_hours,
         "node_hours_source": node_hours_source if node_hours is not None else None,
+        "node_hour_cap": external_node_hour_cap(),
     }
     if not output.is_file() or output.stat().st_size == 0:
         return OutcomeRecord(

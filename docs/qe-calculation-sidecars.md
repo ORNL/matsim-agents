@@ -96,3 +96,27 @@ silently. Generated `pw.in` files do not depend on either variable.
 
 The pool count in effect is also recorded in `workload.json` (`intended.npool`) and, as pw.x
 reports it, in `outcome.json` (`npool`).
+
+## Node-hour cap
+
+`MATSIM_MAX_NODE_HOURS` lets an external launcher bound the node-hours a run may spend. It is a
+hard stop: the budget ledger refuses to reserve (or retry) beyond it, counting reserved, committed
+and consumed node-hours together, and the multi-formula campaign stops when its used node-hours
+reach it. The campaign's own `budget.max_node_hours` or ledger total still applies; the stricter of
+the two wins, so a campaign can lower the cap but never raise it. Unset or empty: no external cap
+and nothing changes. A value that is not a positive finite number raises `ValueError`.
+
+```python
+from matsim_agents.core.node_hour_cap import external_node_hour_cap
+from matsim_agents.execution.budget import BudgetLedger
+
+ledger = BudgetLedger(total_node_hours=100.0)
+ledger.apply_external_cap(external_node_hour_cap())  # optional: the ledger also reads the variable
+```
+
+The cap is read at use and never written into saved state: `ledger.json`, campaign state and
+manifests are unchanged by it. `outcome.json` records the cap in force (`node_hour_cap`) and the
+consumption: `matsim-agents dft write-outcome CALC_DIR --ledger LEDGER.json` reports the
+`actual_node_hours` the ledger recorded for the calculation's latest attempt (`node_hours_source`
+is `ledger`), `--node-hours` states a figure directly (`caller`), and neither is reported while the
+attempt is not yet consumed.

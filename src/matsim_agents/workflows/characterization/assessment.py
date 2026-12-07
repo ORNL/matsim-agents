@@ -56,7 +56,7 @@ def _assess_properties(contract: CharacterizationContract) -> CharacterizationRe
             dft_backend=contract.methods.dft.backend if contract.methods.dft else None,
             executables=contract.transport_executables,
             calculation_cost_node_hours=contract.node_hours_per_calculation,
-            remaining_node_hours=contract.budget.max_node_hours,
+            remaining_node_hours=contract.budget.effective_max_node_hours(),
         ),
         approved=contract.dft_approved,
         recipe_properties=[r.name for r in contract.observables],

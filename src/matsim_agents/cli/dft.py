@@ -41,6 +41,14 @@ def dft_write_outcome(
     node_hours: float | None = typer.Option(
         None, "--node-hours", min=0.0, help="Node-hours the job consumed, if known."
     ),
+    ledger: Path | None = typer.Option(
+        None,
+        "--ledger",
+        exists=True,
+        dir_okay=False,
+        help="Budget ledger JSON; reports the node-hours it recorded for the calculation "
+        "(--calc-id, default the directory name). --node-hours wins when both are given.",
+    ),
 ) -> None:
     """Write outcome.json next to pw.out, for example after a scheduler job has finished.
 
@@ -48,15 +56,20 @@ def dft_write_outcome(
     ``error_text`` in it. A missing or empty pw.out gives an unconverged record.
     """
     from matsim_agents.backends.dft.qe_sidecars import write_outcome
+    from matsim_agents.execution.budget import BudgetLedger
 
-    path = write_outcome(
-        calc_dir,
-        calc_id=calc_id,
-        return_code=return_code,
-        wall_time_sec=wall_time_sec,
-        node_hours=node_hours,
-        node_hours_source="caller" if node_hours is not None else None,
-    )
+    try:
+        path = write_outcome(
+            calc_dir,
+            calc_id=calc_id,
+            return_code=return_code,
+            wall_time_sec=wall_time_sec,
+            node_hours=node_hours,
+            node_hours_source="caller" if node_hours is not None else None,
+            ledger=BudgetLedger.load(ledger) if ledger is not None else None,
+        )
+    except ValueError as exc:  # an unusable MATSIM_MAX_NODE_HOURS or ledger file
+        raise typer.BadParameter(str(exc)) from None
     typer.echo(str(path))
 
 

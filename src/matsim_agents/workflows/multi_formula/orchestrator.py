@@ -317,7 +317,8 @@ def _budget_stop_reason(campaign: CampaignState) -> str | None:
         return "max_active_learning_iterations budget reached"
 
     node_hours = sum(record.node_hours for record in campaign.formula_runs.values())
-    if campaign.budget.max_node_hours is not None and node_hours >= campaign.budget.max_node_hours:
+    node_hour_limit = campaign.budget.effective_max_node_hours()
+    if node_hour_limit is not None and node_hours >= node_hour_limit:
         return "max_node_hours budget reached"
     return None
 
@@ -334,9 +335,10 @@ def _admissible_batch_size(
         remaining = max(0, campaign.budget.max_dft_calculations - used)
         if policy.reserved_dft_calculations_per_formula:
             admitted = min(admitted, remaining // policy.reserved_dft_calculations_per_formula)
-    if campaign.budget.max_node_hours is not None:
+    node_hour_limit = campaign.budget.effective_max_node_hours()
+    if node_hour_limit is not None:
         used = sum(record.node_hours for record in campaign.formula_runs.values())
-        remaining = max(0.0, campaign.budget.max_node_hours - used)
+        remaining = max(0.0, node_hour_limit - used)
         if policy.reserved_node_hours_per_formula:
             admitted = min(admitted, int(remaining // policy.reserved_node_hours_per_formula))
     return admitted
