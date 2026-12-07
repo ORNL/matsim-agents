@@ -182,6 +182,7 @@ _DEFAULT_HOP_MECHANISM = {
     "void": "vacancy_cluster_rearrangement",
     "solute_vacancy": "solute_vacancy_exchange",
     "gas_vacancy_complex": "he_vacancy_hop",
+    "bubble": "vacancy_cluster_rearrangement",
     "vacancy": "vacancy_hop",
 }
 # Families whose default applies only to a non-host mover; a host atom hopping into the
