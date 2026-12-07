@@ -76,6 +76,7 @@ FAMILIES = (
     "solute_cluster",
     "gas_interstitial",
     "gas_vacancy_complex",
+    "bubble",
 )
 
 # Nearest class the NEB endpoint contract can express; the family stays in the record.
@@ -97,6 +98,7 @@ NEB_DEFECT_TYPE: dict[str, DefectType] = {
     "solute_cluster": "vacancy",
     "gas_interstitial": "interstitial",
     "gas_vacancy_complex": "vacancy",
+    "bubble": "vacancy",
 }
 
 
@@ -176,6 +178,26 @@ class GasSpec(_Family):
     )
 
 
+class BubbleSpec(_Family):
+    """Gas-filled voids: the ``size`` vacancies nearest the supercell centre hold He or H.
+
+    ``gas_per_vacancy`` ratios give ``round(ratio * size)`` gas atoms spread round-robin over
+    the vacancies (at most 14 per cavity, the limit of the cavity placement). Starting
+    geometries only: nothing is relaxed and no equilibrium bubble pressure is implied.
+    """
+
+    species: tuple[Literal["He", "H"], ...] = ("He", "H")
+    sizes: tuple[StrictInt, ...] = (9, 15)
+    gas_per_vacancy: tuple[float, ...] = (0.5, 1.0, 2.0)
+
+    @field_validator("gas_per_vacancy")
+    @classmethod
+    def _ratios(cls, value: tuple[float, ...]) -> tuple[float, ...]:
+        if not value or any(not 0 < v <= 14 or v != v for v in value):
+            raise ValueError("gas_per_vacancy must hold ratios in (0, 14]")
+        return value
+
+
 class CatalogSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -195,6 +217,7 @@ class CatalogSpec(BaseModel):
     solute_sia: SoluteSiaSpec | None = None
     solute_pairs: SolutePairSpec | None = None
     gas: GasSpec | None = None
+    bubbles: BubbleSpec | None = None
 
     @field_validator("solutes", "transmutation")
     @classmethod
@@ -923,6 +946,55 @@ def _build_gas(build: CatalogBuild, spec: CatalogSpec, lat: _Lattice) -> None:
                 _try(build, label, make_cx)
 
 
+def _build_bubbles(build: CatalogBuild, spec: CatalogSpec, lat: _Lattice) -> None:
+    cfg = spec.bubbles
+    if cfg is None:
+        return
+    a = spec.lattice_parameter_A
+    order = np.lexsort((np.arange(len(build.parent)), lat.distances[lat.centre]))
+    for size in cfg.sizes:
+        if not 2 <= size < len(build.parent) // 4:
+            build.skipped.append({"label": f"bubble_v{size}", "reason": "size outside 2..N/4"})
+            continue
+        sites = tuple(int(i) for i in order[:size])
+        for gas in cfg.species:
+            counts = sorted({max(1, round(r * size)) for r in cfg.gas_per_vacancy})
+            for count in counts:
+                label = f"bubble_V{size}_{gas}{count}"
+
+                def make(sites=sites, gas=gas, count=count, label=label, size=size):
+                    if count > 14 * size:
+                        raise ValueError(
+                            f"{count} {gas} atoms exceed 14 per cavity in {size} cavities"
+                        )
+                    placements = tuple(
+                        GasPlacement(species=gas, placement="vacancy", anchor_site=sites[i % size])
+                        for i in range(count)
+                    )
+                    gas_spec = GasComplexSpec(
+                        vacancy_sites=sites, gas=placements, lattice_parameter=a
+                    )
+                    atoms, config = generate_gas_complex(build.parent, build.parent_id, gas_spec)
+                    _entry(
+                        build,
+                        atoms,
+                        family="bubble",
+                        label=label,
+                        generator="generate_gas_complex",
+                        components=("V",) * size + (f"{gas}_int",) * count,
+                        parameters={
+                            "species": gas,
+                            "n_vacancies": size,
+                            "n_gas": count,
+                            "gas_per_vacancy": round(count / size, 4),
+                            "sites": ",".join(map(str, sites)),
+                            "notation": config.notation,
+                        },
+                    )
+
+                _try(build, label, make)
+
+
 # ------------------------------------------------------------------------ driver #
 
 
@@ -939,6 +1011,7 @@ def build_catalog(spec: CatalogSpec) -> CatalogBuild:
     _build_vi_pairs(build, spec, lattice)
     _build_solutes(build, spec, lattice)
     _build_gas(build, spec, lattice)
+    _build_bubbles(build, spec, lattice)
     return build
 
 

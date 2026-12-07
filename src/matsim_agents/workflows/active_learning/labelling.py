@@ -63,6 +63,17 @@ log = logging.getLogger(__name__)
 CandidateSelector = Callable[[list[Candidate], np.ndarray, int], list[Candidate]]
 
 
+class TerminalNoLabelOutcome:
+    """Marker for a terminal no-label outcome (e.g., FM collapse) that should not be rerun."""
+
+    def __init__(self, attempt_id: str):
+        self.attempt_id = attempt_id
+        self.converged = False
+        self.backend = None
+        self.return_code = None
+        self.notes = "Terminal no-label outcome (e.g., FM collapse)"
+
+
 def _scientific_dft_payload(cfg: ALConfig, elements: set[str]) -> dict[str, Any]:
     return scientific_dft_payload(cfg.dft, elements)
 
@@ -182,6 +193,7 @@ def _label_with_dft(
     cached = _load_dft_labels(ledger)
     reused: dict[str, Any] = {}
     pending = []
+    terminal_outcomes: dict[str, str] = {}  # job_id -> attempt_id for terminal outcomes
     for spec in specs:
         result = cached.get(_dft_label_key(cfg, spec))
         if (
@@ -189,7 +201,21 @@ def _label_with_dft(
             or result.backend != backend.name
             or not _cached_attempt_valid(it_dir.parent, i, spec, result, cfg)
         ):
-            pending.append(spec)
+            # Check if this spec has a terminal no-label outcome (e.g., FM collapse) from a
+            # previous iteration; if so, skip rerunning it.
+            terminal = False
+            terminal_attempt_id = None
+            for attempt_record in read_attempts(it_dir.parent, kind="single_point"):
+                if attempt_record.get("identity") == spec.job_id:
+                    attempt_dir = it_dir.parent / ATTEMPTS_DIR / attempt_record["attempt_id"]
+                    if _attempt_has_terminal_outcome(attempt_dir):
+                        terminal = True
+                        terminal_attempt_id = attempt_record["attempt_id"]
+                        break
+            if terminal:
+                terminal_outcomes[spec.job_id] = terminal_attempt_id
+            else:
+                pending.append(spec)
             continue
         reused[spec.job_id] = result
     if attempt_budget is not None:
@@ -220,33 +246,54 @@ def _label_with_dft(
         log.info("Iter %d: reusing %d saved DFT labels from %s", i, len(reused), ledger)
     state.n_dft_reused = len(reused)
 
+    if terminal_outcomes:
+        log.info(
+            "Iter %d: %d specs have terminal no-label outcomes (not rerunning)",
+            i,
+            len(terminal_outcomes),
+        )
+
     by_job = dict(reused)
+    # Add terminal outcomes to by_job with marker objects
+    for job_id, attempt_id in terminal_outcomes.items():
+        by_job[job_id] = TerminalNoLabelOutcome(attempt_id)
 
     def save(spec: DFTJobSpec, result: Any) -> None:
+        from matsim_agents.backends.dft.qe_fm_collapse import STOP_REASON
+
         by_job[spec.job_id] = result
         hashes = _artifact_hashes(Path(spec.work_dir), backend.name) if result.converged else {}
-        update_attempt(
-            Path(spec.work_dir).parent,
-            status="converged" if result.converged else "failed",
-            return_code=result.return_code,
-            notes=result.notes,
-            artifact_sha256=hashes,
-        )
+
+        # FM collapse is a terminal no-label outcome: stopped by the watcher, will be rerun
+        # with SCF fallback mixing in a later iteration. Mark it so it is not rerun on resume.
+        status = "converged" if result.converged else "failed"
+        attempt_fields = {
+            "status": status,
+            "return_code": result.return_code,
+            "notes": result.notes,
+            "artifact_sha256": hashes,
+        }
+        if not result.converged and result.notes and STOP_REASON in result.notes:
+            attempt_fields["no_label_terminal"] = True
+
+        update_attempt(Path(spec.work_dir).parent, **attempt_fields)
         if result.converged:
             _save_dft_label(ledger, _dft_label_key(cfg, spec), result)
 
     run_dft_batch(pending, backend, placement.pool("dft"), on_complete=save)
     results = [by_job[spec.job_id] for spec in specs]
     n_ok = sum(1 for r in results if r.converged)
+    n_terminal = sum(1 for r in results if isinstance(r, TerminalNoLabelOutcome))
     state.n_dft_converged = n_ok
-    state.n_dft_failed = len(results) - n_ok
+    state.n_dft_failed = len(results) - n_ok - n_terminal
     state.timings_sec["dft"] = time.time() - t0
     log.info(
-        "Iter %d: %s converged=%d failed=%d",
+        "Iter %d: %s converged=%d failed=%d terminal=%d",
         i,
         backend.name.upper(),
         n_ok,
-        len(results) - n_ok,
+        state.n_dft_failed,
+        n_terminal,
     )
 
     if cfg.loop.fail_fast and state.n_dft_failed:
@@ -300,6 +347,17 @@ def _cached_attempt_valid(
         == (spec.magnetic_config.fingerprint() if spec.magnetic_config is not None else None)
         and result.converged
     )
+
+
+def _attempt_has_terminal_outcome(attempt_dir: Path) -> bool:
+    """True if the attempt holds a terminal outcome that should not be rerun (e.g., FM collapse)."""
+    if not (attempt_dir / "attempt.json").is_file():
+        return False
+    try:
+        record = json.loads((attempt_dir / "attempt.json").read_text(encoding="utf-8"))
+        return bool(record.get("no_label_terminal"))
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 def _artifact_hashes(work_dir: Path, backend: str) -> dict[str, str]:

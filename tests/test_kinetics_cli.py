@@ -60,7 +60,8 @@ def test_build_validate_kmc(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     network = json.loads(net.read_text())
     assert network["events"]
-    assert all(e.get("evidence", {}).get("qualification") != "qualified"
+    # qualification is a top-level field on events, not inside evidence
+    assert all(e.get("qualification") != "qualified"
                for e in network["events"])  # fmt: skip
     initial = json.loads(next((tmp_path / "neb").glob("*/neb-mlip-record.json")).read_text())
     start = initial["transition"]["initial"]["defect_config_id"]

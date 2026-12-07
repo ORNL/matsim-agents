@@ -90,6 +90,7 @@ from matsim_agents.backends.mlip.hydragnn_magnetic import (
     DEFAULT_NUM_RADIAL,
     DEFAULT_SIGN_THRESHOLD,
     MAGNETIC_FEATURES_KEY,
+    check_induced_sources,
     check_magnetic_spec,
     check_training_moments,
     install_magnetic_conditioning,
@@ -432,8 +433,11 @@ def _batch_loss_single_head_impl(
     if use_stress:
         cells = batch.cell.view(num_graphs, 3, 3).to(grads[1].dtype)
         volume = torch.linalg.det(cells).abs().view(num_graphs, 1, 1)
-        stress_pred = grads[1] / volume
         mask = batch.stress_mask.view(num_graphs)
+        # Unlabelled (non-periodic) frames have a zero cell: dividing by their volume gives 0/0 and
+        # a NaN gradient even though the loss selects them out, so give them a unit volume.
+        volume = torch.where(mask.view(-1, 1, 1), volume, torch.ones_like(volume))
+        stress_pred = grads[1] / volume
         target = batch.stress.view(num_graphs, 3, 3)
         loss = loss + s_w * F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
     if m_loss is not None:
@@ -977,9 +981,14 @@ def finetune_hydragnn_newhead(
     add_edges_pbc = get_radius_graph_pbc(radius=radius, max_neighbours=max_neighbours)
     magnetic = magnetic_features is not None
     moment_spec = magnetic_features if moment_head(magnetic_features) is not None else None
-    # With induced moments every site's DFT moment is a target, so no element is refused.
-    if magnetic and not predicts_induced(magnetic_features):
-        check_training_moments(
+    # With induced moments every site's DFT moment is a target, so no element is refused;
+    # a frame with moments but no directed site is, as the head would predict zero there.
+    if magnetic:
+        if predicts_induced(magnetic_features):
+            check = check_induced_sources
+        else:
+            check = check_training_moments
+        check(
             [*frames, *extra_frames, *(validation_frames or [])],
             magnetic_features,
             magnetic_induced_tolerance,
