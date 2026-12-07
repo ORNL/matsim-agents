@@ -79,6 +79,15 @@ def test_collapse_needs_the_whole_window_after_min_iterations():
     assert fmc.find_collapse(_scf([5.0, 0.0, 0.0, 0.5, 0.0, 0.0]), CFG) is None
 
 
+def test_segments_accumulate_toward_a_collapse_only_with_a_work_dir(tmp_path):
+    # two short segments: the window holds only across both, and only the stateful call joins them
+    assert fmc.find_collapse(_scf([13.5, 6.0, 0.05]), CFG, str(tmp_path)) is None
+    found = fmc.find_collapse(_scf([0.02, 0.01, 0.0]), CFG, str(tmp_path))
+    assert found is not None and found.iteration == 5
+    assert fmc.find_collapse(_scf([0.02, 0.01, 0.0]), CFG) is None
+    assert (tmp_path / ".fm_collapse_state.json").exists()
+
+
 def test_a_dilute_moment_is_not_a_collapse():
     # one Cr moment in a W or Ta cell: about 1 muB per cell whatever the cell size
     assert fmc.find_collapse(_scf([3.0] + [0.8] * 50), CFG) is None

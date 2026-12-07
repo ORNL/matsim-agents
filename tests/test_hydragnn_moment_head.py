@@ -309,6 +309,7 @@ def test_training_graphs_carry_directions_sizes_and_projected_moments():
 
 
 def test_loss_adds_the_size_error_and_trains_the_head():
+    pytest.importorskip("torch_geometric")
     from torch_geometric.data import Batch
 
     from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import (
