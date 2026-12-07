@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, m
 
 from matsim_agents.backends.dft.qe_convergence import parse_observables
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
+from matsim_agents.backends.dft.qe_scf_profiles import get_scf_profile, scf_settings_kwargs
 from matsim_agents.core.application import ATOMS_PER_CONVENTIONAL_CELL
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file as _sha256
@@ -140,11 +141,32 @@ class QEControls(BaseModel):
     kpts: tuple[StrictInt, StrictInt, StrictInt] = (1, 1, 1)
     conv_thr_ry: float = 1.0e-6
     mixing_beta: float = 0.2
+    scf_profile: str = Field(
+        default="default",
+        description=(
+            "Named SCF-solver profile (matsim_agents.backends.dft.qe_scf_profiles): sets "
+            "mixing_beta / mixing_ndim. 'default' changes nothing."
+        ),
+    )
     neb_images: StrictInt = 5
     hubbard_u_eV: dict[str, float] = Field(default_factory=dict)
     hubbard_manifold: dict[str, str] = Field(default_factory=dict)
     hubbard_projector: str = "ortho-atomic"
     functional: str = "PBE"
+
+    @model_validator(mode="after")
+    def _scf_profile_known_and_consistent(self) -> QEControls:
+        profile = get_scf_profile(self.scf_profile)  # unknown name -> ValueError
+        if (
+            profile.mixing_beta is not None
+            and "mixing_beta" in self.model_fields_set
+            and self.mixing_beta != profile.mixing_beta
+        ):
+            raise ValueError(
+                f"qe.mixing_beta={self.mixing_beta} contradicts scf_profile "
+                f"{self.scf_profile!r} (mixing_beta={profile.mixing_beta}); drop one"
+            )
+        return self
 
     @field_validator("pseudo_dir", "pseudo_manifest")
     @classmethod
@@ -228,6 +250,21 @@ class FullSupercellCampaign(BaseModel):
             numerical["convergence_report"] = str(Path(path).resolve().parent / report_path)
         data["numerical_qualification"] = numerical
         return cls.model_validate(data)
+
+    def with_scf_profile(self, name: str | None) -> FullSupercellCampaign:
+        """Copy of this campaign with the named SCF-solver profile selected.
+
+        ``None`` or an empty name returns ``self`` unchanged. An explicit selection by name wins
+        over the file's ``qe.mixing_beta``: the copy carries the profile's beta (see
+        ``qe_scf_profiles``); no other value changes. Unknown names raise ``ValueError``.
+        """
+        if not name:
+            return self
+        profile = get_scf_profile(name)
+        data = self.model_dump()
+        data["qe"]["scf_profile"] = name
+        data["qe"]["mixing_beta"] = profile.effective_mixing_beta(self.qe.mixing_beta)
+        return type(self).model_validate(data)
 
 
 # --------------------------------------------------------------------------------------------
@@ -443,6 +480,10 @@ def prepare_campaign(
         "hubbard_projector": cfg.qe.hubbard_projector,
         "functional": cfg.qe.functional,
     }
+    scf_kwargs = scf_settings_kwargs(cfg.qe.scf_profile, cfg.qe.mixing_beta)
+    if not get_scf_profile(cfg.qe.scf_profile).is_default():
+        # Recorded only for a non-default profile, so default manifests/signatures are unchanged.
+        settings.update({"scf_profile": cfg.qe.scf_profile, **scf_kwargs})
     campaign_method_signature = method_signature(
         {
             "backend": "qe",
@@ -537,7 +578,6 @@ def prepare_campaign(
                 degauss_ry=cfg.qe.degauss_ry,
                 kpts=cfg.qe.kpts,
                 conv_thr_ry=cfg.qe.conv_thr_ry,
-                mixing_beta=cfg.qe.mixing_beta,
                 hubbard_u_eV={
                     symbol: value
                     for symbol, value in cfg.qe.hubbard_u_eV.items()
@@ -551,6 +591,7 @@ def prepare_campaign(
                 hubbard_projector=cfg.qe.hubbard_projector,
                 functional=cfg.qe.functional,
                 pseudopotentials=pseudos,
+                **scf_kwargs,
                 pseudo_manifest=load_manifest(cfg.qe.pseudo_manifest)
                 if cfg.qe.pseudo_manifest
                 else None,

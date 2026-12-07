@@ -75,6 +75,10 @@ qe:
   kpts: [3, 3, 3]
   conv_thr_ry: 1.0e-7
   mixing_beta: 0.2
+  # Optional named SCF-solver profile (backends/dft/qe_scf_profiles.py). Not set here: the default
+  # (this file's mixing_beta, pw.x mixing_ndim, electron_maxstep 200) is unchanged. A site that needs
+  # slower Broyden mixing selects `scf_profile: hard-metal-conservative` (and drops mixing_beta) or passes
+  # --scf-profile to scripts/qe_kpoint_convergence.py prepare.
   neb_images: 5
 slurm:
   account: LRN110
