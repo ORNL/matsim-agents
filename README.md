@@ -282,6 +282,7 @@ matsim-agents defects charged-evidence QE-INPUT.json [--output FILE]  # make cha
 matsim-agents defects finite-size-evidence SAMPLES.json [--output FILE]  # fit neutral E_inf + A/L evidence
 matsim-agents thermodynamics finite-temperature BUNDLE.json [--output FILE]  # rank phases and optionally calculate a hull
 matsim-agents numerical-convergence run CONFIG.yaml [--stage STAGE] [--job-manifest FILE]  # restartable QE scans
+matsim-agents dft write-outcome|write-workload CALC_DIR  # outcome.json / workload.json sidecars next to pw.out / pw.in
 matsim-agents external spectra-pka check|prepare|run|status|import ...  # optional interface to externally installed SPECTRA-PKA; dry run by default
 matsim-agents external lammps check  # report the LAMMPS executable, version and packages (docs/external/lammps.md)
 matsim-agents capabilities check [--kind K] [--require NAME]  # which backends can run here

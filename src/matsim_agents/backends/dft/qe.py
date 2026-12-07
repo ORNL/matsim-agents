@@ -48,6 +48,7 @@ from matsim_agents.backends.dft.qe_relax import (
     recommend_settings,
     write_pw_input,
 )
+from matsim_agents.backends.dft.qe_sidecars import write_outcome, write_workload
 from matsim_agents.core.qe_output import qe_collinear_site_moments, qe_spin_mode
 
 if TYPE_CHECKING:
@@ -119,6 +120,14 @@ class QEBackend:
     # ----- run --------------------------------------------------------------
 
     def _render_input(self, spec: DFTJobSpec, input_path: str, fallback: bool) -> None:
+        """Write ``pw.in`` for ``spec`` and the ``workload.json`` sidecar that describes it."""
+        self._write_input(spec, input_path, fallback)
+        try:
+            write_workload(spec.work_dir, calc_id=spec.job_id, launch=spec.launch)
+        except Exception as exc:  # noqa: BLE001 - a sidecar must never fail the calculation
+            log.warning("%s: workload.json not written: %s", spec.job_id, exc)
+
+    def _write_input(self, spec: DFTJobSpec, input_path: str, fallback: bool) -> None:
         """Write ``pw.in`` for ``spec``; with ``fallback``, with the SCF fallback mixing."""
         cfg = self.cfg
         if cfg.pw_template is not None:
@@ -191,6 +200,19 @@ class QEBackend:
             )
 
     def run_one(self, spec: DFTJobSpec) -> DFTResult:
+        result = self._run_one(spec)
+        try:
+            write_outcome(
+                spec.work_dir,
+                calc_id=spec.job_id,
+                return_code=result.return_code,
+                wall_time_sec=result.wall_time_sec,
+            )
+        except Exception as exc:  # noqa: BLE001 - a sidecar must never fail the calculation
+            log.warning("%s: outcome.json not written: %s", spec.job_id, exc)
+        return result
+
+    def _run_one(self, spec: DFTJobSpec) -> DFTResult:
         cfg = self.cfg
         launch = spec.require_launch()
         os.makedirs(spec.work_dir, exist_ok=True)

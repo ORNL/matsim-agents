@@ -45,6 +45,7 @@ from ase.io import write as ase_write
 from matsim_agents.backends.dft.pseudo_validation import load_manifest
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.backends.dft.qe_scf_profiles import get_scf_profile, scf_settings_kwargs
+from matsim_agents.backends.dft.qe_sidecars import write_workload
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file as _sha256
 from matsim_agents.core.methods import method_signature
@@ -521,6 +522,7 @@ def prepare_gas_campaign(
             write_pw_input(ex.atoms, qs, str(d / "pw.in"), prefix=ex.calc_id, outdir="./tmp")
         )
         entry["input_sha256"] = _sha256(path)
+        write_workload(d, calc_id=ex.calc_id, commit=git_revision)
         blockers = list(resource_blockers)
         if ledger is not None and not ledger.can_dispatch(LEDGER_CATEGORY, request.node_hours):
             blockers.append(

@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, m
 from matsim_agents.backends.dft.qe_convergence import parse_observables
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.backends.dft.qe_scf_profiles import get_scf_profile, scf_settings_kwargs
+from matsim_agents.backends.dft.qe_sidecars import write_workload
 from matsim_agents.core.application import ATOMS_PER_CONVENTIONAL_CELL
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file as _sha256
@@ -602,6 +603,7 @@ def prepare_campaign(
                 )
             )
             entry["input_sha256"] = _sha256(path)
+            write_workload(d, calc_id=calc_id, commit=git_revision)
         entries.append(entry)
 
     parent = s["parent"]
