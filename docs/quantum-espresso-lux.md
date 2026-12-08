@@ -271,7 +271,7 @@ runtime. A second patch,
 [`patches/wannier90-lux-amdflang.patch`](../deployments/lux/setup/patches/wannier90-lux-amdflang.patch),
 is applied to the Wannier90 submodule that `epw.x` uses.
 The current patches are `qe-develop-omp5-lux-amdflang.patch` SHA-256
-`56e1d6199d68…`, `qe-lux-gpu-port.patch` `e5bea56839cb…`, and
+`56e1d6199d68…`, `qe-lux-gpu-port.patch` `2a3c78443c1a…`, and
 `wannier90-lux-amdflang.patch` `4d5c75c60c63…`. `qe-build-record.txt` in the
 install directory records the SHA-256 of each patch the build applied.
 A third patch,
@@ -561,7 +561,7 @@ per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
 patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
 from QE's `test-suite` or `NEB/examples`.
 
-### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `e5bea568…`)
+### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `2a3c7844…`)
 
 The results in the rest of this section predate this patch. What has been
 checked for it so far:
@@ -641,6 +641,16 @@ checked for it so far:
   `-nd 4` (rc 134, 729 s), with `ob1` and `-nd 4` (rc 0, 211 s), and with UCX
   and `-nd 1` (rc 0, 235 s). DFT+U on 4 ranks passes 4 of 4 against the CPU
   build (job 469937). The standard set has not been rerun with this commit.
+- Fork commit `1931ec6f` (branch `lux-diag-robust`) targets round-0
+  54-atom frames that stopped mid-SCF with scattered exit codes (1–249)
+  and no message in `pw.out`:
+  - `lax_error__` writes to unit `*`, which is `/dev/null` on every rank
+    but the first. A subspace-diagonalization failure in another k-point
+    pool therefore aborted with exit code = LAPACK `info` and no output.
+    The error, rank, and code now also go to stderr.
+  - When `ZHEGVX`/`DSYGVX` report that some eigenvectors failed to
+    converge (0 < `info` ≤ n), `cdiaghg`/`rdiaghg` retry once with the
+    full-spectrum `ZHEGV`/`DSYGV` instead of stopping.
 
 Launcher, with telemetry and kernel trace both enabled:
 
