@@ -31,7 +31,7 @@
 set -euo pipefail
 REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 [[ -f "${REPO}/pyproject.toml" ]] || { echo "set PROJECT_ROOT to the matsim-agents root" >&2; exit 2; }
-QE_RELEASE="${QE_RELEASE:-${REPO}/external/quantum-espresso/lux/release/develop_omp5-gpu-47ac73d3}"
+QE_RELEASE="${QE_RELEASE:-${REPO}/external/quantum-espresso/lux/release/develop_omp5-gpu-2a3c7844}"
 PW_BIN="${QE_RELEASE}/bin/pw.x"; NEB_BIN="${QE_RELEASE}/bin/neb.x"
 PSEUDO_DIR="${MATSIM_PSEUDO_DIR:?set MATSIM_PSEUDO_DIR to the pslibrary 1.0.0 PBE PAW directory}"
 ELEMENT="${MATSIM_NEB_ELEMENT:-W}"
