@@ -50,6 +50,7 @@ field is a copy of what the input already says.
 | `pseudopotentials` | per species label: `file`, `element`, `sha256`, `z_valence`, `paw` |
 | `intended` | `nodes`, `ranks_per_node`, `total_ranks`, `threads_per_rank`, `npool`; each is `null` unless known. A launch given to the backend supplies nodes, ranks and threads; the pool count comes from `MATSIM_DFT_NPOOL` or `QE_NPOOL`, and threads from `OMP_NUM_THREADS` when there is no launch. |
 | `probe_allowed_keys` | the timing-probe allow-list above |
+| `overrides` | optional: the overlay overrides applied when the input was prepared by `matsim-agents dft prepare` (see [dft-prepare.md](dft-prepare.md)); `null` otherwise |
 
 ### `outcome.json`: how a run ended
 

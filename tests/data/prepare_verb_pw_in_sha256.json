@@ -1,0 +1,68 @@
+{
+ "full/default": {
+  "divacancy_antiferromagnetic": "169c46639ee020536a30d248425a5a2ef21b88d6fc243dbaef27b96a23eabe11",
+  "divacancy_ferromagnetic": "b80c59a9555df406c6f2f0aed1e0dfc763712e75e7c7ff06c9e3e3a4056bae0a",
+  "divacancy_nonmagnetic": "2b8bfd9e8cfe3061bf2aeef01a50472a9436203851b5930c62df072f3390de16",
+  "frenkel_pair_antiferromagnetic": "a1548cab451e6fb76aff432a7e3fa94499f1cacfd21faa09b80ab37057c6c393",
+  "frenkel_pair_ferromagnetic": "5069d37a656f25d495c85789f8a6b2c823b31965e756bc2c37369abff5eebf7a",
+  "frenkel_pair_nonmagnetic": "0843a214931b0d49f8623dce4d30705e6a93d29c3a9e9d545b8f847eeddf3e1d",
+  "interstitial_antiferromagnetic": "d571f4979223d984728adead429a64582cb048ebe45d511b0d6be08e41cd0039",
+  "interstitial_ferromagnetic": "c3e0d23dcfc8e176bc24a1875aa065c4b9504833c6975de1994030c3550e3cee",
+  "interstitial_nonmagnetic": "b7f67868015acad63ea399dedab9657efe056b55638372819f77fda12f785958",
+  "pristine_antiferromagnetic": "6e141c573b0ab677f8405fb3662de119851add2136265306d1f4127315b993e3",
+  "pristine_ferromagnetic": "d2491a5a3b908c3196092cdce199f6a2d4c19bd2b11f4b427479a917296d70e7",
+  "pristine_nonmagnetic": "9f2213029991aea0a39c4c50629163c29fc4cb578b3bc0fcfcbbfe7041b77048",
+  "vacancy_antiferromagnetic": "2520996cdb32d7acb6625e853fd77a653387e0df6a0da853ba60b95f8217fe6c",
+  "vacancy_ferromagnetic": "6fe551b367b99869e02109f21aff0ba98ef1d5effe25623497fedab23771c988",
+  "vacancy_nonmagnetic": "62095e366cc5066409793e211e33c61e5c2a6cf1cc70f14064893e8cf284f3c4"
+ },
+ "kconv/default": {
+  "k4": "57bbfd94cb89b7564507c8fd0f11ff5e4e7ceb41d74f0e67607657c59c186df9",
+  "k6": "b6e75dd1e119e1f954e67d04b8bca2604ec42e03043113d0d129e540136d3f3c",
+  "k8": "615752e7ec07c6687c009c0a731b9601a29b73e72bd08f0953d1871c1aab7103"
+ },
+ "full/profile": {
+  "divacancy_antiferromagnetic": "631d5f3ad0a7da56e3949835bbc6d6dbec78aedafad729718b5e0132e24f011b",
+  "divacancy_ferromagnetic": "3d74a58753fd700b87026235b50eec13f48184b83d4b98cf96ed3e9f59f45244",
+  "divacancy_nonmagnetic": "76995a5d07db35a0b33d9e3e267342c4b8e059706f3221be4931d79d5b906c9d",
+  "frenkel_pair_antiferromagnetic": "db504345a9b8706a7b52bc861bb5173c4ddcdea83f4ec284583085d83d129c9d",
+  "frenkel_pair_ferromagnetic": "83607eea4aa896e139bf43bcc9baff71658f5e10cd939c6b07f78121eadad00a",
+  "frenkel_pair_nonmagnetic": "3dc781348d7f26d9c8851b0207c629a73b504be5cfd34f7e0dbc66cee1722833",
+  "interstitial_antiferromagnetic": "8f68d80ef1b3d2281b43161f93c748a97a2ca4d4fb3710e101e508d4ed4f2289",
+  "interstitial_ferromagnetic": "6912c3e2d33df1cb4384baf318f39f5130efbc661e3dee73f36bc0f34307a8db",
+  "interstitial_nonmagnetic": "5b43f42b891eae8185bbfeedb5844968977566794b04c0ee97a85fd6432c5531",
+  "pristine_antiferromagnetic": "32f7abb9c8bcaf2c8996dd4c4e19b7ec62cbee0f083e15e9d39c48c3e7550788",
+  "pristine_ferromagnetic": "fdd39d6f2f417b8d4ce2b822a2ee8638ec5e0a4ebf7435810f3935c1a4f7135b",
+  "pristine_nonmagnetic": "21bb2d2417f07abf79bf84fec75a5763e99a0eb15b6a31429308af84f422b449",
+  "vacancy_antiferromagnetic": "4742e3a09a733d01375497aece495b0b89a9a293fe24ecc133cfb0f07d64fda7",
+  "vacancy_ferromagnetic": "d86bfdc552fb23124e8d4ae18c9e618ef4b8bfa1f8500541ccb1c7eba3d1d89c",
+  "vacancy_nonmagnetic": "69d7498a9d3f8dfe0936a21472af5456142f5aa93186bc600380459d17c91bc6"
+ },
+ "kconv/profile": {
+  "k4": "1f0f2b0bda4bf6bb150c27fcb57cf06131b14ce2265bc9dc049b5e96ce8832cc",
+  "k6": "ece736dacddf04490288c385dab2de440e98286d4478e5a1f0f296c1a8f86d19",
+  "k8": "3ab9581bb0263d705fd8a9e5d8c741157feb65ffcd044f0fc35d125193860f14"
+ },
+ "full/site": {
+  "divacancy_antiferromagnetic": "ed251ac78a7bcb11715f87baa63a3d528bf026ed50b5193ff2a74fb9caf6974b",
+  "divacancy_ferromagnetic": "0abd4c71dc9f68b8ee8c3c8f1db1e11df22daf408a265bb69b46914ea2affe58",
+  "divacancy_nonmagnetic": "36dcdd6d4980d40af9458a7fa9a410f39461ae7568d06fb6e71303a74d793247",
+  "frenkel_pair_antiferromagnetic": "94f11eb8895e24c94d8197f87f53736a9c03dcb47505df8e5697d977075ee8f1",
+  "frenkel_pair_ferromagnetic": "8a519e54327c8d139259f2b06a2f4b8f64cec3ba15df7adbc9c0367e6a0492f8",
+  "frenkel_pair_nonmagnetic": "2ddc43c52dad777c0cc0ae1842f3eab99bbf679ac3a014034f2b0873e439bf38",
+  "interstitial_antiferromagnetic": "302d5ee841ff4c7b8141b71f0a61e1de821dc14209a23e8d4ddfd58aa4cb2411",
+  "interstitial_ferromagnetic": "62d76bd025075cca53879feccee307377311afbfa47c28466f4235d7a4a6cae5",
+  "interstitial_nonmagnetic": "2dd78995dc7f9fd37ce164452ea77c64a58fd9214f456783b360d9cf6e43e3f3",
+  "pristine_antiferromagnetic": "ec0ea204c3b71709be50c066ae423d6f1d9e32a1ac468a690a5fe48cc057944f",
+  "pristine_ferromagnetic": "03ae5ee2884fb86e24cf3ae5c2297d992b1e380dac65fe33d2bf2119997da616",
+  "pristine_nonmagnetic": "c2c47ee7b4fd743f6607fe9af3d6fdcc7047d93c4bac28725fab5f2ddbecb064",
+  "vacancy_antiferromagnetic": "8157375f1d91a707acfd478ba62f2f201854642c79f6524c3d6a4343845e344b",
+  "vacancy_ferromagnetic": "7be423b621a39dec5f30a50d6ff873aee792006fd0b4f307b36dd29d34993dc5",
+  "vacancy_nonmagnetic": "59dafb05cde247a9f59037284cabb660a8425548d9c0f455c2e7bcb40cf09397"
+ },
+ "kconv/site": {
+  "k4": "0a88cf6b2a8623176209d90b74a60ddd8d6f1b54b9e7f05e600509e9feb4068b",
+  "k6": "e9bc90f53eb11ad26658b9ff9981e69b5747d675d7ca8a52c7d427b4b401ad7a",
+  "k8": "bfb8cb5c06c68c3b3d9e47e124657203a29e6db64ddd610e055289932eb71242"
+ }
+}

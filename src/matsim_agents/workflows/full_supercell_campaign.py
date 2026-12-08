@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -36,6 +37,7 @@ from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.backends.dft.qe_scf_profiles import get_scf_profile, scf_settings_kwargs
 from matsim_agents.backends.dft.qe_sidecars import write_workload
 from matsim_agents.core.application import ATOMS_PER_CONVENTIONAL_CELL
+from matsim_agents.core.envsubst import substitute_env
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file as _sha256
 from matsim_agents.core.hashing import sha256_json
@@ -173,7 +175,8 @@ class QEControls(BaseModel):
     @classmethod
     def _expand_env(cls, value: str | None) -> str | None:
         # An unset variable stays literal, so the missing-pseudopotential gate blocks the inputs.
-        return os.path.expandvars(value) if value is not None else None
+        # ``${VAR:-default}`` takes the default when the variable is unset or empty.
+        return os.path.expandvars(substitute_env(value)) if value is not None else None
 
 
 class SlurmBudget(BaseModel):
@@ -244,7 +247,12 @@ class FullSupercellCampaign(BaseModel):
 
     @classmethod
     def from_yaml(cls, path: str | os.PathLike) -> FullSupercellCampaign:
-        data = load_yaml_mapping(Path(path))
+        return cls.from_mapping(load_yaml_mapping(Path(path)), path)
+
+    @classmethod
+    def from_mapping(cls, data: dict[str, Any], path: str | os.PathLike) -> FullSupercellCampaign:
+        """Validate a loaded configuration mapping; *path* anchors relative file references."""
+        data = dict(data)
         numerical = dict(data.get("numerical_qualification", {}))
         report_path = numerical.get("convergence_report")
         if report_path is not None and not Path(report_path).is_absolute():
@@ -453,11 +461,17 @@ NEB_SOURCE_DEFECT = {
 
 
 def prepare_campaign(
-    cfg: FullSupercellCampaign, root: str | os.PathLike, *, git_revision: str
+    cfg: FullSupercellCampaign,
+    root: str | os.PathLike,
+    *,
+    git_revision: str,
+    overrides: Sequence[Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Validate all structures, write pw.x inputs where possible and a JSON manifest.
 
     Nothing is submitted. Calculations without pseudopotentials are ``INPUT_BLOCKED``.
+    *overrides* (the overlay's applied-override records) is written to each ``workload.json``
+    and changes no input or manifest.
     """
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -603,7 +617,7 @@ def prepare_campaign(
                 )
             )
             entry["input_sha256"] = _sha256(path)
-            write_workload(d, calc_id=calc_id, commit=git_revision)
+            write_workload(d, calc_id=calc_id, commit=git_revision, overrides=overrides)
         entries.append(entry)
 
     parent = s["parent"]

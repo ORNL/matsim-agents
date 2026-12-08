@@ -34,7 +34,7 @@ from __future__ import annotations
 import io
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
@@ -134,6 +134,16 @@ class IntendedLayout(_Record):
     npool: int | None = None
 
 
+class AppliedOverride(_Record):
+    """One configuration value a caller changed through the overlay (see ``campaign_overlay``)."""
+
+    key: str = Field(description="Dotted configuration key, for example ``qe.conv_thr_ry``.")
+    kind: str = Field(description="``site``, ``solver`` or ``physics``.")
+    value: Any = Field(description="The value that was used.")
+    file_value: Any = Field(None, description="The value in the configuration file, if any.")
+    source: str = Field(description="How it was given, for example ``--set``.")
+
+
 class WorkloadDescriptor(_Record):
     """What a prepared QE calculation is (``workload.json``)."""
 
@@ -148,6 +158,13 @@ class WorkloadDescriptor(_Record):
     pseudopotentials: list[PseudopotentialRef] = Field(default_factory=list)
     intended: IntendedLayout = Field(default_factory=IntendedLayout)
     probe_allowed_keys: list[str] = Field(default_factory=lambda: list(PROBE_ALLOWED_KEYS))
+    overrides: list[AppliedOverride] | None = Field(
+        None,
+        description=(
+            "Overlay overrides applied when the input was prepared; ``None`` when the "
+            "calculation was prepared without the overlay."
+        ),
+    )
 
 
 class OutcomeRecord(_Record):
@@ -425,6 +442,7 @@ def build_workload(
     commit: str | None = None,
     launch: Any | None = None,
     environ: Mapping[str, str] | None = None,
+    overrides: Sequence[Mapping[str, Any] | AppliedOverride] | None = None,
 ) -> WorkloadDescriptor:
     """Describe the ``pw.in`` at *input_path*; it is read, never modified."""
     path = Path(input_path)
@@ -490,6 +508,9 @@ def build_workload(
         numerics=numerics,
         pseudopotentials=pseudos,
         intended=intended_layout(launch, environ),
+        overrides=None
+        if overrides is None
+        else [AppliedOverride.model_validate(o) for o in overrides],
     )
 
 
@@ -508,6 +529,7 @@ def write_workload(
     commit: str | None = None,
     launch: Any | None = None,
     environ: Mapping[str, str] | None = None,
+    overrides: Sequence[Mapping[str, Any] | AppliedOverride] | None = None,
 ) -> Path | None:
     """Write ``workload.json`` next to ``pw.in``; ``None`` when the directory has no ``pw.in``."""
     directory = Path(calc_dir)
@@ -515,7 +537,12 @@ def write_workload(
     if not input_path.is_file():
         return None
     descriptor = build_workload(
-        input_path, calc_id=calc_id or directory.name, commit=commit, launch=launch, environ=environ
+        input_path,
+        calc_id=calc_id or directory.name,
+        commit=commit,
+        launch=launch,
+        environ=environ,
+        overrides=overrides,
     )
     return atomic_write_text(directory / WORKLOAD_FILE, descriptor.model_dump_json(indent=2) + "\n")
 
