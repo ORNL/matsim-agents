@@ -255,6 +255,25 @@ def test_a_non_magnetic_request_keeps_the_pretrained_energy():
     torch.testing.assert_close(pred[0], plain(_data(_crystal(), np.zeros(4)))[0])
 
 
+class _BatchFillingBackbone(_FakeBackbone):
+    """Like HydraGNN's Base.forward: a missing ``data.batch`` becomes the float ``data.x * 0``."""
+
+    def forward(self, data):
+        assert data.batch is None or not data.batch.is_floating_point(), "float batch index"
+        out = super().forward(data)
+        if data.batch is None:
+            data.batch = torch.zeros(data.pos.shape[0], dtype=torch.float64)
+        return out
+
+
+def test_both_passes_see_the_callers_batch_index():
+    torch.manual_seed(0)
+    model = install_magnetic_conditioning(_BatchFillingBackbone().double(), SPEC, radius=RADIUS)
+    data = _data(_crystal(), AFM)
+    data.batch = None
+    evaluate_with_predicted_moments(model, data)  # the backbone asserts on a float index
+
+
 def test_head_parameters_round_trip_and_train_with_a_frozen_backbone():
     torch.manual_seed(0)
     frozen = _FakeBackbone().double()
@@ -328,6 +347,23 @@ def test_loss_adds_the_size_error_and_trains_the_head():
     with_head.backward()
     head = model.magnetic_conditioning.size_head
     assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in head.parameters())
+
+
+def test_loss_reports_each_term_and_they_sum_to_the_loss():
+    pytest.importorskip("torch_geometric")
+    from torch_geometric.data import Batch
+
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import _LossSpec
+
+    batch = Batch.from_data_list([_training_graph([0.9, -0.8, 0.6, 0.0], [0.1, -0.1, 0.1, 0.0])])
+    spec = _LossSpec(2.0, 3.0, 1.0, 1.0, None, m_w=0.5)
+    loss = float(spec(_model(), batch).detach())
+    terms = dict(spec.last_terms)
+    assert set(terms) == {"energy", "forces", "moments"}
+    weighted = 2.0 * terms["energy"] + 3.0 * terms["forces"] + 0.5 * terms["moments"]
+    assert loss == pytest.approx(weighted, rel=1e-9)
+    text = spec.describe_terms(terms)
+    assert "meV/atom" in text and "eV/A" in text and "muB" in text
 
 
 # --------------------------------------------------------------------------- #
