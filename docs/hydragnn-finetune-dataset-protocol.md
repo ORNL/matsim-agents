@@ -812,10 +812,34 @@ train / 146 random validation). Start: BEST6 branch-7, node-sum readout, SiLU, u
   Hf `a` is 1.1 % short.
 - Reading: the data constrains volume and composition, not shear at fixed volume. The frames
   that do (0-A strains at ±1 %, 0-B displacements) are about 200 of 1,460.
-- Next step, without new QE: raise the force and stress loss weights
-  (`ft1-partial-20261208-weights`: force weight 1, 3, 10 × stress weight 1, 3, 10, magnetic 2,
-  3e-5, 150 epochs, job 470287). If no weight passes, the fix is data: strain-only frames for
-  C11 − C12 and C44 per element, and Cr and Hf displacement frames.
+- Loss-weight sweep (`ft1-partial-20261208-weights`, job 470287, 2026-12-08). Eight magnetic-2
+  variants, force weight 1, 3, 10 × stress weight 1, 3, 10 without (10, 1), 3e-5, 150 epochs,
+  one GPU each. Score: each term's validation RMSE at the best epoch over its epoch-1 value,
+  averaged over energy, forces, stress and moments (the weighted totals differ in scale).
+
+  | Force × stress | Status | Score | W C11 − C12 | Mo C11 − C12 | Ta C11 − C12 | V C11 − C12 | W C44 | V C44 |
+  |---|---|---|---|---|---|---|---|---|
+  | PBE | | | 326 | 313 | 105 | 123 | 147 | 22 |
+  | 1 × 1, earlier job | trained | 0.145 | 67 | 33 | 23 | 59 | 149 | 86 |
+  | 3 × 1 | trained | 0.134 | 90 | 74 | 33 | 72 | 181 | 93 |
+  | 10 × 3 | trained | 0.139 | 133 | 117 | 38 | 62 | 171 | 96 |
+  | 3 × 3 | trained | 0.145 | 76 | 53 | 20 | 44 | 159 | 79 |
+  | 10 × 10 | trained | 0.158 | 104 | 68 | 19 | 44 | 183 | 104 |
+  | 1 × 1, 1 × 3, 1 × 10, 3 × 10 | diverged (best epoch 5–11 of 150) | 0.76–0.95 | | | | | | |
+
+  Elastic constants in GPa against PBE (`benchmarks/refractory_physics/pbe.yaml`).
+  - No variant passes the entry check; every element fails in every variant.
+  - A higher force weight doubles C11 − C12 of W and Mo (10 × 3) but leaves it at 40 % of PBE,
+    and raises C44, which was already high. Re-weighting does not supply the shear response the
+    data lacks.
+  - The 1 × 1 variant has the settings of the earlier run that trained (val 0.063, best epoch
+    147). Here it diverged, as did 1 × 3, 1 × 10 and 3 × 10; 10 × 10 trained. At
+    3e-5 the fine-tune is at the edge of stability: identical settings train in one job and
+    diverge in another. The HPO agent now scores per term, rejects diverged, unstable and
+    serialized trials, and runs a baseline in every job (ai4science-studio 9d3f59b).
+- Next step: data, not weights. Strain-only QE frames for C11 − C12 and C44 per element (at
+  about ±0.5 % and ±1 %), and displacement frames for Cr (AFM) and HCP Hf. The next fine-tune
+  uses 1e-5 or a longer warmup, with a baseline run in the same job.
 
 ### Round 1: sampling driven by HydraGNN
 
@@ -1270,3 +1294,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-07 | Production active learning proposed (`campaigns/wtacrvhfmo/al.yaml`, validated with `al validate-config`): one run per cell-size tier (54, 128, 250, 432 sites; label share 57/29/10/5 %), uncertainty from a four-seed moment-head ensemble, per-tier k-meshes (kpts is outside the method signature), transfer gate on frozen per-size benchmarks, stop at the budget or a 5 % plateau in 2 cycles. Basis: Lupo Pasini et al., MLST 5, 025015 (2024). Numbers are proposals to calibrate; costs beyond 54 sites are estimates |
 | 2026-12-08 | Fine-tune 1 started on the 1,460 round-0 frames converged so far, without waiting for the rest (user). Magnetic 2 and control, BEST6 branch-7, node-sum, SiLU, unfrozen. Default lr 3e-5 and 150 epochs (1e-4 diverged, #171). Neither variant passes the entry check: `a` and `B` of W, Mo, Ta, V are right, C11 − C12, phonons and QHA are not, and Cr and Hf are unstable (section 5, *Fine-tune 1 on the partial round 0*) |
 | 2026-12-08 | Option 1 of the follow-up (user): re-weight the loss before adding data. Sweep of force weight 1, 3, 10 × stress weight 1, 3, 10 on magnetic 2 (`training/ft1-partial-20261208-weights`, job 470287). The Lux job now gives each variant one GPU and 128 GB (`--gpus-per-node=1 --mem=128G` per step); without it the first step took the whole node and the eight variants ran one by one |
+| 2026-12-08 | Loss-weight sweep result (job 470287): no force × stress weighting passes the entry check. The best (10 × 3) doubles C11 − C12 of W and Mo but stays at 40 % of PBE; four of eight variants, including the baseline settings, diverged at 3e-5. The round-0 shear response is a data gap: next are strain-only QE frames for C11 − C12 and C44 per element and Cr/Hf displacement frames (proposal and cost before submission), and the next fine-tune uses 1e-5 or a longer warmup with a baseline in the same job |
