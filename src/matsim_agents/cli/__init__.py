@@ -41,6 +41,7 @@ from matsim_agents.cli import (  # noqa: E402, F401, I001  (register commands)
     thermodynamics,
     numerical_convergence,
     alloy_ce,
+    dft,
 )
 from matsim_agents.cli._app import app  # noqa: E402
 

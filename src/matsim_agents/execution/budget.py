@@ -29,9 +29,10 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from matsim_agents.core.fileio import atomic_write_text
+from matsim_agents.core.node_hour_cap import external_node_hour_cap, stricter_node_hour_cap
 
 Category = Literal[
     "lower_foundations",
@@ -122,6 +123,8 @@ class BudgetLedger(BaseModel):
     allocation: dict[str, float] = Field(default_factory=dict)
     entries: list[LedgerEntry] = Field(default_factory=list)
     reallocation_log: list[dict[str, float]] = Field(default_factory=list)
+    # Runtime only, never saved: a cap from apply_external_cap, besides MATSIM_MAX_NODE_HOURS.
+    _cap_override: float | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _check(self) -> BudgetLedger:
@@ -165,9 +168,32 @@ class BudgetLedger(BaseModel):
     def _reserve_drawn(self) -> float:
         return sum(max(0.0, self._used(c) - self.allocation[c]) for c in VALIDATION_CATEGORIES)
 
+    def apply_external_cap(self, cap: float | None) -> None:
+        """Bound this ledger by *cap* node-hours for this process; a stricter cap already set wins.
+
+        Used with ``MATSIM_MAX_NODE_HOURS``, which the ledger also reads on its own. The cap is not
+        saved with the ledger.
+        """
+        self._cap_override = stricter_node_hour_cap(
+            self._cap_override, external_node_hour_cap(cap) if cap is not None else None
+        )
+
+    def external_cap(self) -> float | None:
+        """The external node-hour cap in force (``MATSIM_MAX_NODE_HOURS`` or an applied cap)."""
+        return stricter_node_hour_cap(self._cap_override, external_node_hour_cap())
+
+    def effective_total(self) -> float:
+        """``total_node_hours`` or the external cap, whichever is smaller."""
+        cap = self.external_cap()
+        return self.total_node_hours if cap is None else min(self.total_node_hours, cap)
+
     def uncommitted(self) -> float:
-        """Total node-hours not yet reserved, committed or consumed."""
-        return self.total_node_hours - sum(e.amount for e in self.entries)
+        """Node-hours not yet reserved, committed or consumed, up to the effective total.
+
+        With an external cap the cap is a hard stop: it bounds reserved, committed and consumed
+        node-hours together, so no reservation can take the ledger past it.
+        """
+        return self.effective_total() - sum(e.amount for e in self.entries)
 
     def available(self, category: str) -> float:
         """Most a new request in ``category`` may cost (category, reserve and total rules)."""
@@ -188,6 +214,10 @@ class BudgetLedger(BaseModel):
     def _latest(self, calc_id: str) -> LedgerEntry | None:
         found = [e for e in self.entries if e.calc_id == calc_id]
         return max(found, key=lambda e: e.attempt) if found else None
+
+    def latest_entry(self, calc_id: str) -> LedgerEntry | None:
+        """The most recent attempt recorded for *calc_id*, or ``None``."""
+        return self._latest(calc_id)
 
     def reserve(self, calc_id: str, category: str, predicted_node_hours: float) -> LedgerEntry:
         if category not in CATEGORIES:
@@ -210,10 +240,14 @@ class BudgetLedger(BaseModel):
 
     def _guard(self, category: str, cost: float, calc_id: str) -> None:
         if cost > self.available(category) + 1e-9:
+            cap = self.external_cap()
+            note = (
+                "" if cap is None or cap >= self.total_node_hours else f", external cap {cap:.1f}"
+            )
             raise BudgetExceeded(
                 f"{calc_id}: {cost:.1f} node-hours exceeds available "
                 f"{self.available(category):.1f} in {category} "
-                f"(uncommitted total {self.uncommitted():.1f})"
+                f"(uncommitted total {self.uncommitted():.1f}{note})"
             )
 
     def commit(self, calc_id: str, job_id: str | None = None) -> LedgerEntry:

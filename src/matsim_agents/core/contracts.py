@@ -19,6 +19,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from matsim_agents.core.node_hour_cap import external_node_hour_cap, stricter_node_hour_cap
+
 
 class EvidenceLevel(StrEnum):
     """Fidelity of the evidence supporting a result."""
@@ -66,6 +68,13 @@ class ComputeBudget(BaseModel):
     max_dft_calculations: int | None = Field(None, ge=1)
     max_active_learning_iterations: int | None = Field(None, ge=1)
     max_node_hours: float | None = Field(None, gt=0)
+
+    def effective_max_node_hours(self) -> float | None:
+        """``max_node_hours`` or the external ``MATSIM_MAX_NODE_HOURS`` cap, whichever is smaller.
+
+        ``None`` when neither is set. The stored field is never changed.
+        """
+        return stricter_node_hour_cap(self.max_node_hours, external_node_hour_cap())
 
 
 class ApprovalPolicy(BaseModel):

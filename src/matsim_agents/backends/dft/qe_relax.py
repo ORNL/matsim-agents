@@ -37,6 +37,7 @@ import numpy as np
 from ase import units
 
 from matsim_agents.backends.dft import qe_checkpoint
+from matsim_agents.backends.dft.launch_env import dft_npool, dft_timeout_sec, with_npool
 from matsim_agents.backends.dft.process import (
     TIMEOUT_RETURN_CODE,
     child_environment,
@@ -798,6 +799,10 @@ def run_pw(
     work_dir = os.path.abspath(work_dir)
     Path(work_dir).mkdir(parents=True, exist_ok=True)
     stdout_path = os.path.join(work_dir, stdout_name)
+    # MATSIM_DFT_TIMEOUT_SEC and MATSIM_DFT_NPOOL replace the timeout and pool count when set.
+    timeout_sec = dft_timeout_sec(timeout_sec)
+    if dft_npool() is not None:
+        env = with_npool(env or {})
 
     argv = [launcher_cmd] if isinstance(launcher_cmd, str) else list(launcher_cmd)
     has_input_placeholder = "{input}" in argv

@@ -29,6 +29,7 @@ import numpy as np
 from matsim_agents.backends.dft.pseudo_validation import load_manifest
 from matsim_agents.backends.dft.qe_relax import QESettings, write_pw_input
 from matsim_agents.backends.dft.qe_scf_profiles import scf_settings_kwargs
+from matsim_agents.backends.dft.qe_sidecars import write_workload
 from matsim_agents.science.structures.alloys import AlloySpec, generate_alloy
 from matsim_agents.workflows.full_supercell_campaign import FullSupercellCampaign
 
@@ -113,6 +114,7 @@ def prepare(campaign: Path, out: Path, scf_profile: str | None = None) -> dict:
             **scf_kwargs,
         )
         write_pw_input(atoms, settings, str(d / "pw.in"), prefix=f"k{mesh}", outdir="./tmp")
+        write_workload(d, calc_id=f"k{mesh}")
         manifest["cases"][f"k{mesh}"] = {"mesh": mesh, "equivalent_full_cell_mesh": full_mesh}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return manifest
