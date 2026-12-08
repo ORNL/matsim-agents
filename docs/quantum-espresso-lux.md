@@ -429,6 +429,37 @@ The launcher loads the build's modules, runs one MPI rank per GPU
 `install-gpu/bin` (default `pw.x`); arguments after the input file are passed
 to the program.
 
+### 1,024-atom cells: 16 nodes
+
+Run `pw.x` on 1,024-atom cells, pristine or with defects (vacancies,
+interstitials, Frenkel pairs), on 16 nodes: 128 MPI ranks, one per GPU, with
+k-point pools and `-nd 1`:
+
+```bash
+sbatch -A <account> -N 16 --gpus-per-node=8 "$LAUNCHER" pw.in -nk 4 -nd 1
+```
+
+The basis for this (owner decision, 2026-12-08) is a 1,024-atom W-alloy SCF
+with the `2a3c7844…` build, Open MPI 5.0.10, one rank per GPU:
+
+| Nodes / ranks | `-nk` | Max RAM per rank (QE estimate) | Time per SCF iteration | Result |
+|---|---|---|---|---|
+| 4 / 32 | 2 | 64.1 GB | about 1,140 s | 1 iteration in 38 min, then cancelled (job 470250) |
+| 8 / 64 | 4 | 56.7 GB | about 640 s | 2 iterations in 38 min, then cancelled (job 470251) |
+| 16 / 128 | 4 | 35.8 GB | about 400 s | 3 iterations, `JOB DONE`, 23m12 wall (job 470252) |
+
+The cell is the 128-atom benchmark replicated 2×2×2 (25.44 Å, 8,371
+bands, `ecutwfc` 40 Ry, 2×2×2 k-points, 8 k-points, three SCF iterations).
+The SCF energies agree across layouts: −649739.4142 / −649739.4143 /
+−649739.4144 Ry after iteration 1 on 16 / 8 / 4 nodes, and −649548.5255 /
+−649548.5199 Ry after iteration 2 on 16 / 8 nodes. None of the runs reported
+a LAXlib error, a diagonalization retry, or an MPI abort. The 4- and 8-node
+runs did not fail; they were stopped because they were slower. Earlier
+8-node runs of the campaign input (180/2160 Ry, 3×3×3 mesh, 14 k-points)
+with older builds did not finish SCF iteration 1 in up to 2 h (jobs 467391,
+467651, 468072). That input has not been rerun on 16 nodes with this build;
+its per-rank memory is higher (QE estimated 298 GB per rank on 8 nodes).
+
 The CPU-only tools do not go through the launcher. Inside an allocation, load
 the build's modules and run them with `srun`; they need no GPU:
 

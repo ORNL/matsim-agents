@@ -68,7 +68,7 @@ slurm:
   account: LRN110
   qos: debug
   partition: batch
-  nodes: 8
+  nodes: 16                # 1,024-atom cells: 128 GPU ranks (docs/quantum-espresso-lux.md)
   walltime: "02:00:00"
   job_name: qe-1024-sssp-candidate
   max_concurrent_jobs: 1
