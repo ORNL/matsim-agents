@@ -408,31 +408,59 @@ def _cap_state(result: NebResult) -> NebResult:
     return result
 
 
-def run_neb_mlip(config: NebMlipConfig, out_dir: str | Path) -> Path:
-    """Run every transition; one record per transition plus ``summary.json``."""
+def _resumable_record(directory: Path, model_id: str, transition_id: str) -> dict | None:
+    """A finished transition's record, if written for the same model and transition, else None."""
+    path = directory / RECORD_NAME
+    if not path.is_file():
+        return None
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if record.get("model_identifier") != model_id:
+        return None
+    if (record.get("transition") or {}).get("transition_id") != transition_id:
+        return None
+    return record
+
+
+def run_neb_mlip(config: NebMlipConfig, out_dir: str | Path, *, resume: bool = False) -> Path:
+    """Run every transition; one record per transition plus ``summary.json``.
+
+    With ``resume`` an existing output directory is continued: a transition whose record was
+    written for the same model and transition is kept; every other one is recomputed (its stale
+    record is removed first)."""
     from matsim_agents.backends.mlip.calculator import make_mlip_calculator
     from matsim_agents.backends.mlip.pool import release_device_memory
     from matsim_agents.workflows.active_learning.config import NebSamplingConfig
     from matsim_agents.workflows.active_learning.neb_sampler import sample_neb_candidates
 
     out = Path(out_dir)
-    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+    if not resume and out.exists() and (not out.is_dir() or any(out.iterdir())):
         # build-network scans every record below the directory; stale ones would be used.
-        raise NebMlipError(f"output directory {out} is not empty; give a new one")
+        raise NebMlipError(f"output directory {out} is not empty; give a new one (or resume)")
     pairs = build_transitions(config)
     model_id = _model_identifier(config.mlip)
-    calculator = make_mlip_calculator(config.mlip)
     settings = config.neb
     summary: list[dict[str, Any]] = []
+    calculator = None
     try:
         for label, pair in pairs:
             directory = out / label
             directory.mkdir(parents=True, exist_ok=True)
             try:
-                record = _run_one(
-                    label, pair, directory, settings, calculator, model_id, config.mlip,
-                    NebSamplingConfig, sample_neb_candidates,
-                )  # fmt: skip
+                record = (
+                    _resumable_record(directory, model_id, pair.transition.transition_id)
+                    if resume
+                    else None
+                )
+                if record is None:
+                    if calculator is None:
+                        calculator = make_mlip_calculator(config.mlip)
+                    record = _run_one(
+                        label, pair, directory, settings, calculator, model_id, config.mlip,
+                        NebSamplingConfig, sample_neb_candidates,
+                    )  # fmt: skip
                 summary.append(
                     {
                         "label": label,

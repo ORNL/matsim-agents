@@ -194,6 +194,38 @@ def test_run_refuses_a_non_empty_output_directory(catalog, tmp_path, monkeypatch
         run_neb_mlip(cfg, out)
 
 
+def test_resume_keeps_finished_transitions_and_redoes_stale_ones(catalog, tmp_path, monkeypatch):
+    stand_in_mlip(monkeypatch)
+    cfg = _config(
+        catalog,
+        [{"label": "v", "hops": {"entry": "V1", "max_hops": 1}}],
+        neb={"n_images": 5, "max_steps": 40, "interpolation": "linear", "fmax_eV_per_A": 0.3},
+    )
+    out = tmp_path / "out"
+    first = json.loads(run_neb_mlip(cfg, out).read_text())["transitions"]
+    record_files = [out / t["record"] for t in first]
+    stamps = [p.stat().st_mtime_ns for p in record_files]
+    calls = {"n": 0}
+    real = neb_mlip._run_one
+
+    def counting(*args, **kwargs):
+        calls["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(neb_mlip, "_run_one", counting)
+    again = json.loads(run_neb_mlip(cfg, out, resume=True).read_text())["transitions"]
+    assert calls["n"] == 0  # every transition finished with the same model: nothing recomputed
+    assert [p.stat().st_mtime_ns for p in record_files] == stamps
+    assert [t["transition_id"] for t in again] == [t["transition_id"] for t in first]
+    # A record written by another model is stale: resume recomputes that transition.
+    stale = json.loads(record_files[0].read_text())
+    stale["model_identifier"] = "older-model"
+    record_files[0].write_text(json.dumps(stale))
+    run_neb_mlip(cfg, out, resume=True)
+    assert calls["n"] == 1
+    assert json.loads(record_files[0].read_text())["model_identifier"] == "stand-in"
+
+
 def test_loader_expands_mlip_and_resolves_paths_against_the_file(catalog, tmp_path, monkeypatch):
     from matsim_agents.workflows.neb_mlip import load_neb_mlip_config
 

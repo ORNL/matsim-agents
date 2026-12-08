@@ -363,6 +363,11 @@ def neb_mlip(
         None, "--out", help="Output directory (needed with --dispatch)."
     ),
     dispatch: bool = typer.Option(False, "--dispatch", help="Run the NEBs; default is a dry plan."),
+    resume: bool = typer.Option(
+        False,
+        "--resume",
+        help="Continue an existing --out: keep transitions finished with the same model.",
+    ),
 ):
     """Plan (default) or run (--dispatch) exploratory MLIP climbing-image NEBs."""
 
@@ -384,7 +389,7 @@ def neb_mlip(
             return
         if out is None:
             fail("--dispatch needs --out")
-        summary = run_neb_mlip(cfg, out)
+        summary = run_neb_mlip(cfg, out, resume=resume)
     except (NebMlipError, ValueError, OSError) as exc:
         fail(str(exc))
     console.print(f"Wrote {summary} (exploratory, magnetic_verdict not_assessed)")
