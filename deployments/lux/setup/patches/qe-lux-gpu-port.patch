@@ -1,5 +1,115 @@
+diff --git a/FFTXlib/src/fft_scatter_2d_gpu.f90 b/FFTXlib/src/fft_scatter_2d_gpu.f90
+index 1882c6591..1f6c6634a 100644
+--- a/FFTXlib/src/fft_scatter_2d_gpu.f90
++++ b/FFTXlib/src/fft_scatter_2d_gpu.f90
+@@ -1383,6 +1383,7 @@ SUBROUTINE fft_scatter_omp ( dfft, f_in, nr3x, nxx_, f_aux, ncp_, npp_, isgn )
+   !
+   INTEGER :: iter, dest, sorc, ncp_me, npp_gproc
+   INTEGER :: istatus(MPI_STATUS_SIZE)
++  INTEGER :: kfr(dfft%nproc), npg(dfft%nproc)
+ 
+   me     = dfft%mype + 1
+   !
+@@ -1409,11 +1410,28 @@ SUBROUTINE fft_scatter_omp ( dfft, f_in, nr3x, nxx_, f_aux, ncp_, npp_, isgn )
+      !
+      offset = 0
+      !
+-#if defined(__GPU_MPI) || defined(__GPU_MPI_OMP)
+-     !$omp target data use_device_addr(f_in,f_aux)
++#if !defined(__GPU_MPI) && !defined(__GPU_MPI_OMP)
++     ! Pack on the device, then move the whole send buffer to the host at once:
++     ! omp_target_memcpy_rect device-to-host issues one small copy per row.
++     ncp_me = ncp_(me)
++     DO gproc = 1, nprocp
++        kfr(gproc) = sum(npp_(1:gproc-1))
++        npg(gproc) = npp_(gproc)
++     ENDDO
++     !$omp target teams distribute parallel do collapse(3) map(to:kfr,npg)
++     DO gproc = 1, nprocp
++        DO omp_i = 0, ncp_me - 1
++           DO omp_j = 0, nppx - 1
++              IF ( omp_j < npg(gproc) ) &
++                 f_aux( 1 + ((gproc-1)*ncpx + omp_i)*nppx + omp_j ) = &
++                    f_in( 1 + omp_i*nppt + kfr(gproc) + omp_j )
++           ENDDO
++        ENDDO
++     ENDDO
++     !$omp end target teams distribute parallel do
++     !$omp target update from (f_aux(1:sendsiz*nprocp))
+ #else
+-     !$omp target data use_device_addr(f_in)
+-#endif
++     !$omp target data use_device_addr(f_in,f_aux)
+      DO gproc = 1, nprocp
+         ncp_me = ncp_(me)
+         npp_gproc = npp_(gproc)
+@@ -1427,15 +1445,12 @@ SUBROUTINE fft_scatter_omp ( dfft, f_in, nr3x, nxx_, f_aux, ncp_, npp_, isgn )
+                                            int((/           0,     kfrom /),c_size_t), &
+                                            int((/ (nxx_/nppx),      nppx /),c_size_t), &
+                                            int((/ (nxx_/nr3x),      nppt /),c_size_t), &
+-#if defined(__GPU_MPI) || defined(__GPU_MPI_OMP)
+                                            int(omp_get_default_device(),c_int),        &
+-#else
+-                                           int(omp_get_initial_device(),c_int),        &
+-#endif
+                                            int(omp_get_default_device(),c_int)),       &
+                     kind(istat))
+      ENDDO
+      !$omp end target data
++#endif
+      !
+      ! maybe useless; ensures that no garbage is present in the output
+      !
+@@ -1612,11 +1627,27 @@ SUBROUTINE fft_scatter_omp ( dfft, f_in, nr3x, nxx_, f_aux, ncp_, npp_, isgn )
+      !
+      offset = 0
+      !
+-#if defined(__GPU_MPI) || defined(__GPU_MPI_OMP)
+-     !$omp target data use_device_addr(f_in,f_aux)
++#if !defined(__GPU_MPI) && !defined(__GPU_MPI_OMP)
++     ! Move the whole receive buffer to the device at once, then unpack there.
++     !$omp target update to (f_aux(1:sendsiz*nprocp))
++     ncp_me = ncp_(me)
++     DO gproc = 1, nprocp
++        kfr(gproc) = sum(npp_(1:gproc-1))
++        npg(gproc) = npp_(gproc)
++     ENDDO
++     !$omp target teams distribute parallel do collapse(3) map(to:kfr,npg)
++     DO gproc = 1, nprocp
++        DO omp_i = 0, ncp_me - 1
++           DO omp_j = 0, nppx - 1
++              IF ( omp_j < npg(gproc) ) &
++                 f_in( 1 + omp_i*nr3x + kfr(gproc) + omp_j ) = &
++                    f_aux( 1 + ((gproc-1)*ncpx + omp_i)*nppx + omp_j )
++           ENDDO
++        ENDDO
++     ENDDO
++     !$omp end target teams distribute parallel do
+ #else
+-     !$omp target data use_device_addr(f_in)
+-#endif
++     !$omp target data use_device_addr(f_in,f_aux)
+      DO gproc = 1, nprocp
+         ncp_me = ncp_(me)
+         npp_gproc = npp_(gproc)
+@@ -1631,14 +1662,11 @@ SUBROUTINE fft_scatter_omp ( dfft, f_in, nr3x, nxx_, f_aux, ncp_, npp_, isgn )
+                                            int((/ (nxx_/nr3x),      nr3x /),c_size_t), &
+                                            int((/ (nxx_/nppx),      nppx /),c_size_t), &
+                                            int(omp_get_default_device(),c_int),        &
+-#if defined(__GPU_MPI) || defined(__GPU_MPI_OMP)
+                                            int(omp_get_default_device(),c_int)),       &
+-#else
+-                                           int(omp_get_initial_device(),c_int)),       &
+-#endif
+                     kind(istat))
+      ENDDO
+      !$omp end target data
++#endif
+      !
+ 20   CONTINUE
+      !
 diff --git a/KS_Solvers/Davidson/cegterg.f90 b/KS_Solvers/Davidson/cegterg.f90
-index 3db855ab0..c407cc35e 100644
+index 3db855ab0..62c419dde 100644
 --- a/KS_Solvers/Davidson/cegterg.f90
 +++ b/KS_Solvers/Davidson/cegterg.f90
 @@ -478,13 +478,37 @@ SUBROUTINE cegterg( h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
@@ -50,7 +160,7 @@ index 3db855ab0..c407cc35e 100644
       !$omp target teams distribute private(nbn)
  #endif
       DO n = 1, notcnv
-@@ -1182,12 +1205,11 @@ SUBROUTINE pcegterg(h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
+@@ -1182,12 +1205,12 @@ SUBROUTINE pcegterg(h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
       !
       ! ... approximate inverse iteration
       !
@@ -62,10 +172,34 @@ index 3db855ab0..c407cc35e 100644
       CALL g_psi_ptr( npwx, npw, notcnv, npol, psi(1,nb1), ew(nb1) )
  #if defined(__OPENMP_GPU)
 -     !$omp target update to(psi(:,nb1:))
-+     !$omp target update from(psi(:,nb1:))
++     ! Whole array: amdflang 7.2 drops target updates of sections not starting at the lower bound.
++     !$omp target update from(psi)
  #endif
       !
       ! ... "normalize" correction vectors psi(:,nb1:nbase+notcnv) in
+@@ -1216,9 +1239,10 @@ SUBROUTINE pcegterg(h_psi_ptr, s_psi_ptr, uspp, g_psi_ptr, &
+      CALL mp_sum( ew( 1:notcnv ), intra_bgrp_comm )
+      !
+ #if defined(__OPENMP_GPU)
+-     !$omp target teams distribute parallel do collapse(3) map(to:ew)
++     ! Lux: is/ie/jj must be private, else threads race on the block bounds
++     !$omp target teams distribute parallel do collapse(3) map(to:ew) private(is,ie,jj)
+ #else
+-     !$omp parallel do collapse(3)
++     !$omp parallel do collapse(3) private(is,ie,jj)
+ #endif
+      DO n = 1, notcnv
+         DO ipol = 1, npol
+@@ -1593,7 +1617,8 @@ CONTAINS
+            ENDDO
+            !
+ #if defined(__OPENMP_GPU)
+-           !$omp target teams distribute parallel do collapse(3)
++           ! Lux: js/je/j must be private, else threads race on the block bounds
++           !$omp target teams distribute parallel do collapse(3) private(js,je,j)
+ #endif
+            DO np = 1, notcl
+               DO ipol = 1, npol
 diff --git a/KS_Solvers/Davidson/regterg.f90 b/KS_Solvers/Davidson/regterg.f90
 index abea91c20..8053d4cd5 100644
 --- a/KS_Solvers/Davidson/regterg.f90
@@ -633,6 +767,23 @@ index 9c782b688..95b5514ab 100644
    !----------------------------------------------------------------------
    SUBROUTINE gen_us_dj( ik, dvkb )
      !----------------------------------------------------------------------
+diff --git a/PW/src/setup.f90 b/PW/src/setup.f90
+index 1ea43a9dd..f49425924 100644
+--- a/PW/src/setup.f90
++++ b/PW/src/setup.f90
+@@ -868,6 +868,12 @@ task:   do np = 2, maxtask
+   ! matrices nbnd*nbnd are distributed into blocks of size > 100x100
+   !
+   if ( ndiag_ == 0 .AND. use_gpu ) ndiag_ = 1
++#if defined(__OPENMP_GPU)
++  if ( ndiag_ == 0 ) ndiag_ = 1
++  ! Open MPI 5.0.10 + UCX aborts in MPI_Finalize after distributed diagonalization on GPU
++  IF ( ndiag_ > 1 ) WRITE( stdout, '(5X,"WARNING: -nd > 1 on GPU; with Open MPI UCX, MPI_Finalize ", &
++       &"may abort after JOB DONE. Use -nd 1 or OMPI_MCA_pml=ob1.")' )
++#endif
+   if ( ndiag_ == 0 ) then
+      do np = nint(nbnd/100.), 1, -1
+          if ( np**2 <= nproc_bgrp ) exit
 diff --git a/PW/src/usnldiag.f90 b/PW/src/usnldiag.f90
 index 15fc2a12a..1a60dcc40 100644
 --- a/PW/src/usnldiag.f90
