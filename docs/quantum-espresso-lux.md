@@ -216,7 +216,7 @@ changes as commits or building without the patch step:
 
 - Repository: <https://github.com/allaffa/q-e>
 - Branch `lux-gpu-port`, pinned commit
-  `ccd62dd3d025047ac7a5c6c2da339e0649171c76`: upstream `develop_omp5` at
+  `e7dee3060c57ecd6e1e06ef39d5c14b31c60acfb`: upstream `develop_omp5` at
   `50d1c488aa070cfcf3a3b27b74853626837c0adf`, plus
   `qe-develop-omp5-lux-amdflang.patch`, plus `qe-lux-gpu-port.patch` (one
   commit per GPU change), plus the Wannier90 submodule moved to the fork
@@ -242,7 +242,7 @@ To build from the fork, point the script at it:
 ```bash
 QE_REPO=https://github.com/allaffa/q-e.git \
 QE_VERSION=lux-gpu-port \
-QE_COMMIT=ccd62dd3d025047ac7a5c6c2da339e0649171c76 \
+QE_COMMIT=e7dee3060c57ecd6e1e06ef39d5c14b31c60acfb \
 PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh   # login node
 ```
 
@@ -252,7 +252,7 @@ script does not change the remote of an existing source tree. To clone by hand:
 
 ```bash
 git clone --branch lux-gpu-port https://github.com/allaffa/q-e.git
-cd q-e && git checkout --detach ccd62dd3d025047ac7a5c6c2da339e0649171c76
+cd q-e && git checkout --detach e7dee3060c57ecd6e1e06ef39d5c14b31c60acfb
 git submodule sync
 git submodule update --init external/devxlib external/mbd external/wannier90
 ```
@@ -271,7 +271,7 @@ runtime. A second patch,
 [`patches/wannier90-lux-amdflang.patch`](../deployments/lux/setup/patches/wannier90-lux-amdflang.patch),
 is applied to the Wannier90 submodule that `epw.x` uses.
 The current patches are `qe-develop-omp5-lux-amdflang.patch` SHA-256
-`56e1d6199d68…`, `qe-lux-gpu-port.patch` `a21794f2f7df…`, and
+`56e1d6199d68…`, `qe-lux-gpu-port.patch` `e5bea56839cb…`, and
 `wannier90-lux-amdflang.patch` `4d5c75c60c63…`. `qe-build-record.txt` in the
 install directory records the SHA-256 of each patch the build applied.
 A third patch,
@@ -561,7 +561,7 @@ per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
 patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
 from QE's `test-suite` or `NEB/examples`.
 
-### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `a21794f2…`)
+### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `e5bea568…`)
 
 The results in the rest of this section predate this patch. What has been
 checked for it so far:
@@ -625,6 +625,22 @@ checked for it so far:
   per pool, the parallel Cholesky in `pcdiaghg` (`laxlib_pzpotrf`) stops with
   code 40; with `-nd 1`, `-nk 2` gives −81219.65189854 Ry in 628 s (job
   467968). That defect and the 1.8e-3 Ry difference are not yet resolved.
+- Fork commit `e7dee306` fixes three things in the Davidson solver and
+  setup:
+  - Data races in two collapsed target loops in `cegterg.f90`, where the
+    block bounds were shared between threads.
+  - `pcegterg` now copies the whole `psi` back from the GPU after `g_psi`.
+    AMD Flang 7.2 silently skips `target update` of 2-D sections that do
+    not start at the lower bound, which broke `-nd` > 1.
+  - On GPU builds `ndiag` now defaults to 1, and `pw.x` warns when `-nd` > 1
+    is given. With Open MPI 5.0.10 and UCX, ranks 1..n-1 abort in
+    `MPI_Finalize` (rc 134, after JOB DONE, numerics unaffected) when the
+    diagonalization is distributed; `OMPI_MCA_pml=ob1` or `-nd 1` avoid it.
+  With 4 GPU ranks, `-nd 4` now reaches −9754.38653418 Ry in 29 iterations,
+  the same as the CPU build. Job 469969 shows the same energy with UCX and
+  `-nd 4` (rc 134, 729 s), with `ob1` and `-nd 4` (rc 0, 211 s), and with UCX
+  and `-nd 1` (rc 0, 235 s). DFT+U on 4 ranks passes 4 of 4 against the CPU
+  build (job 469937). The standard set has not been rerun with this commit.
 
 Launcher, with telemetry and kernel trace both enabled:
 
