@@ -255,6 +255,25 @@ def test_a_non_magnetic_request_keeps_the_pretrained_energy():
     torch.testing.assert_close(pred[0], plain(_data(_crystal(), np.zeros(4)))[0])
 
 
+class _BatchFillingBackbone(_FakeBackbone):
+    """Like HydraGNN's Base.forward: a missing ``data.batch`` becomes the float ``data.x * 0``."""
+
+    def forward(self, data):
+        assert data.batch is None or not data.batch.is_floating_point(), "float batch index"
+        out = super().forward(data)
+        if data.batch is None:
+            data.batch = torch.zeros(data.pos.shape[0], dtype=torch.float64)
+        return out
+
+
+def test_both_passes_see_the_callers_batch_index():
+    torch.manual_seed(0)
+    model = install_magnetic_conditioning(_BatchFillingBackbone().double(), SPEC, radius=RADIUS)
+    data = _data(_crystal(), AFM)
+    data.batch = None
+    evaluate_with_predicted_moments(model, data)  # the backbone asserts on a float index
+
+
 def test_head_parameters_round_trip_and_train_with_a_frozen_backbone():
     torch.manual_seed(0)
     frozen = _FakeBackbone().double()
@@ -328,6 +347,71 @@ def test_loss_adds_the_size_error_and_trains_the_head():
     with_head.backward()
     head = model.magnetic_conditioning.size_head
     assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in head.parameters())
+
+
+def test_loss_reports_each_term_and_they_sum_to_the_loss():
+    pytest.importorskip("torch_geometric")
+    from torch_geometric.data import Batch
+
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import _LossSpec
+
+    batch = Batch.from_data_list([_training_graph([0.9, -0.8, 0.6, 0.0], [0.1, -0.1, 0.1, 0.0])])
+    spec = _LossSpec(2.0, 3.0, 1.0, 1.0, None, m_w=0.5)
+    loss = float(spec(_model(), batch).detach())
+    terms = dict(spec.last_terms)
+    assert set(terms) == {"energy", "forces", "moments"}
+    # Each term counts what it averages: graphs, force components, the 3 Cr sites with a direction.
+    assert terms["energy"][1] == 1 and terms["forces"][1] == 12 and terms["moments"][1] == 3
+    mean = {k: total / count for k, (total, count) in terms.items()}
+    weighted = 2.0 * mean["energy"] + 3.0 * mean["forces"] + 0.5 * mean["moments"]
+    assert loss == pytest.approx(weighted, rel=1e-9)
+    text = spec.describe_terms(terms)
+    assert "meV/atom" in text and "eV/A" in text and "muB" in text
+
+
+def test_epoch_terms_do_not_depend_on_the_batching(caplog):
+    pytest.importorskip("torch_geometric")
+    from torch_geometric.loader import DataLoader
+
+    from matsim_agents.backends.mlip.hydragnn_newhead import NODE_SUM_READOUT
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import _LossSpec
+    from matsim_agents.backends.mlip.training.train_loop import train_keep_best
+
+    class PerAtom(_FakeBackbone):
+        def forward(self, data):
+            h, _, _ = self._embedding(data)
+            for conv in self.graph_convs:
+                h = torch.nn.functional.silu(self._apply_graph_conditioning(conv(h), None, data))
+            return [self.out(h)]
+
+    # Sites with a direction differ per frame (3, 1, 2), so batch means weight them unevenly.
+    graphs = [
+        _training_graph([0.9, -0.8, 0.6, 0.0], [0.1, -0.1, 0.1, 0.0]),
+        _training_graph([0.9, 0.0, 0.0, 0.0], [0.1, 0.0, 0.0, 0.0]),
+        _training_graph([0.7, -0.5, 0.0, 0.0], [0.1, -0.1, 0.0, 0.0]),
+    ]
+    spec = _LossSpec(1.0, 1.0, 1.0, 1.0, None, readout=NODE_SUM_READOUT, m_w=1.0)
+
+    def logged(batch_size):
+        torch.manual_seed(0)
+        model = install_magnetic_conditioning(PerAtom().double(), SPEC, radius=RADIUS)
+        caplog.clear()
+        with caplog.at_level("INFO"):
+            train_keep_best(
+                model,
+                DataLoader(graphs, batch_size=batch_size),
+                None,
+                torch.optim.SGD(model.parameters(), lr=0.0),
+                spec,
+                dev="cpu",
+                epochs=1,
+                n_train=len(graphs),
+                n_val=0,
+                train_mode=True,
+            )
+        return [r.getMessage() for r in caplog.records if "terms: train" in r.getMessage()]
+
+    assert logged(1) == logged(3)
 
 
 # --------------------------------------------------------------------------- #

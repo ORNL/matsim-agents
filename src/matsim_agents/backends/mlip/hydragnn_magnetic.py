@@ -636,7 +636,10 @@ def evaluate_with_predicted_moments(model, data):
     of the undirected sites with an ``induced`` record.
     """
     directions = data.magmom
+    batch = getattr(data, "batch", None)
     sizes, induced = predict_moment_parts(model, data)
+    # HydraGNN sets a missing data.batch to the float data.x * 0, which pass 2 cannot index with.
+    data.batch = batch
     moments = sizes.unsqueeze(-1).to(directions.dtype) * directions
     if induced is not None:
         moments = moments + induced.to(directions.dtype)

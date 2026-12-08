@@ -36,7 +36,8 @@
 # later round sets FT_CONTROL_INIT to the previous non-magnetic control (or the GFM).
 #
 # Optional: FT_READOUT (node_sum: extensive, needed for E(V), stress and phonons; graph keeps
-# branch-7's pretrained graph head), FT_STRATEGY (unfrozen), FT_EPOCHS (60), FT_LR (1e-4),
+# branch-7's pretrained graph head), FT_STRATEGY (unfrozen), FT_EPOCHS (150), FT_LR (3e-5:
+# at 1e-4 the unfrozen SiLU node-sum fine-tune diverged on round 0 and kept its epoch 1),
 # FT_BATCH (8), FT_SEED (0), FT_MAX_NEIGHBOURS (80), FT_HEAD_ACTIVATION / FT_BACKBONE_ACTIVATION
 # (silu), FT_MAGNETIC_CUTOFF (4.5 A: the first three shells of BCC Cr, 2.5, 2.9 and 4.1 A),
 # FT_EVAL_CRYSTALS (default FT_DATA/eval-crystals.txt), FT_EVAL_ARGS (extra mlip_physics_eval
@@ -60,7 +61,7 @@ MAG_ELEMENTS=${FT_MAGNETIC_ELEMENTS-}
 MAG_CUTOFF=${FT_MAGNETIC_CUTOFF:-4.5}
 MOMENT_WEIGHT=${FT_MOMENT_WEIGHT:-1.0}; SIGN_THRESHOLD=${FT_MAGNETIC_SIGN_THRESHOLD:-0.1}
 READOUT=${FT_READOUT:-node_sum}; STRATEGY=${FT_STRATEGY:-unfrozen}
-EPOCHS=${FT_EPOCHS:-60}; LR=${FT_LR:-1e-4}; BATCH=${FT_BATCH:-8}
+EPOCHS=${FT_EPOCHS:-150}; LR=${FT_LR:-3e-5}; BATCH=${FT_BATCH:-8}
 SEED=${FT_SEED:-0}; MAX_NEIGHBOURS=${FT_MAX_NEIGHBOURS:-80}
 HEAD_ACT=${FT_HEAD_ACTIVATION:-silu}; BACKBONE_ACT=${FT_BACKBONE_ACTIVATION:-silu}
 CRYSTALS_FILE=${FT_EVAL_CRYSTALS:-${DATA}/eval-crystals.txt}

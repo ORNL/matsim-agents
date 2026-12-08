@@ -69,7 +69,7 @@ import json
 import logging
 import math
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -339,6 +339,7 @@ def _batch_loss_single_head(
     autocast_dtype=None,
     readout=GRAPH_READOUT,
     m_w=0.0,
+    terms=None,
 ):
     from matsim_agents.backends.mlip.hydragnn_precision import hydragnn_autocast
 
@@ -354,6 +355,7 @@ def _batch_loss_single_head(
             s_scale=s_scale,
             readout=readout,
             m_w=m_w,
+            terms=terms,
         )
 
 
@@ -369,6 +371,7 @@ def _batch_loss_single_head_impl(
     s_scale=1.0,
     readout=GRAPH_READOUT,
     m_w=0.0,
+    terms=None,
 ):
     """Energy (per-atom) + force MSE, plus stress MSE when ``s_w > 0``, for the ``branch-0`` head.
 
@@ -383,6 +386,10 @@ def _batch_loss_single_head_impl(
     scales at ``1.0`` this reduces to the raw eV / eV-per-atom loss. The stress is
     ``(1/V) dE/d eps`` of a per-graph virtual strain (the calculator's definition), taken
     only over graphs whose ``stress_mask`` is set.
+
+    ``terms`` (a dict) receives each term as ``(sum, count)`` of its normalised squared errors
+    over the values it averages: ``energy`` per graph, ``forces`` and ``stress`` per labelled
+    component, ``moments`` per supervised site.
     """
     import torch
     import torch.nn.functional as F
@@ -430,6 +437,9 @@ def _batch_loss_single_head_impl(
     e_loss = F.mse_loss((energy / node_counts) / e_scale, (e_target / node_counts) / e_scale)
     f_loss = F.mse_loss(forces_pred / f_scale, batch.forces / f_scale)
     loss = e_w * e_loss + f_w * f_loss
+    if terms is not None:
+        terms["energy"] = (float(e_loss.detach()) * num_graphs, num_graphs)
+        terms["forces"] = (float(f_loss.detach()) * forces_pred.numel(), forces_pred.numel())
     if use_stress:
         cells = batch.cell.view(num_graphs, 3, 3).to(grads[1].dtype)
         volume = torch.linalg.det(cells).abs().view(num_graphs, 1, 1)
@@ -439,9 +449,15 @@ def _batch_loss_single_head_impl(
         volume = torch.where(mask.view(-1, 1, 1), volume, torch.ones_like(volume))
         stress_pred = grads[1] / volume
         target = batch.stress.view(num_graphs, 3, 3)
-        loss = loss + s_w * F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
+        s_loss = F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
+        loss = loss + s_w * s_loss
+        if terms is not None:
+            n = stress_pred[mask].numel()
+            terms["stress"] = (float(s_loss.detach()) * n, n)
     if m_loss is not None:
         loss = loss + m_w * m_loss
+        if terms is not None:
+            terms["moments"] = (float(m_loss.detach()) * errors.numel(), errors.numel())
     return loss
 
 
@@ -458,8 +474,10 @@ class _LossSpec:
     s_w: float = 0.0
     s_scale: float = 1.0
     m_w: float = 0.0
+    last_terms: dict = field(default_factory=dict, compare=False)
 
     def __call__(self, model, batch):
+        self.last_terms.clear()
         return _batch_loss_single_head(
             model,
             batch,
@@ -472,7 +490,26 @@ class _LossSpec:
             autocast_dtype=self.autocast_dtype,
             readout=self.readout,
             m_w=self.m_w,
+            terms=self.last_terms,
         )
+
+    def describe_terms(self, sums: dict) -> str:
+        """Normalised MSE and physical RMSE of each ``(sum, count)`` term (see ``terms``)."""
+        from ase.units import GPa
+
+        units = {
+            "energy": (self.e_scale * 1e3, "meV/atom"),
+            "forces": (self.f_scale, "eV/A"),
+            "stress": (self.s_scale / GPa, "GPa"),
+            "moments": (1.0, "muB"),
+        }
+        parts = []
+        for key, (total, count) in sums.items():
+            value = total / max(count, 1)
+            scale, unit = units[key]
+            rmse = math.sqrt(max(value, 0.0)) * scale
+            parts.append(f"{key}={value:.4g} (rmse {rmse:.4g} {unit})")
+        return " ".join(parts)
 
 
 # --------------------------------------------------------------------------- #
@@ -1123,7 +1160,11 @@ def finetune_hydragnn_newhead(
         loader = DataLoader(train_graphs, batch_size=min(batch_size, len(train_graphs)))
         batch = next(iter(loader)).to(dev)
         loss = loss_spec(model, batch)
-        log.info("Dry-run forward OK; loss=%.6f", float(loss.detach()))
+        log.info(
+            "Dry-run forward OK; loss=%.6f %s",
+            float(loss.detach()),
+            loss_spec.describe_terms(loss_spec.last_terms),
+        )
         return output_dir
 
     train_loader = DataLoader(train_graphs, batch_size=batch_size, shuffle=True)
