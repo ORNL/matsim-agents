@@ -10,7 +10,7 @@ the **report** gives a conclusion only when the evidence supports it, and
 otherwise says what is missing.
 
 ```bash
-matsim-agents characterize CONTRACT.yaml
+matsim-agents run CONTRACT.yaml
 ```
 
 The command prints the report as JSON and exits non-zero for

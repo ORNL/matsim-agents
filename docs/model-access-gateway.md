@@ -111,7 +111,7 @@ Install the MAG client extra and select the dedicated provider:
 ```bash
 pip install -e '.[mag]'
 export AMSC_TOKEN="<your-rotated-MAG-PAT>"
-matsim-agents llm-check <mag-check.yaml>
+matsim-agents run <mag-check.yaml>
 ```
 
 The provider is `mag`; it uses the MAG endpoint by default and requires an

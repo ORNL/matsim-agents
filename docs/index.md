@@ -39,6 +39,10 @@ the framework.
 - [MLIP training references and model promotion](mlip-training-and-promotion.md)
 - [MLIP and DFT energy conventions](mlip-energy-conventions.md): labels, references and units for each MLIP
 - [Competing-phase reference hulls](reference-hulls.md)
+- [Competing phases, gas bubbles and the transmutation timeline](competing-phases-bubbles-timeline.md)
+- [Alloy cluster expansion and Monte Carlo](alloy-cluster-expansion.md)
+- [Defect catalog, MLIP NEB and kinetic Monte Carlo](workflows/kinetics-and-defect-catalog.md)
+- [MLIP qualification gate and validation tools](mlip-qualification-gate.md)
 
 ## 4. Read results and restart safely
 
@@ -56,7 +60,7 @@ the framework.
 - [vLLM versus HuggingFace Transformers](llm-backends-comparison.md)
 - [Downloading model weights](model-download.md) and [download safety policy](model-download-safety.md)
 - [Model Access Gateway](model-access-gateway.md)
-- [External MCP tools in `matsim-agents run`](mcp.md)
+- [External MCP tools in `matsim-agents objective`](mcp.md)
 
 ## 6. Run on HPC systems
 
@@ -86,7 +90,8 @@ the framework.
 - [Configuration reference](guide/configuration.md), including the `mlip:` block
 - [Architecture and capabilities](guide/architecture.md) and
   [package architecture](architecture.md)
-- Restructuring in progress: [architectural audit](restructuring/audit.md)
+- Restructuring record (completed in #80; package names are historical):
+  [architectural audit](restructuring/audit.md)
   and [target architecture](restructuring/target-architecture.md)
 - Workflow diagrams: [page](workflows/agentic-ai-workflow.md),
   [slides](workflows/agentic-ai-workflow-slides.md)

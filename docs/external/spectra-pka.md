@@ -21,7 +21,7 @@ A thin adapter in `matsim_agents.backends.external.spectra_pka`:
 | `parser`, `validation` | read `<stub>.out`/`.indexes`, reject unknown layouts, check structure |
 | `adapter` | validate -> stage -> run -> collect -> parse -> validate |
 
-The application-independent contracts live in `matsim_agents.irradiation` and import nothing
+The application-independent contracts live in `matsim_agents.science.irradiation` and import nothing
 from the adapter, so another PKA source can replace it.
 
 ## 2. Installing SPECTRA-PKA yourself
