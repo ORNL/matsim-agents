@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,11 @@ def _write(cfg: fsc.FullSupercellCampaign, tmp_path: Path, name: str = "campaign
 
 def _invoke(*args: str):
     return CliRunner().invoke(app, ["dft", "prepare", *args])
+
+
+def _plain(output: str) -> str:
+    # Typer colors errors on CI (GITHUB_ACTIONS), splitting option names with ANSI codes.
+    return re.sub(r"\x1b\[[0-9;]*m", "", output)
 
 
 def _campaign(config: Path, out: Path, *extra: str) -> dict:
@@ -286,7 +292,7 @@ def test_exactly_one_of_application_and_workflow_config(tmp_path):
     ):
         res = _invoke("kconv", *args, "--output-dir", str(tmp_path / "x"))
         assert res.exit_code != 0
-        assert "exactly one of --application and --workflow-config" in res.output
+        assert "exactly one of --application and --workflow-config" in _plain(res.output)
     assert not (tmp_path / "x").exists()
 
 
@@ -309,7 +315,7 @@ def test_forbidden_or_bad_overrides_fail_naming_the_key_and_write_nothing(
         command, "--workflow-config", str(config), "--output-dir", str(out), "--set", item
     )
     assert res.exit_code != 0
-    assert key in res.output
+    assert key in _plain(res.output)
     assert not out.exists()
 
 
