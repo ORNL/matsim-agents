@@ -796,6 +796,27 @@ drive round 1 it must pass the entry check:
 - B and C_ij within the gate tolerances;
 - ΔH within tolerance against the 0-I relaxations.
 
+**Fine-tune 1 on the partial round 0 (2026-12-08).** Data: the 1,460 round-0 frames converged by
+then (`training/ft1-partial-20261208`, built with `--moment-head`, no held-out sets; 1,314
+train / 146 random validation). Start: BEST6 branch-7, node-sum readout, SiLU, unfrozen.
+- Learning rate. At 1e-4 (60 epochs) the loss spiked from the end of warmup on and never beat
+  epoch 1 (val 2.62 against about 3 for a constant model). At 150 epochs the best validation
+  loss was 0.087 at 3e-5, 0.091 at 1e-5 and 0.284 at 3e-6 (magnetic 2). The job default is now
+  3e-5 and 150 epochs (#171).
+- Best model (magnetic 2, 3e-5): validation RMSE 6.2 meV/atom, 0.136 eV/Å, 0.29 GPa,
+  0.06 µB. The magnetic-0 control: 11.6 meV/atom, 0.148 eV/Å, 0.61 GPa.
+- Entry check: **not passed**, by either variant. `a` and `B` of BCC W, Mo, Ta and V agree with
+  the QE references within 0.1 % and 1 %. The shear response does not: C11 is low and C12 high
+  (W: C11 − C12 = 67 GPa against 326 GPa PBE), the elastic fit does not converge, and the
+  phonon and QHA checks fail. Cr (AFM) and HCP Hf come out mechanically and dynamically unstable;
+  Hf `a` is 1.1 % short.
+- Reading: the data constrains volume and composition, not shear at fixed volume. The frames
+  that do (0-A strains at ±1 %, 0-B displacements) are about 200 of 1,460.
+- Next step, without new QE: raise the force and stress loss weights
+  (`ft1-partial-20261208-weights`: force weight 1, 3, 10 × stress weight 1, 3, 10, magnetic 2,
+  3e-5, 150 epochs, job 470287). If no weight passes, the fix is data: strain-only frames for
+  C11 − C12 and C44 per element, and Cr and Hf displacement frames.
+
 ### Round 1: sampling driven by HydraGNN
 
 - HydraGNN relaxes the cells and runs NPT MD at 300, 1000 and 1500 K, with Cr moments as inputs.
@@ -1247,3 +1268,5 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-06 | Round 0 moved onto the FM collapse stop (user's go). Running link 1 of the 16 groups was kept. The 84 pending jobs (464409–464492) were cancelled and resubmitted with the same chain shape from job worktree `matsim-agents-round0-fm` (5e43e110): label links 2–6 are 465065–465144 and relax links 1–4 are 465145–465148. Fingerprint and pristine `pw.in` unchanged. Script `scripts/datasets/round0/resubmit-round0-fmstop.sh` |
 | 2026-12-06 | Round 0 stays on 5e43e110 (user: option (a)): links 2–6 and the relaxations run unchanged; the FM starts that collapse in them are stopped without a label. Once the fallback is merged, one extra label link from a new job worktree reruns only the unconverged and collapsed frames (the fallback starts from each frame's saved density); it is submitted after the user's go with a cost estimate |
 | 2026-12-07 | Production active learning proposed (`campaigns/wtacrvhfmo/al.yaml`, validated with `al validate-config`): one run per cell-size tier (54, 128, 250, 432 sites; label share 57/29/10/5 %), uncertainty from a four-seed moment-head ensemble, per-tier k-meshes (kpts is outside the method signature), transfer gate on frozen per-size benchmarks, stop at the budget or a 5 % plateau in 2 cycles. Basis: Lupo Pasini et al., MLST 5, 025015 (2024). Numbers are proposals to calibrate; costs beyond 54 sites are estimates |
+| 2026-12-08 | Fine-tune 1 started on the 1,460 round-0 frames converged so far, without waiting for the rest (user). Magnetic 2 and control, BEST6 branch-7, node-sum, SiLU, unfrozen. Default lr 3e-5 and 150 epochs (1e-4 diverged, #171). Neither variant passes the entry check: `a` and `B` of W, Mo, Ta, V are right, C11 − C12, phonons and QHA are not, and Cr and Hf are unstable (section 5, *Fine-tune 1 on the partial round 0*) |
+| 2026-12-08 | Option 1 of the follow-up (user): re-weight the loss before adding data. Sweep of force weight 1, 3, 10 × stress weight 1, 3, 10 on magnetic 2 (`training/ft1-partial-20261208-weights`, job 470287). The Lux job now gives each variant one GPU and 128 GB (`--gpus-per-node=1 --mem=128G` per step); without it the first step took the whole node and the eight variants ran one by one |
