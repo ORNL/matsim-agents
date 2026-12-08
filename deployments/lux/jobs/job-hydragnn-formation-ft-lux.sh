@@ -141,7 +141,7 @@ evaluate() {  # evaluate NAME LOGDIR MAGNETIC
     "${model}" "${MAX_NEIGHBOURS}" > "${dest}/mlip-eval.yaml"
   local cargs=()
   while read -r c; do [[ -n "${c}" ]] && cargs+=(--crystal "${c}"); done < "${CRYSTALS_FILE}"
-  srun -N 1 -n 1 -c 8 --gpus=0 --exact \
+  srun -N 1 -n 1 -c 8 --gpus=0 --mem=128G --exact \
     "${PY}" scripts/diagnostics/mlip_physics_eval.py --mlip-config "${dest}/mlip-eval.yaml" \
       "${cargs[@]}" --reference "${PBE}" --reference "${DATA}/physics-reference.yaml" \
       --out "${dest}/physics-eval.json" "${EVAL_EXTRA[@]}" > "${dest}/eval.log" 2>&1 || return 1
@@ -178,7 +178,8 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
   [[ "${mag}" == 2 ]] && extra+=(--magnetic-moment-head --magnetic-induced-moments \
     --magnetic-sign-threshold "${SIGN_THRESHOLD}" --moment-size-weight "${MOMENT_WEIGHT}")
   [[ "${DRY_RUN}" == 1 ]] && extra+=(--dry-run)
-  srun -N 1 -n 1 -c 8 --gpus-per-task=1 --exact \
+  # Without a per-step GPU count and --mem the first step holds the whole node and variants run one by one.
+  srun -N 1 -n 1 -c 8 --gpus-per-node=1 --gpus-per-task=1 --mem=128G --exact \
     "${PY}" -m matsim_agents.backends.mlip.training.finetune_hydragnn_newhead \
       --dataset "${DATA}/train.extxyz" \
       --elemental-reference-manifest "${DATA}/references/manifest.json" \
