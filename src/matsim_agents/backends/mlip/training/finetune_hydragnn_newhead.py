@@ -134,6 +134,7 @@ from matsim_agents.core.energy_conventions import (
     FORMATION_ENERGY_REFERENCE,
     HYDRAGNN_PRETRAINING_LABEL,
 )
+from matsim_agents.core.hashing import sha256_file as _sha256_file
 from matsim_agents.core.seeding import seed_process
 from matsim_agents.core.source_provenance import (
     matsim_agents_source_record,
@@ -141,6 +142,9 @@ from matsim_agents.core.source_provenance import (
 )
 
 log = logging.getLogger(__name__)
+
+# Epoch checkpoint in the output dir; removed when the run completes.
+TRAIN_CHECKPOINT = "train-checkpoint.pt"
 
 STRATEGIES = ("unfrozen", "frozen")
 ENERGY_LABELS = ("formation", "pretraining")
@@ -1170,6 +1174,55 @@ def finetune_hydragnn_newhead(
     train_loader = DataLoader(train_graphs, batch_size=batch_size, shuffle=True)
     val_loader = DataLoader(val_graphs, batch_size=batch_size) if val_graphs else None
     scheduler = _warmup_cosine_scheduler(optimizer, len(train_loader), epochs, warmup_frac)
+    # Re-running the same command after a wall-time kill resumes from here; a checkpoint written
+    # for any other input file or setting is refused (the key is the full effective configuration).
+    train_ckpt = output_dir / TRAIN_CHECKPOINT
+    gfm_dir = Path(gfm_logdir).expanduser().resolve()
+    ckpt_key = {
+        "dataset_sha256": _sha256_file(Path(dataset_path)),
+        "validation_sha256": _sha256_file(Path(validation_dataset)) if validation_dataset else None,
+        "elemental_reference_manifest_sha256": (
+            _sha256_file(Path(elemental_reference_manifest))
+            if elemental_reference_manifest
+            else None
+        ),
+        "supplement_sha256": [_sha256_file(Path(p)) for p in (supplement_datasets or [])],
+        "supplement_offsets_sha256": _sha256_file(Path(supplement_offsets))
+        if supplement_offsets
+        else None,
+        "supplement_repeat": supplement_repeat,
+        "gfm": str(gfm_dir),
+        "gfm_checkpoint": gfm_checkpoint,
+        "gfm_files_sha256": {
+            p.name: _sha256_file(p)
+            for p in sorted(gfm_dir.iterdir())
+            if p.is_file() and p.suffix in (".pk", ".pt", ".pth", ".json")
+        }
+        if gfm_dir.is_dir()
+        else None,
+        "strategy": strategy,
+        "head_index": head_index,
+        "freeze_mode": freeze_mode,
+        "lr": lr,
+        "batch_size": batch_size,
+        "seed": seed,
+        "val_fraction": val_fraction,
+        "readout": readout,
+        "energy_labels": energy_labels,
+        "node_head_layers": node_head_layers,
+        "max_neighbours": max_neighbours,
+        "head_activation": head_activation,
+        "backbone_activation": backbone_activation,
+        "weights": [e_w, f_w, s_w, m_w],
+        "normalize": normalize,
+        "scales": [f_scale, e_scale, s_scale],
+        "grad_clip": grad_clip,
+        "warmup_frac": warmup_frac,
+        "charge": charge,
+        "spin": spin,
+        "magnetic_features": magnetic_features,
+        "magnetic_induced_tolerance": magnetic_induced_tolerance,
+    }
     with track_cost(report):
         train_keep_best(
             model,
@@ -1184,6 +1237,8 @@ def finetune_hydragnn_newhead(
             train_mode=backbone_trainable,
             scheduler=scheduler,
             grad_clip=grad_clip,
+            checkpoint_path=train_ckpt,
+            checkpoint_key=ckpt_key,
         )
 
     node_sum = readout == NODE_SUM_READOUT
@@ -1248,6 +1303,9 @@ def finetune_hydragnn_newhead(
     else:
         save_hydragnn_energy_convention(output_dir, ckpt_out, inference_metadata=finetune_metadata)
     report.write(output_dir / "cost.json")
+    train_ckpt.unlink(
+        missing_ok=True
+    )  # the run is complete: the saved model supersedes the epoch checkpoint
     log.info(
         "New-head fine-tune complete [%s] -> %s (%.1fs, %.4f GPU-h)",
         strategy,

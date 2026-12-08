@@ -235,3 +235,28 @@ def test_missing_variant_reference_is_refused_before_training_unless_eval_is_ski
         r.stderr
     )  # FT_SKIP_EVAL=1 (the _run default): the reference is not needed
     assert len(cmds) == 1
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_restart_skips_finished_variants_and_reruns_interrupted_ones(tmp_path):
+    data = _data(tmp_path / "data")
+    out = tmp_path / "out"
+    (out / "model-done").mkdir(parents=True)
+    (out / "model-done" / "ft_model.pk").write_text("")
+    (out / "model-half").mkdir(parents=True)
+    (out / "model-half" / "ft_model.pk").write_text("")
+    (out / "model-half" / "train-checkpoint.pt").write_text("")
+    r, cmds = _run(
+        tmp_path, {"FT_DATA": str(data), "FT_VARIANTS": "done:1.0:2 half:1.0:2 new:1.0:2"}
+    )
+    assert r.returncode == 0, r.stderr
+    trained = {Path(_arg(c, "--output-dir")).name for c in cmds}
+    assert trained == {"model-half", "model-new"}
+    assert "skipping training" in (out / "train-done.log").read_text()
+    assert "resuming from" in (out / "train-half.log").read_text()
+
+
+def test_job_requeues_on_the_walltime_signal():
+    text = JOB.read_text()
+    assert "#SBATCH --signal=B:USR1@300" in text and "#SBATCH --requeue" in text
+    assert "trap on_walltime USR1" in text and "scontrol requeue" in text

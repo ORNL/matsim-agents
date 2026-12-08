@@ -268,3 +268,22 @@ def test_rejects_invalid_dft_moments(tmp_path, elemental_manifest, dataset_metho
     dataset_method_sidecar(dataset, reference)
     with pytest.raises(ValueError, match="invalid DFT magmoms"):
         prepare_formation_training_dataset(dataset, reference, tmp_path / "f")
+
+
+def test_restart_reuses_a_matching_snapshot_and_refuses_a_different_one(
+    tmp_path, elemental_manifest, dataset_method_sidecar
+):
+    from matsim_agents.data.formation_training import prepare_hydragnn_training_frames
+
+    dataset, reference = _dataset(tmp_path, elemental_manifest, dataset_method_sidecar)
+    out = tmp_path / "model"
+    first = prepare_hydragnn_training_frames(dataset, out, reference)
+    stamp = (out / "training-reference" / "formation.extxyz").stat().st_mtime_ns
+    again = prepare_hydragnn_training_frames(dataset, out, reference)  # the restart of a killed run
+    assert len(again) == len(first)
+    assert (out / "training-reference" / "formation.extxyz").stat().st_mtime_ns == stamp
+    # Edited snapshot: not reused, and still never overwritten.
+    with (out / "training-reference" / "formation.extxyz").open("a") as fh:
+        fh.write("\n")
+    with pytest.raises(ValueError, match="already exists"):
+        prepare_hydragnn_training_frames(dataset, out, reference)

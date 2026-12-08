@@ -1,5 +1,7 @@
 #!/bin/bash
 #SBATCH -J hydragnn-formation-ft
+#SBATCH --signal=B:USR1@300
+#SBATCH --requeue
 #SBATCH -o %x-%j.out
 #SBATCH -e %x-%j.err
 #SBATCH -t 04:00:00
@@ -45,6 +47,9 @@
 # and loss per variant, no evaluation: checks data, moments and model before a long run).
 # FT_ENERGY_WEIGHT / FT_FORCE_WEIGHT / FT_WARMUP_FRAC: passed to the trainer only when set (unset = trainer default).
 # FT_SKIP_EVAL=1: no per-variant physics evaluation (packed HPO or ensemble runs qualify the chosen model later).
+# Restart: every variant keeps an epoch checkpoint (MODEL/train-checkpoint.pt). Re-submitting the same command resumes
+# interrupted variants and skips finished ones. FT_REQUEUE=N (default 0): when Slurm warns 5 min before the wall time,
+# the job requeues itself, up to N times, and the restart continues from the checkpoints.
 # FT_VARIANT_ENV_DIR: per-variant settings. Before training variant NAME the job sources DIR/NAME.env in a subshell,
 # so each variant (one GPU) can have its own FT_DATA, FT_SEED, FT_LR, FT_EPOCHS, FT_BATCH, loss weights and
 # FT_MOMENT_WEIGHT: ensemble members (own bootstrap set and seed) and HPO trials (own settings) share one node.
@@ -57,6 +62,17 @@
 # =============================================================================
 set -euo pipefail
 REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
+# Wall-time warning (USR1, 5 min before the limit): requeue if allowed; the restart resumes from the checkpoints.
+on_walltime() {
+  local done="${SLURM_RESTART_COUNT:-0}" max="${FT_REQUEUE:-0}"
+  if [[ -n "${SLURM_JOB_ID:-}" && "${done}" -lt "${max}" ]]; then
+    echo "[$(date)] wall time near: requeueing (restart $(( done + 1 )) of ${max})"
+    scontrol requeue "${SLURM_JOB_ID}"
+  else
+    echo "[$(date)] wall time near: not requeued (FT_REQUEUE=${max}, restarts so far ${done}); re-submit to resume"
+  fi
+}
+trap on_walltime USR1
 [[ -f "${REPO}/pyproject.toml" ]] || { echo "run from the repository root" >&2; exit 2; }
 cd "${REPO}"
 DATA=${FT_DATA:?set FT_DATA to the finetune_training_set.py output directory}
@@ -191,6 +207,11 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
   [[ "${mag}" == 2 ]] && extra+=(--magnetic-moment-head --magnetic-induced-moments \
     --magnetic-sign-threshold "${SIGN_THRESHOLD}" --moment-size-weight "${MOMENT_WEIGHT}")
   [[ "${DRY_RUN}" == 1 ]] && extra+=(--dry-run)
+  # Restart: a finished variant (saved model, no epoch checkpoint) is not retrained; an interrupted one resumes.
+  if [[ "${DRY_RUN}" != 1 && -f "${model}/${FT_CHECKPOINT_NAME:-ft_model.pk}" && ! -f "${model}/train-checkpoint.pt" ]]; then
+    echo "[$(date)] ${name}: model already trained (${model}); skipping training" >> "${OUT}/train-${name}.log"
+  else
+  [[ -f "${model}/train-checkpoint.pt" ]] && echo "[$(date)] ${name}: resuming from ${model}/train-checkpoint.pt" >> "${OUT}/train-${name}.log"
   # Without a per-step GPU count and --mem the first step holds the whole node and variants run one by one.
   srun -N 1 -n 1 -c 8 --gpus-per-node=1 --gpus-per-task=1 --mem=128G --exact \
     "${PY}" -m matsim_agents.backends.mlip.training.finetune_hydragnn_newhead \
@@ -201,8 +222,10 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
       --head-activation "${HEAD_ACT}" --backbone-activation "${BACKBONE_ACT}" \
       --gfm-logdir "${init}" --output-dir "${model}" \
       --epochs "${EPOCHS}" --lr "${LR}" --batch-size "${BATCH}" --seed "${SEED}" \
-      --stress-weight "${sw}" "${extra[@]}" > "${OUT}/train-${name}.log" 2>&1 || return 1
+      --stress-weight "${sw}" "${extra[@]}" >> "${OUT}/train-${name}.log" 2>&1 || return 1
+  fi
   [[ "${DRY_RUN}" == 1 || "${FT_SKIP_EVAL:-0}" == 1 ]] && return 0
+  [[ -f "${OUT}/eval-${name}/qualification.json" ]] && return 0  # evaluated before a restart
   evaluate "${name}" "${model}" "${mag}"
 }
 
@@ -218,6 +241,12 @@ for v in ${VARIANTS}; do
 done
 status=0
 for name in "${!PIDS[@]}"; do
-  if wait "${PIDS[${name}]}"; then echo "[$(date)] ${name}: done"; else echo "[$(date)] ${name}: FAILED"; status=1; fi
+  # A trapped signal interrupts wait (rc > 128) while the variant keeps running: wait again until it exits.
+  while :; do
+    rc=0; wait "${PIDS[${name}]}" || rc=$?
+    (( rc > 128 )) && kill -0 "${PIDS[${name}]}" 2>/dev/null && continue
+    break
+  done
+  if [[ "${rc}" == 0 ]]; then echo "[$(date)] ${name}: done"; else echo "[$(date)] ${name}: FAILED (rc ${rc})"; status=1; fi
 done
 exit "${status}"
