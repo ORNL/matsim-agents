@@ -284,3 +284,71 @@ def test_parent_is_a_prepared_frenkel_recombination_endpoint(tmp_path):
     )
     ((_, pair),) = build_transitions(cfg)
     assert pair.transition.final.defect_config_id == "pristine"
+
+
+def test_resume_detects_replaced_weights_under_the_same_identifier(catalog, tmp_path, monkeypatch):
+    stand_in_mlip(monkeypatch)
+    weights = tmp_path / "logdir"
+    weights.mkdir()
+    (weights / "ft_model.pk").write_bytes(b"v1")
+    monkeypatch.setattr(neb_mlip, "_model_files", lambda mlip: [weights / "ft_model.pk"])
+    cfg = _config(
+        catalog,
+        [{"label": "v", "hops": {"entry": "V1", "max_hops": 1}}],
+        neb={"n_images": 5, "max_steps": 40, "interpolation": "linear", "fmax_eV_per_A": 0.3},
+    )
+    out = tmp_path / "out"
+    run_neb_mlip(cfg, out)
+    calls = {"n": 0}
+    real = neb_mlip._run_one
+
+    def counting(*args, **kwargs):
+        calls["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(neb_mlip, "_run_one", counting)
+    run_neb_mlip(cfg, out, resume=True)
+    assert calls["n"] == 0
+    (weights / "ft_model.pk").write_bytes(b"v2")  # same path and identifier, new weights
+    run_neb_mlip(cfg, out, resume=True)
+    assert calls["n"] >= 1
+
+
+def test_resume_refuses_records_outside_the_requested_plan(catalog, tmp_path, monkeypatch):
+    stand_in_mlip(monkeypatch)
+    cfg = _config(
+        catalog,
+        [{"label": "v", "hops": {"entry": "V1", "max_hops": 1}}],
+        neb={"n_images": 5, "max_steps": 40, "interpolation": "linear", "fmax_eV_per_A": 0.3},
+    )
+    out = tmp_path / "out"
+    run_neb_mlip(cfg, out)
+    (out / "old-label").mkdir()
+    (out / "old-label" / neb_mlip.RECORD_NAME).write_text("{}")
+    with pytest.raises(NebMlipError, match="outside the requested transitions"):
+        run_neb_mlip(cfg, out, resume=True)
+
+
+def test_failed_model_load_leaves_no_stale_record(catalog, tmp_path, monkeypatch):
+    import matsim_agents.backends.mlip.calculator as calc
+
+    stand_in_mlip(monkeypatch)
+    cfg = _config(
+        catalog,
+        [{"label": "v", "hops": {"entry": "V1", "max_hops": 1}}],
+        neb={"n_images": 5, "max_steps": 40, "interpolation": "linear", "fmax_eV_per_A": 0.3},
+    )
+    out = tmp_path / "out"
+    first = json.loads(run_neb_mlip(cfg, out).read_text())["transitions"]
+    record = out / first[0]["record"]
+    stale = json.loads(record.read_text())
+    stale["model_identifier"] = "older-model"
+    record.write_text(json.dumps(stale))
+
+    def broken(cfg):
+        raise RuntimeError("cannot load the new model")
+
+    monkeypatch.setattr(calc, "make_mlip_calculator", broken)
+    summary = json.loads(run_neb_mlip(cfg, out, resume=True).read_text())["transitions"]
+    assert summary[0]["state"] == "failed"
+    assert not record.exists()  # the old model's barrier is no longer readable downstream

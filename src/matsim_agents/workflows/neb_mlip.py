@@ -408,8 +408,53 @@ def _cap_state(result: NebResult) -> NebResult:
     return result
 
 
-def _resumable_record(directory: Path, model_id: str, transition_id: str) -> dict | None:
-    """A finished transition's record, if written for the same model and transition, else None."""
+MODEL_FILE_SUFFIXES = (".pk", ".pt", ".pth", ".ckpt", ".json", ".yaml", ".yml")
+
+
+def _model_files(mlip: dict[str, Any]) -> list[Path]:
+    """Weight and metadata files the configured model loads (empty when the backend names none)."""
+    from matsim_agents.backends.mlip.config import parse_mlip_config
+
+    try:
+        cfg = parse_mlip_config(mlip)
+    except ValueError:  # e.g. a stand-in backend: nothing on disk to hash
+        return []
+    files = []
+    for attr in ("logdir", "model_path", "newhead_ft_config"):
+        root = getattr(cfg, attr, None)
+        if not root:
+            continue
+        root = Path(root).expanduser()
+        if root.is_file():
+            files.append(root)
+        elif root.is_dir():
+            files += sorted(
+                f for f in root.rglob("*") if f.is_file() and f.suffix in MODEL_FILE_SUFFIXES
+            )
+    return files
+
+
+def model_content_identity(mlip: dict[str, Any]) -> str:
+    """sha256 of the model identifier and the bytes of every weight and metadata file it loads.
+
+    model_identifier() names the configured path and settings (for HydraGNN possibly
+    checkpoint=auto/latest), so it is unchanged when weights in the logdir are replaced;
+    this identity changes with them."""
+    import hashlib
+
+    from matsim_agents.core.hashing import sha256_file
+
+    h = hashlib.sha256(_model_identifier(mlip).encode())
+    for f in _model_files(mlip):
+        h.update(f"{f.name}:{sha256_file(f)}".encode())
+    return h.hexdigest()
+
+
+def _resumable_record(
+    directory: Path, model_id: str, transition_id: str, content_id: str
+) -> dict | None:
+    """A finished transition's record, if written for the same model (by content) and
+    transition, else None."""
     path = directory / RECORD_NAME
     if not path.is_file():
         return None
@@ -417,7 +462,10 @@ def _resumable_record(directory: Path, model_id: str, transition_id: str) -> dic
         record = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    if record.get("model_identifier") != model_id:
+    if (
+        record.get("model_identifier") != model_id
+        or record.get("model_content_sha256") != content_id
+    ):
         return None
     if (record.get("transition") or {}).get("transition_id") != transition_id:
         return None
@@ -441,7 +489,21 @@ def run_neb_mlip(config: NebMlipConfig, out_dir: str | Path, *, resume: bool = F
         raise NebMlipError(f"output directory {out} is not empty; give a new one (or resume)")
     pairs = build_transitions(config)
     model_id = _model_identifier(config.mlip)
+    content_id = model_content_identity(config.mlip)
     settings = config.neb
+    if resume and out.is_dir():
+        # Downstream record scans read every record below out/, so none may be outside this plan.
+        planned = {out / label for label, _ in pairs}
+        extra = sorted(
+            str(p.parent.relative_to(out))
+            for p in out.glob(f"**/{RECORD_NAME}")
+            if p.parent not in planned
+        )
+        if extra:
+            raise NebMlipError(
+                f"cannot resume {out}: records outside the requested transitions: "
+                f"{', '.join(extra)}; remove them or use a new output directory"
+            )
     summary: list[dict[str, Any]] = []
     calculator = None
     try:
@@ -450,16 +512,20 @@ def run_neb_mlip(config: NebMlipConfig, out_dir: str | Path, *, resume: bool = F
             directory.mkdir(parents=True, exist_ok=True)
             try:
                 record = (
-                    _resumable_record(directory, model_id, pair.transition.transition_id)
+                    _resumable_record(
+                        directory, model_id, pair.transition.transition_id, content_id
+                    )
                     if resume
                     else None
                 )
                 if record is None:
+                    # Before the model is loaded: a failed load must not leave the old result.
+                    (directory / RECORD_NAME).unlink(missing_ok=True)
                     if calculator is None:
                         calculator = make_mlip_calculator(config.mlip)
                     record = _run_one(
                         label, pair, directory, settings, calculator, model_id, config.mlip,
-                        NebSamplingConfig, sample_neb_candidates,
+                        NebSamplingConfig, sample_neb_candidates, content_id=content_id,
                     )  # fmt: skip
                 summary.append(
                     {
@@ -497,7 +563,17 @@ def run_neb_mlip(config: NebMlipConfig, out_dir: str | Path, *, resume: bool = F
 
 
 def _run_one(
-    label, pair, directory, settings, calculator, model_id, mlip, sampling_config_cls, sample
+    label,
+    pair,
+    directory,
+    settings,
+    calculator,
+    model_id,
+    mlip,
+    sampling_config_cls,
+    sample,
+    *,
+    content_id=None,
 ):
     initial_path, final_path = directory / "initial.extxyz", directory / "final.extxyz"
     # A failed re-run must not leave the previous attempt's record to be read as its result.
@@ -546,6 +622,7 @@ def _run_one(
         "status": "exploratory",
         "label": label,
         "model_identifier": model_id,
+        "model_content_sha256": content_id,
         "magnetic_verdict": MAGNETIC_VERDICT,
         "transition": json.loads(final_transition.model_dump_json()),
         "result": json.loads(result.model_dump_json()),

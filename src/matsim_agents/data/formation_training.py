@@ -194,6 +194,30 @@ def main() -> None:
     print(target)
 
 
+def _reusable_snapshot(dataset_path, elemental_reference_manifest, output_dir: Path) -> Path | None:
+    """An existing snapshot built from the same source dataset and elemental references, else None.
+
+    A restart reuses it. Anything else in output_dir (incomplete, edited, other inputs) is
+    refused as before."""
+    output = Path(output_dir).resolve()
+    target, provenance = output / "formation.extxyz", output / "energy-convention.json"
+    if not (target.is_file() and provenance.is_file()):
+        return None
+    try:
+        record = json.loads(provenance.read_text())
+    except ValueError:
+        return None
+    source_sha = load_training_manifest(Path(dataset_path).resolve()).sha256
+    reference_sha = hashlib.sha256(Path(elemental_reference_manifest).read_bytes()).hexdigest()
+    if (
+        record.get("source_dataset_sha256") == source_sha
+        and record.get("source_elemental_manifest_sha256") == reference_sha
+        and record.get("formation_dataset_sha256") == sha256_file(target)
+    ):
+        return target
+    return None
+
+
 def prepare_hydragnn_training_frames(
     dataset_path: str | Path,
     output_dir: Path,
@@ -202,8 +226,9 @@ def prepare_hydragnn_training_frames(
     """Validate references and prepare physical targets before model construction."""
     if elemental_reference_manifest is None:
         raise ValueError("HydraGNN fine-tuning requires an elemental_reference_manifest")
-    target = prepare_formation_training_dataset(
-        dataset_path, elemental_reference_manifest, output_dir / "training-reference"
+    out = output_dir / "training-reference"
+    target = _reusable_snapshot(dataset_path, elemental_reference_manifest, out) or (
+        prepare_formation_training_dataset(dataset_path, elemental_reference_manifest, out)
     )
     return list(read(target, index=":"))
 
@@ -214,8 +239,9 @@ def prepare_hydragnn_validation_frames(
     elemental_reference_manifest: str | Path,
 ) -> list[Atoms]:
     """Formation labels of a dataset split's validation partition (same references)."""
-    target = prepare_formation_training_dataset(
-        dataset_path, elemental_reference_manifest, output_dir / "validation-reference"
+    out = output_dir / "validation-reference"
+    target = _reusable_snapshot(dataset_path, elemental_reference_manifest, out) or (
+        prepare_formation_training_dataset(dataset_path, elemental_reference_manifest, out)
     )
     return list(read(target, index=":"))
 
