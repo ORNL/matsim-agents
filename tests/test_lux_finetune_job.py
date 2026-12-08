@@ -40,7 +40,9 @@ def _data(d: Path, moment_head=True) -> Path:
     return d
 
 
-def _run(tmp: Path, env: dict) -> tuple[subprocess.CompletedProcess, list[list[str]]]:
+def _run(
+    tmp: Path, env: dict, *, evals: list | None = None
+) -> tuple[subprocess.CompletedProcess, list[list[str]]]:
     repo = tmp / "repo"
     (repo / "deployments/lux/jobs").mkdir(parents=True)
     (repo / "deployments/common").mkdir(parents=True)
@@ -82,6 +84,8 @@ def _run(tmp: Path, env: dict) -> tuple[subprocess.CompletedProcess, list[list[s
         cwd=repo,
     )
     cmds = [json.loads(x) for x in calls.read_text().splitlines()] if calls.is_file() else []
+    if evals is not None:
+        evals.extend(c for c in cmds if "mlip_physics_eval" in " ".join(c))
     return r, [c for c in cmds if "finetune_hydragnn_newhead" in " ".join(c)]
 
 
@@ -174,3 +178,60 @@ def test_per_variant_data_is_checked_before_training(tmp_path):
         },
     )
     assert r.returncode == 2 and "m0.env" in r.stderr
+
+
+def _member(tmp: Path, i: int, crystal: str) -> Path:
+    d = _data(tmp / f"member-{i}")
+    (d / "eval-crystals.txt").write_text(crystal + "\n")
+    return d
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_evaluation_uses_each_variants_own_crystals_and_reference(tmp_path):
+    shared = _data(tmp_path / "shared")
+    (shared / "eval-crystals.txt").write_text("shared-crystal\n")
+    envs = tmp_path / "envs"
+    envs.mkdir()
+    for i in (0, 1):
+        d = _member(tmp_path, i, f"crystal-{i}")
+        (envs / f"m{i}.env").write_text(f"export FT_DATA={d}\n")
+    evals: list = []
+    r, cmds = _run(
+        tmp_path,
+        {
+            "FT_DATA": str(shared),
+            "FT_VARIANTS": "m0:1.0:2 m1:1.0:2",
+            "FT_VARIANT_ENV_DIR": str(envs),
+            "FT_SKIP_EVAL": "0",
+        },
+        evals=evals,
+    )
+    assert r.returncode == 0, r.stderr
+    assert len(cmds) == 2 and len(evals) == 2
+    for i in (0, 1):
+        ev = next(c for c in evals if f"eval-m{i}" in " ".join(c))
+        refs = [ev[k + 1] for k, x in enumerate(ev) if x == "--reference"]
+        assert str(tmp_path / f"member-{i}" / "physics-reference.yaml") in refs
+        assert _arg(ev, "--crystal") == f"crystal-{i}"
+        assert "shared-crystal" not in ev
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_missing_variant_reference_is_refused_before_training_unless_eval_is_skipped(tmp_path):
+    envs = tmp_path / "envs"
+    envs.mkdir()
+    d = _member(tmp_path, 0, "c")
+    (d / "physics-reference.yaml").unlink()
+    (envs / "m0.env").write_text(f"export FT_DATA={d}\n")
+    base = {
+        "FT_DATA": str(_data(tmp_path / "shared")),
+        "FT_VARIANTS": "m0:1.0:2",
+        "FT_VARIANT_ENV_DIR": str(envs),
+    }
+    r, cmds = _run(tmp_path, {**base, "FT_SKIP_EVAL": "0"})
+    assert r.returncode == 2 and "physics-reference.yaml" in r.stderr and not cmds
+    r, cmds = _run(tmp_path / "skip", {**base, "FT_DATA": str(_data(tmp_path / "skip" / "shared"))})
+    assert r.returncode == 0, (
+        r.stderr
+    )  # FT_SKIP_EVAL=1 (the _run default): the reference is not needed
+    assert len(cmds) == 1
