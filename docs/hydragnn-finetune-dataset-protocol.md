@@ -833,7 +833,7 @@ train / 146 random validation). Start: BEST6 branch-7, node-sum readout, SiLU, u
     and raises C44, which was already high. Re-weighting does not supply the shear response the
     data lacks.
   - The 1 × 1 variant has the settings of the earlier run that trained (val 0.063, best epoch
-    147). Here it diverged, as did every variant with force weight 1 or stress weight 10. At
+    147). Here it diverged, as did 1 × 3, 1 × 10 and 3 × 10; 10 × 10 trained. At
     3e-5 the fine-tune is at the edge of stability: identical settings train in one job and
     diverge in another. The HPO agent now scores per term, rejects diverged, unstable and
     serialized trials, and runs a baseline in every job (ai4science-studio 9d3f59b).
