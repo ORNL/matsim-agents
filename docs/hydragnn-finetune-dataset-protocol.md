@@ -38,7 +38,7 @@ The jobs that were producing the last two were cancelled on 2026-12-05.
 
 | Setting | Value |
 |---|---|
-| Code | Quantum ESPRESSO `pw.x`, Lux builds `external/quantum-espresso/lux/release/develop_omp5-{gpu,cpu}-47ac73d3` |
+| Code | Quantum ESPRESSO `pw.x`, Lux builds `external/quantum-espresso/lux/release/develop_omp5-gpu-2a3c7844` and `develop_omp5-cpu-47ac73d3` |
 | Functional | PBE |
 | Pseudopotentials | PAW pslibrary 1.0.0: `W, Ta, Cr, Hf, Mo, Re, Os`: `<El>.pbe-spn-kjpaw_psl.1.0.0.UPF`; `V.pbe-spnl-kjpaw_psl.1.0.0.UPF`; `H, He`: `<El>.pbe-kjpaw_psl.1.0.0.UPF` |
 | Hubbard U | none |

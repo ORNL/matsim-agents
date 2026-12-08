@@ -216,7 +216,7 @@ changes as commits or building without the patch step:
 
 - Repository: <https://github.com/allaffa/q-e>
 - Branch `lux-gpu-port`, pinned commit
-  `e7dee3060c57ecd6e1e06ef39d5c14b31c60acfb`: upstream `develop_omp5` at
+  `1931ec6fa7a73f8a9c360b1009e14115d9030243`: upstream `develop_omp5` at
   `50d1c488aa070cfcf3a3b27b74853626837c0adf`, plus
   `qe-develop-omp5-lux-amdflang.patch`, plus `qe-lux-gpu-port.patch` (one
   commit per GPU change), plus the Wannier90 submodule moved to the fork
@@ -242,7 +242,7 @@ To build from the fork, point the script at it:
 ```bash
 QE_REPO=https://github.com/allaffa/q-e.git \
 QE_VERSION=lux-gpu-port \
-QE_COMMIT=e7dee3060c57ecd6e1e06ef39d5c14b31c60acfb \
+QE_COMMIT=1931ec6fa7a73f8a9c360b1009e14115d9030243 \
 PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh   # login node
 ```
 
@@ -252,7 +252,7 @@ script does not change the remote of an existing source tree. To clone by hand:
 
 ```bash
 git clone --branch lux-gpu-port https://github.com/allaffa/q-e.git
-cd q-e && git checkout --detach e7dee3060c57ecd6e1e06ef39d5c14b31c60acfb
+cd q-e && git checkout --detach 1931ec6fa7a73f8a9c360b1009e14115d9030243
 git submodule sync
 git submodule update --init external/devxlib external/mbd external/wannier90
 ```
@@ -271,7 +271,7 @@ runtime. A second patch,
 [`patches/wannier90-lux-amdflang.patch`](../deployments/lux/setup/patches/wannier90-lux-amdflang.patch),
 is applied to the Wannier90 submodule that `epw.x` uses.
 The current patches are `qe-develop-omp5-lux-amdflang.patch` SHA-256
-`56e1d6199d68…`, `qe-lux-gpu-port.patch` `e5bea56839cb…`, and
+`56e1d6199d68…`, `qe-lux-gpu-port.patch` `2a3c78443c1a…`, and
 `wannier90-lux-amdflang.patch` `4d5c75c60c63…`. `qe-build-record.txt` in the
 install directory records the SHA-256 of each patch the build applied.
 A third patch,
@@ -561,7 +561,7 @@ per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
 patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
 from QE's `test-suite` or `NEB/examples`.
 
-### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `e5bea568…`)
+### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `2a3c7844…`)
 
 The results in the rest of this section predate this patch. What has been
 checked for it so far:
@@ -641,6 +641,16 @@ checked for it so far:
   `-nd 4` (rc 134, 729 s), with `ob1` and `-nd 4` (rc 0, 211 s), and with UCX
   and `-nd 1` (rc 0, 235 s). DFT+U on 4 ranks passes 4 of 4 against the CPU
   build (job 469937). The standard set has not been rerun with this commit.
+- Fork commit `1931ec6f` targets round-0
+  54-atom frames that stopped mid-SCF with scattered exit codes (1–249)
+  and no message in `pw.out`:
+  - `lax_error__` writes to unit `*`, which is `/dev/null` on every rank
+    but the first. A subspace-diagonalization failure in another k-point
+    pool therefore aborted with exit code = LAPACK `info` and no output.
+    The error, rank, and code now also go to stderr.
+  - When `ZHEGVX`/`DSYGVX` report that some eigenvectors failed to
+    converge (0 < `info` ≤ n), `cdiaghg`/`rdiaghg` retry once with the
+    full-spectrum `ZHEGV`/`DSYGV` instead of stopping.
 
 Launcher, with telemetry and kernel trace both enabled:
 

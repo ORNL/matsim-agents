@@ -40,7 +40,7 @@ REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 cd "${REPO}"
 : "${PSEUDO_DIR:?set PSEUDO_DIR to the pslibrary 1.0.0 PBE PAW directory}"
 MODE="${MODE:-label}"
-GPU_PW="${GPU_PW:-${REPO}/external/quantum-espresso/lux/release/develop_omp5-gpu-47ac73d3/bin/pw.x}"
+GPU_PW="${GPU_PW:-${REPO}/external/quantum-espresso/lux/release/develop_omp5-gpu-2a3c7844/bin/pw.x}"
 GPUS_PER_FRAME="${GPUS_PER_FRAME:-1}"; GPU_THREADS="${GPU_THREADS:-4}"
 SLOTS=$(( 8 / GPUS_PER_FRAME ))
 mapfile -t NODES < <(scontrol show hostnames "${SLURM_JOB_NODELIST:-$(hostname -s)}")

@@ -284,7 +284,7 @@ index 12e6da2bc..30b894f99 100644
  # and renamed *.h -> *.fh due to the fact that those
  # headers use preprocessor directives but they are included 
 diff --git a/LAXlib/cdiaghg.f90 b/LAXlib/cdiaghg.f90
-index 1637dbfa7..2c8a78094 100644
+index 1637dbfa7..c5d0d4e2a 100644
 --- a/LAXlib/cdiaghg.f90
 +++ b/LAXlib/cdiaghg.f90
 @@ -23,6 +23,9 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
@@ -297,7 +297,7 @@ index 1637dbfa7..2c8a78094 100644
    IMPLICIT NONE
    include 'laxlib_kinds.fh'
    !
-@@ -48,6 +51,7 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+@@ -48,11 +51,12 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
    !! intra band group communicator
    !
    INTEGER                  :: lwork, nb, mm, info, i, j
@@ -305,6 +305,12 @@ index 1637dbfa7..2c8a78094 100644
      ! mm = number of calculated eigenvectors
    REAL(DP)                 :: abstol
    INTEGER,     ALLOCATABLE :: iwork(:), ifail(:)
+   REAL(DP),    ALLOCATABLE :: rwork(:), sdiag(:), hdiag(:)
+-  COMPLEX(DP), ALLOCATABLE :: work(:)
++  COMPLEX(DP), ALLOCATABLE :: work(:), vfull(:,:)
+     ! various work space
+   LOGICAL                  :: all_eigenvalues
+  ! REAL(DP), EXTERNAL       :: DLAMCH
 @@ -65,6 +69,17 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
    ! ... only the first processor diagonalizes the matrix
    !
@@ -323,7 +329,33 @@ index 1637dbfa7..2c8a78094 100644
       !
       ! ... save the diagonal of input S (it will be overwritten)
       !
-@@ -185,6 +200,7 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+@@ -157,6 +172,25 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+         !
+         DEALLOCATE( hdiag )
+         !
++        ! ... Lux: ZHEGVX can fail to converge some eigenvectors (0 < info <= n,
++        ! ... S was factorized fine); retry once with ZHEGV on the full problem
++        IF ( info > 0 .AND. info <= n ) THEN
++           WRITE( *, '(5X,"cdiaghg: ZHEGVX info = ",I0,", retrying with ZHEGV")' ) info
++           DO i = 1, n
++              s(i,i) = CMPLX( sdiag(i), 0.0_DP ,kind=DP)
++              DO j = i + 1, n
++                 s(i,j) = CONJG( s(j,i) )
++              END DO
++           END DO
++           DEALLOCATE( rwork )
++           ALLOCATE( rwork( 3*n - 2 ), vfull( ldh, n ) )
++           vfull(:,:) = h(:,:)
++           CALL ZHEGV( 1, 'V', 'U', n, vfull, ldh, &
++                       s, ldh, e, work, lwork, rwork, info )
++           IF ( info == 0 ) v(:,1:m) = vfull(:,1:m)
++           DEALLOCATE( vfull )
++        END IF
++        !
+      END IF
+      !
+      !
+@@ -185,6 +219,7 @@ SUBROUTINE laxlib_cdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
       !
       DEALLOCATE( sdiag )
       !
@@ -331,6 +363,43 @@ index 1637dbfa7..2c8a78094 100644
    END IF
    !
    ! ... broadcast eigenvectors and eigenvalues to all other processors
+diff --git a/LAXlib/la_error.f90 b/LAXlib/la_error.f90
+index e1b70a42b..0bc62290a 100644
+--- a/LAXlib/la_error.f90
++++ b/LAXlib/la_error.f90
+@@ -13,6 +13,7 @@ SUBROUTINE lax_error__( calling_routine, message, ierr )
+   ! ... This is a simple routine which writes an error message to output: 
+   !
+   USE laxlib_parallel_include
++  USE, INTRINSIC :: iso_fortran_env, ONLY : error_unit, output_unit
+   IMPLICIT NONE
+   !
+   CHARACTER(LEN=*), INTENT(IN) :: calling_routine, message
+@@ -22,6 +23,7 @@ SUBROUTINE lax_error__( calling_routine, message, ierr )
+   !
+   CHARACTER(LEN=6) :: cerr
+   INTEGER          :: info
++  INTEGER          :: wrank = 0
+   !
+   IF( ierr <= 0 ) THEN
+      RETURN
+@@ -38,6 +40,16 @@ SUBROUTINE lax_error__( calling_routine, message, ierr )
+   !
+   WRITE( *, '("     stopping ...")' )
+   !
++  ! ... Lux: unit * is /dev/null on all ranks but the first, so a failure
++  ! ... on any other rank used to abort silently; report it on stderr too
++#if defined(__MPI)
++  CALL mpi_comm_rank( MPI_COMM_WORLD, wrank, info )
++#endif
++  WRITE( error_unit, '(1X,"LAXlib error on MPI rank ",I0," in ",A," (",I0,"): ",A)' ) &
++        wrank, TRIM(calling_routine), ierr, TRIM(message)
++  FLUSH( error_unit )
++  FLUSH( output_unit )
++  !
+ #if defined(__MPI)
+   !
+   CALL mpi_abort(MPI_COMM_WORLD,ierr,info)
 diff --git a/LAXlib/la_rocsolver.f90 b/LAXlib/la_rocsolver.f90
 new file mode 100644
 index 000000000..c99f682a9
@@ -522,7 +591,7 @@ index 000000000..c99f682a9
 +#endif
 +END MODULE laxlib_rocsolver
 diff --git a/LAXlib/rdiaghg.f90 b/LAXlib/rdiaghg.f90
-index 674eec3bb..7b0a8385e 100644
+index 674eec3bb..1bae9063f 100644
 --- a/LAXlib/rdiaghg.f90
 +++ b/LAXlib/rdiaghg.f90
 @@ -19,6 +19,9 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
@@ -535,7 +604,7 @@ index 674eec3bb..7b0a8385e 100644
    !
    IMPLICIT NONE
    include 'laxlib_kinds.fh'
-@@ -45,6 +48,7 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+@@ -45,12 +48,13 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
    !! intra band group communicator
    !
    INTEGER               :: lwork, nb, mm, info, i, j
@@ -543,6 +612,13 @@ index 674eec3bb..7b0a8385e 100644
      ! mm = number of calculated eigenvectors
    REAL(DP)              :: abstol
    REAL(DP), PARAMETER   :: one = 1_DP
+   REAL(DP), PARAMETER   :: zero = 0_DP
+   INTEGER,  ALLOCATABLE :: iwork(:), ifail(:)
+-  REAL(DP), ALLOCATABLE :: work(:), sdiag(:), hdiag(:)
++  REAL(DP), ALLOCATABLE :: work(:), sdiag(:), hdiag(:), vfull(:,:)
+   LOGICAL               :: all_eigenvalues
+   INTEGER,  EXTERNAL    :: ILAENV
+     ! ILAENV returns optimal block size "nb"
 @@ -60,6 +64,17 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
    ! ... only the first processor diagonalize the matrix
    !
@@ -561,7 +637,31 @@ index 674eec3bb..7b0a8385e 100644
       !
       ! ... save the diagonal of input S (it will be overwritten)
       !
-@@ -166,6 +181,7 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+@@ -138,6 +153,23 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
+         !
+         DEALLOCATE( hdiag )
+         !
++        ! ... Lux: DSYGVX can fail to converge some eigenvectors (0 < info <= n,
++        ! ... S was factorized fine); retry once with DSYGV on the full problem
++        IF ( info > 0 .AND. info <= n ) THEN
++           WRITE( *, '(5X,"rdiaghg: DSYGVX info = ",I0,", retrying with DSYGV")' ) info
++           DO i = 1, n
++              s(i,i) = sdiag(i)
++              DO j = i + 1, n
++                 s(i,j) = s(j,i)
++              END DO
++           END DO
++           ALLOCATE( vfull( ldh, n ) )
++           vfull(:,:) = h(:,:)
++           CALL DSYGV( 1, 'V', 'U', n, vfull, ldh, s, ldh, e, work, lwork, info )
++           IF ( info == 0 ) v(:,1:m) = vfull(:,1:m)
++           DEALLOCATE( vfull )
++        END IF
++        !
+      END IF
+      !
+      DEALLOCATE( work )
+@@ -166,6 +198,7 @@ SUBROUTINE laxlib_rdiaghg( n, m, h, s, ldh, e, v, me_bgrp, root_bgrp, intra_bgrp
       !
       DEALLOCATE( sdiag )
       !
