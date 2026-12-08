@@ -19,13 +19,13 @@ which backends can run in the current environment.
 
 | Workflow | Public implementation | Current execution status |
 | --- | --- | --- |
-| Structure relaxation | `matsim-agents relax CONFIG.yaml` | End-to-end for configured MLIP, QE, and VASP environments; `dft.magnetic_configuration` maps a magnetic state to the VASP INCAR or the QE input |
+| Structure relaxation | `matsim-agents run CONFIG.yaml` | End-to-end for configured MLIP, QE, and VASP environments; `dft.magnetic_configuration` maps a magnetic state to the VASP INCAR or the QE input |
 | Active learning | `matsim-agents al run CONFIG.yaml` | End-to-end candidate generation, acquisition, DFT labeling, dataset growth, and optional retraining |
 | Phase exploration | `matsim_agents.workflows.run_phase_exploration` | Programmatic workflow; relaxation and optional AL are composed through callbacks |
 | Agentic investigation | `matsim_agents.workflows.run_investigation` | Programmatic orchestration and persisted hypothesis revision; numerical work is delegated to phase exploration |
 | Cross-facility benchmark | `benchmarks/portability/run.py` | Separates deterministic workflow contracts from `--qualification compute`, which executes real MLIP and QE relaxation configs and emits a mandatory scientific summary |
-| Characterization | `matsim-agents characterize CONTRACT.yaml` | Deterministic relaxation, energy-ranking, and hull-stability recipes against an explicit contract; tested with stand-in operators, not yet qualified on HPC ([Characterization contracts](characterization.md)) |
-| Scientific debate | `matsim-agents debate debate.yaml` | Runs independently configured LLMs that challenge a shared hypothesis for a user-selected number of rounds, then persists the transcript and synthesis |
+| Characterization | `matsim-agents run CONTRACT.yaml` | Deterministic relaxation, energy-ranking, and hull-stability recipes against an explicit contract; tested with stand-in operators, not yet qualified on HPC ([Characterization contracts](characterization.md)) |
+| Scientific debate | `matsim-agents run debate.yaml` | Runs independently configured LLMs that challenge a shared hypothesis for a user-selected number of rounds, then persists the transcript and synthesis |
 
 ## Multi-model scientific hypothesis debate
 
@@ -67,7 +67,7 @@ participants:
     model: gpt-4o-mini
 ```
 
-Run `matsim-agents debate debate.yaml`. The run directory records resolved
+Run `matsim-agents run debate.yaml`. The run directory records resolved
 participant identities, complete ordered transcript, synthesis, and provenance.
 LLM statements remain hypothesis-level evidence until calculations or
 experiments verify them. `max_transcript_chars` bounds the context sent to each
@@ -157,7 +157,7 @@ species identities. A collinear configuration sets `ISPIN` and per-atom `MAGMOM`
 noncollinear or spin-orbit configuration sets `LNONCOLLINEAR`, `LSORBIT`, `SAXIS = 0 0 1`
 (so moments are Cartesian) and three `MAGMOM` components per atom, runs with
 `VASPConfig.vasp_ncl_bin`, and returns `DFTResult.magmom_vectors_muB` in input atom order;
-spin-orbit runs default to `ISYM = -1`. `matsim-agents relax` applies the same mapping from
+spin-orbit runs default to `ISYM = -1`. `matsim-agents run` applies the same mapping from
 `dft.magnetic_configuration` (a structure file without `atom_id` is numbered in file order)
 and reports `site_moments_muB`; a spinor relaxation needs `dft.launcher` to start the spinor
 binary. For effective `ISPIN=1`, VASP reports a zero-valued moment array for every atom, matching

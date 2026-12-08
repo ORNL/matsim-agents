@@ -1,12 +1,12 @@
-# External MCP tools in `matsim-agents run`
+# External MCP tools in `matsim-agents objective`
 
-`matsim-agents run` can use tools and resources from external
+`matsim-agents objective` can use tools and resources from external
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP) servers. The
 planner sees the tools you approved, the executor calls them through the
 official MCP Python SDK, and the analyst receives the results. Every attempt,
 allowed or not, is recorded in an audit log.
 
-MCP is optional. Without `--mcp-config`, `run` behaves exactly as before and
+MCP is optional. Without `--mcp-config`, `objective` behaves exactly as before and
 the MCP SDK is never imported.
 
 ## Install
@@ -69,7 +69,7 @@ started.
 
 ## Server lifecycle
 
-1. `run` loads the configuration and starts one background event loop for the
+1. `objective` loads the configuration and starts one background event loop for the
    whole run.
 2. Each enabled server is connected concurrently: the transport is opened, the
    MCP session is initialized, and tools and resources (all pages) are listed
@@ -122,11 +122,11 @@ python examples/mcp/run_demo.py --output-dir /tmp/mcp-demo
 With an LLM planning the tasks (for example a local Ollama model):
 
 ```bash
-matsim-agents run "Convert -3.2 eV to kJ/mol with the demo unit tool" \
+matsim-agents objective "Convert -3.2 eV to kJ/mol with the demo unit tool" \
     --mcp-config examples/mcp/mcp.example.yaml --output-dir /tmp/mcp-run
 ```
 
-`--mcp-audit-path` overrides the audit location. Run `matsim-agents run` from
+`--mcp-audit-path` overrides the audit location. Run `matsim-agents objective` from
 the environment where the `mcp` extra is installed, because the example starts
 the demo server with `python`.
 
@@ -182,7 +182,7 @@ evidence.
 | Server unavailable at start | listed as unavailable; its tasks are `denied` with no fallback |
 
 None of these stops the run: each becomes a record in workflow state and in
-the audit log. An invalid configuration file stops `run` before anything
+the audit log. An invalid configuration file stops `objective` before anything
 starts.
 
 ## Security limitations
@@ -205,6 +205,6 @@ starts.
 
 ## Scope
 
-MCP support covers `matsim-agents run` (the objective graph). The `plan`
-command, the interactive discovery chat, campaigns, and the scientific
+MCP support covers `matsim-agents objective` (the objective graph). The
+`--plan-only` mode, the interactive discovery chat, campaigns, and the scientific
 workflow runners do not load MCP servers.

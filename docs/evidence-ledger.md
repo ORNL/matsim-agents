@@ -58,7 +58,7 @@ refused rather than forking the chain.
 | Workflow | Ledger | Contents |
 | --- | --- | --- |
 | Campaign (`run_campaign`) | `<output_dir>/evidence-ledger.jsonl` | One record per formula run: its stability report (a new record, with the previous one as parent, whenever hull recalibration changes it) or its failure. Review decisions and hypothesis revisions. |
-| Characterization (`matsim-agents characterize`) | `<run directory>/evidence-ledger.jsonl` | Every relaxation attempt, failed ones included, and every sufficiently characterized answer citing the relaxations it rests on. The report's evidence identifiers are ledger identifiers. |
+| Characterization (`matsim-agents run CONTRACT.yaml`) | `<run directory>/evidence-ledger.jsonl` | Every relaxation attempt, failed ones included, and every sufficiently characterized answer citing the relaxations it rests on. The report's evidence identifiers are ledger identifiers. |
 
 ## Campaign reviews
 

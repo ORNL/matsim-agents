@@ -3,7 +3,7 @@
 LLM deployment is qualified independently from materials workflows:
 
 ```bash
-matsim-agents llm-check examples/llm_check/llm_check.example.yaml
+matsim-agents run examples/llm_check/llm_check.example.yaml
 ```
 
 This separation makes failures actionable. A model-download, endpoint,

@@ -1,6 +1,6 @@
 # Scientific hypothesis debate
 
-`matsim-agents debate` lets two or more LLMs iteratively examine one scientific
+`matsim-agents run DEBATE.yaml` lets two or more LLMs iteratively examine one scientific
 hypothesis. Debate behavior has two independent choices:
 
 1. **Participation mode** controls whether models are equals or have roles.
@@ -42,7 +42,7 @@ names label dialogue contributions; they do not imply rank or authority.
 Run any configuration with:
 
 ```bash
-matsim-agents debate examples/debate/equal-independent.yaml
+matsim-agents run examples/debate/equal-independent.yaml
 ```
 
 ### Participants served from a resource plan
@@ -54,7 +54,7 @@ servers on the GPUs the plan assigns, waits until each lists its model, and
 stops them afterwards; see
 [`equal-independent-plan-servers.yaml`](../examples/debate/equal-independent-plan-servers.yaml).
 Without a `resources:` block, server names refer to the plan served by
-`matsim-agents resources serve PLAN -- matsim-agents debate CONFIG`, which
+`matsim-agents resources serve PLAN -- matsim-agents run CONFIG`, which
 lets several commands share the same running servers.
 
 The checked-in `org/model-*` identifiers and `node-*` URLs are placeholders.

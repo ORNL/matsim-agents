@@ -24,8 +24,8 @@ snapshot is shared by every backend.
 
 ### HydraGNN formation energies
 
-Both routed and new-head fine-tuners now require verified elemental DFT
-references and train on physical formation energies plus unchanged forces.
+The HydraGNN new-head fine-tuner requires verified elemental DFT
+references and trains on physical formation energies plus unchanged forces.
 Mixture-fitted composition offsets have been removed: a single-formula dataset
 cannot uniquely identify physical elemental coefficients.
 
@@ -52,8 +52,7 @@ This command does not launch DFT, select elemental phases, or train a model.
 The fine-tuners accept the **raw total-energy** dataset and the required
 `--elemental-reference-manifest` argument; they create their own immutable
 `training-reference/` snapshot before building graphs. Do not pass an already
-converted dataset: double conversion is rejected. The standalone comparison
-driver forwards its existing elemental manifest to both fine-tuners.
+converted dataset: double conversion is rejected.
 Force labels are read without applying ASE constraints, so constrained atoms
 retain their raw DFT forces in both the snapshot and fine-tuning targets.
 
@@ -106,17 +105,15 @@ total-cell formation energies. ASE-facing calculators add the recorded
 elemental baseline **exactly once**, returning DFT-reference total energies;
 existing evaluation subtracts its own model elemental references once.
 Forces/stress and dropout access are preserved. New-head checkpoints are
-auto-detected, and routed checkpoints retain their trained-head restriction
-and frozen routing MLP. Unsupported elements, incompatible/tampered artifacts,
+auto-detected; routed or BranchWeightMLP checkpoints are rejected. Unsupported elements, incompatible/tampered artifacts,
 and fine-tuned checkpoints without a verified energy convention fail explicitly;
 unmarked foundation checkpoints are used unchanged.
 
 Checkpoint reconstruction materializes HydraGNN's lazy graph-conditioning
-projectors from saved weight shapes before loading weights. Single-head resume
-and inference use strict loading; declared routed/selected-head inference reloads
-strictly after the upstream loader so lazy backbone weights cannot be dropped.
+projectors from saved weight shapes before loading weights. Resume and
+inference use strict loading, so lazy backbone weights cannot be dropped.
 
-Both fine-tuners honor the training configuration's resolved autocast dtype
+The HydraGNN fine-tuner honors the training configuration's resolved autocast dtype
 for dry-run, optimization, and validation losses. BF16 keeps FP32 master
 parameters and uses autocast for compute; single-head checkpoint inference
 also honors that setting. FP32/FP64 paths do not enable autocast.

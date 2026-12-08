@@ -46,7 +46,7 @@ DOS, band structure, and sigma/tau are not conductivity. Elastic stiffness is no
 yield strength, toughness, creep, or ductility. Each recipe lists its forbidden
 fallbacks (`matsim-agents` `list_recipes()`).
 
-## Property capability matrix (`campaign/property_recipes.py`)
+## Property capability matrix (`science/properties/recipes.py`)
 
 | Method | Kind | Backend state | Properties produced |
 | --- | --- | --- | --- |
@@ -60,20 +60,20 @@ fallbacks (`matsim-agents` `list_recipes()`).
 | `almabte` | external | No executable and no measured cost | `kappa_ph` |
 
 Wiedemann-Franz gives `kappa_e` as `APPROXIMATED`; it is not `kappa_ph`. A total
-thermal conductivity needs both parts (`integrations/external/transport.py`).
+thermal conductivity needs both parts (`backends/external/transport.py`).
 Unsupported methods return `UNSUPPORTED` with a reason; they never return a number.
 
 Radiation swelling, DBTT, and a conductivity-degradation model do not exist.
 Degradation can only be derived approximately from supplied pristine and
-irradiated conductivity (`campaign/radiation_properties.py`).
+irradiated conductivity (`workflows/radiation/properties.py`).
 
-## Surrogates (`campaign/property_surrogates.py`)
+## Surrogates (`workflows/hierarchy/property_surrogates.py`)
 
 A surrogate is accepted only after a compatibility check, an independent test, and
 an out-of-distribution gate. Its output is `SURROGATE_PREDICTED`, so it can rank a
 candidate as `INSUFFICIENT_EVIDENCE` at best.
 
-## Scoring (`campaign/selection.py`, `selection-v1`)
+## Scoring (`science/acquisition/selection.py`, `selection-v1`)
 
 Requirements come only from the caller's `SelectionSpec`: objectives (direction and
 weight) and hard constraints. No threshold or weight is invented. Status, first
@@ -93,7 +93,7 @@ seeded Monte Carlo into score spread, constraint probability, rank distribution,
 Pareto robustness. `render_report(result)` lists per-objective values, weights, and
 the text of how they combine. The result carries a `score_digest`.
 
-## LLM hypothesis revision (`campaign/selection_revision.py`)
+## LLM hypothesis revision (`science/acquisition/selection_revision.py`)
 
 The status of a revision is decided by rules, not by a model:
 
@@ -108,7 +108,7 @@ the deterministic text is used instead and the rejection is recorded. Each revis
 records traceability (score digest, evidence ids, model id) in the ledger. `SUPPORTED`
 is computational support for stated requirements, not scientific qualification.
 
-## Property acquisition (`campaign/property_acquisition.py`)
+## Property acquisition (`science/acquisition/property_acquisition.py`)
 
 `plan_property_acquisition` ranks proposed calculations by expected gain in selection
 confidence per node-hour, with a predicted cost for each. The plan
@@ -117,7 +117,7 @@ approved, authorized_by=...)` only reserves budget, for explicitly named ids and
 named person. The `property` budget category defaults to 0 node-hours. Costs for
 backends without a benchmark are unmeasured placeholders.
 
-## Radiation properties (`campaign/radiation_properties.py`)
+## Radiation properties (`workflows/radiation/properties.py`)
 
 For the W-Ta-Cr-V-Hf-Mo reference alloy (W640 Ta128 Cr64 V96 Hf32 Mo64, 1,024 sites),
 a radiation property is a supplied matching record, an approximate derivation, or

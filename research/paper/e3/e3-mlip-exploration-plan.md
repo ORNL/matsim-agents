@@ -97,5 +97,6 @@ confidence interval.
   `deployments/perlmutter/jobs/job-e3-mlip-production-perlmutter.sh`
 - CPU generation gate and pre-allocation resource reservation (required for submission):
   `deployments/perlmutter/jobs/submit-e3-mlip-production-perlmutter.sh`
-- Annotated single-material workflow settings:
-  `examples/workflows/e3-mlip.yaml`
+- Production manifest (the single-material `examples/workflows/e3-mlip.yaml`
+  preset that read it was removed in #80):
+  `benchmarks/e3/manifests/e3-mlip-production.json`

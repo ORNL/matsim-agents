@@ -86,7 +86,7 @@ use the same configuration validation; invalid limits fail before any request.
 
 ## Multi-model scientific debate
 
-Use `matsim-agents debate debate.yaml` to assign one scientific hypothesis to
+Use `matsim-agents run debate.yaml` to assign one scientific hypothesis to
 an enclave of two or more independently configured LLMs. The YAML specifies
 each participant's name, scientific role, provider, model and optional endpoint,
 plus the user-selected `rounds`. Models see and directly challenge prior peer
@@ -115,7 +115,7 @@ endpoint or local artifacts, loading, structured output, multi-turn behavior,
 resource visibility, and latency independently:
 
 ```bash
-matsim-agents llm-check examples/llm_check/llm_check.example.yaml
+matsim-agents run examples/llm_check/llm_check.example.yaml
 ```
 
 See [docs/llm-readiness.md](../llm-readiness.md) for the stage contract,

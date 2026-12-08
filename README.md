@@ -275,26 +275,34 @@ matsim-agents ledger  show LEDGER.jsonl      # evidence counts and current hypot
 matsim-agents benchmark known-answers [--tier replay|live]  # grade the Si/SiC known-answer suite
 matsim-agents benchmark agent-eval CONFIG.yaml [--case ID]  # compare LLM agent arms on graded claims
 matsim-agents neb prepare|validate|inspect|resume ...  # QE NEB for defect migration; dry run unless --dispatch
+matsim-agents neb mlip CONFIG.yaml [--dispatch]  # exploratory MLIP climbing-image NEBs; plan only by default
 matsim-agents kinetics build-network|kmc|validate ...  # NEB records -> transition network -> exploratory KMC
+matsim-agents kinetics cluster-dynamics CONFIG.yaml  # linear cluster-dynamics master equation (exploratory)
+matsim-agents kinetics build-sources|write-yields ...  # cluster source terms from a PKA spectrum and cascade yields
 matsim-agents alloy-ce run CONFIG.yaml [--dry-run]  # general cluster expansion (pairs/triplets) fit + Monte Carlo (exploratory)
 matsim-agents defects formation-energy EVIDENCE.json [--output FILE]  # classify and score supplied defect evidence
 matsim-agents defects charged-evidence QE-INPUT.json [--output FILE]  # make charged correction evidence from QE output/cubes
 matsim-agents defects finite-size-evidence SAMPLES.json [--output FILE]  # fit neutral E_inf + A/L evidence
+matsim-agents defects catalog plan|generate CONFIG.yaml  # defect-structure catalog (docs/workflows/kinetics-and-defect-catalog.md)
 matsim-agents thermodynamics finite-temperature BUNDLE.json [--output FILE]  # rank phases and optionally calculate a hull
+matsim-agents thermodynamics competing-phases-plan|competing-phases-run CONFIG.yaml  # MLIP hull stability against competing prototypes
 matsim-agents numerical-convergence run CONFIG.yaml [--stage STAGE] [--job-manifest FILE]  # restartable QE scans
 matsim-agents dft write-outcome|write-workload CALC_DIR  # outcome.json / workload.json sidecars next to pw.out / pw.in
 matsim-agents dft prepare campaign|kconv (--application FILE | --workflow-config FILE) --output-dir DIR [--set KEY=VALUE]... [--scf-profile NAME]  # write QE inputs, print a JSON manifest (docs/dft-prepare.md)
-matsim-agents external spectra-pka check|prepare|run|status|import ...  # optional interface to externally installed SPECTRA-PKA; dry run by default
+matsim-agents external spectra-pka check|prepare|run|status|import|fetch-data ...  # optional interface to externally installed SPECTRA-PKA; dry run by default
 matsim-agents external lammps check  # report the LAMMPS executable, version and packages (docs/external/lammps.md)
+matsim-agents external openmc spectrum ...  # neutron spectrum from an explicit fixed-source OpenMC model (docs/external/openmc.md)
 matsim-agents capabilities check [--kind K] [--require NAME]  # which backends can run here
 matsim-agents capabilities matrix [-o FILE] # backend capability matrix (docs/capabilities.md)
 matsim-agents coordination list [--repo PATH] [--remote NAME]  # read shared HPC task board
 matsim-agents coordination init|add|claim|heartbeat|complete|fail ...  # manage tasks; see docs/hpc-task-coordination.md
 matsim-agents inventory dft ROOT [--output FILE]  # inventory retained DFT run artifacts
+matsim-agents inventory transmutation-timeline INVENTORY.json  # element atoms vs irradiation time from a stored OpenMC inventory
 matsim-agents al      run CONFIG.yaml [--mlip-config FILE]  # active-learning loop (MLIP <-> DFT)
 matsim-agents al      validate-config CONFIG.yaml   # parse + dump resolved config as JSON
-matsim-agents active-learning run|validate-config ...  # same commands as `al`
-matsim-agents magnetic generate|policies|show ...  # collinear magnetic starting states for QE
+matsim-agents al      init-campaign CAMPAIGN_DIR    # write a campaign's AL config and elemental reference phase plan
+matsim-agents active-learning run|validate-config|init-campaign ...  # same commands as `al`
+matsim-agents magnetic generate|policies|show|collect ...  # collinear magnetic starting states for QE; rank completed surveys
 matsim-agents properties plan|run CONFIG.yaml  # phonons, surfaces, GSF, GBs, alloy MC and MD diffusion from an MLIP
 matsim-agents resources plan CONFIG.yaml [--nodes N]   # preview LLM/MLIP/DFT placement
 matsim-agents resources validate CONFIG.yaml           # exit non-zero on conflicts
@@ -330,17 +338,20 @@ file inventories. The cross-facility release gate lives under
 ```text
 matsim-agents/
 ├── src/matsim_agents/     # library code and stable public interfaces
-│   ├── orchestration/     # agent graphs, state, and routing policies
-│   ├── workflows/         # composable scientific workflow contracts
-│   ├── backends/          # LLM, MLIP, and DFT adapters
+│   ├── core/              # dependency-free contracts and shared helpers
 │   ├── execution/         # resources, allocation, provenance, and run directories
-│   ├── discovery/         # composition parsing, seed generation, and stability
-│   └── active_learning/   # acquisition, labeling, training, and promotion
+│   ├── data/              # dataset governance, energy alignment, and splits
+│   ├── backends/          # LLM, MLIP, DFT, MCP, and external-code adapters
+│   ├── science/           # backend-free physics: structures, defects, kinetics, ...
+│   ├── workflows/         # composable scientific workflows and the config runner
+│   ├── agents/            # objective graph, role agents, and interactive chat
+│   └── cli/               # the `matsim-agents` command
 ├── tests/                 # unit, integration, smoke, and documentation contracts
 ├── examples/              # runnable configuration and workflow examples
 ├── deployments/           # facility-specific setup, launchers, jobs, and smoke tests
-├── benchmarks/            # portability and Codabench workflows
+├── benchmarks/            # portability, E1-E4 and Codabench workflows
 ├── docs/                  # architecture, scientific, and deployment guides
+├── research/              # frozen research artifacts
 └── scripts/               # setup, diagnostics, validation, and reporting utilities
 ```
 
