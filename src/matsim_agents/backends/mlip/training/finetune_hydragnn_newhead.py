@@ -387,8 +387,9 @@ def _batch_loss_single_head_impl(
     ``(1/V) dE/d eps`` of a per-graph virtual strain (the calculator's definition), taken
     only over graphs whose ``stress_mask`` is set.
 
-    ``terms`` (a dict) receives each normalised MSE term as a float: ``energy``, ``forces``,
-    and ``stress`` and ``moments`` when they are in the loss.
+    ``terms`` (a dict) receives each term as ``(sum, count)`` of its normalised squared errors
+    over the values it averages: ``energy`` per graph, ``forces`` and ``stress`` per labelled
+    component, ``moments`` per supervised site.
     """
     import torch
     import torch.nn.functional as F
@@ -437,8 +438,8 @@ def _batch_loss_single_head_impl(
     f_loss = F.mse_loss(forces_pred / f_scale, batch.forces / f_scale)
     loss = e_w * e_loss + f_w * f_loss
     if terms is not None:
-        terms["energy"] = float(e_loss.detach())
-        terms["forces"] = float(f_loss.detach())
+        terms["energy"] = (float(e_loss.detach()) * num_graphs, num_graphs)
+        terms["forces"] = (float(f_loss.detach()) * forces_pred.numel(), forces_pred.numel())
     if use_stress:
         cells = batch.cell.view(num_graphs, 3, 3).to(grads[1].dtype)
         volume = torch.linalg.det(cells).abs().view(num_graphs, 1, 1)
@@ -451,11 +452,12 @@ def _batch_loss_single_head_impl(
         s_loss = F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
         loss = loss + s_w * s_loss
         if terms is not None:
-            terms["stress"] = float(s_loss.detach())
+            n = stress_pred[mask].numel()
+            terms["stress"] = (float(s_loss.detach()) * n, n)
     if m_loss is not None:
         loss = loss + m_w * m_loss
         if terms is not None:
-            terms["moments"] = float(m_loss.detach())
+            terms["moments"] = (float(m_loss.detach()) * errors.numel(), errors.numel())
     return loss
 
 
@@ -491,8 +493,8 @@ class _LossSpec:
             terms=self.last_terms,
         )
 
-    def describe_terms(self, mean_terms: dict) -> str:
-        """Normalised MSE terms, and their RMSE in physical units."""
+    def describe_terms(self, sums: dict) -> str:
+        """Normalised MSE and physical RMSE of each ``(sum, count)`` term (see ``terms``)."""
         from ase.units import GPa
 
         units = {
@@ -502,7 +504,8 @@ class _LossSpec:
             "moments": (1.0, "muB"),
         }
         parts = []
-        for key, value in mean_terms.items():
+        for key, (total, count) in sums.items():
+            value = total / max(count, 1)
             scale, unit = units[key]
             rmse = math.sqrt(max(value, 0.0)) * scale
             parts.append(f"{key}={value:.4g} (rmse {rmse:.4g} {unit})")

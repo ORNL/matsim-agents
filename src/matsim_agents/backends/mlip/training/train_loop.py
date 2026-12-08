@@ -50,13 +50,11 @@ def train_keep_best(
     # A loss_fn with ``last_terms`` and ``describe_terms`` (e.g. _LossSpec) gets its terms logged.
     describe = getattr(loss_fn, "describe_terms", None)
 
-    def add_terms(sums, n):
-        for key, value in getattr(loss_fn, "last_terms", {}).items():
-            total, count = sums.get(key, (0.0, 0))
-            sums[key] = (total + value * n, count + n)
-
-    def mean_terms(sums):
-        return {k: total / max(count, 1) for k, (total, count) in sums.items()}
+    # Terms are (sum, count) pairs, so the epoch value does not depend on the batching.
+    def add_terms(sums):
+        for key, (total, count) in getattr(loss_fn, "last_terms", {}).items():
+            s, c = sums.get(key, (0.0, 0))
+            sums[key] = (s + total, c + count)
 
     for epoch in range(epochs):
         model.train() if train_mode else model.eval()
@@ -75,7 +73,7 @@ def train_keep_best(
             if scheduler is not None:
                 scheduler.step()
             running += float(loss.detach()) * batch.num_graphs
-            add_terms(train_terms, batch.num_graphs)
+            add_terms(train_terms)
         train_mse = running / max(n_train, 1)
         val_msg = ""
         selection_mse = train_mse
@@ -87,18 +85,14 @@ def train_keep_best(
                 batch = batch.to(dev)
                 vloss = loss_fn(model, batch)
                 vrun += float(vloss.detach()) * batch.num_graphs
-                add_terms(val_terms, batch.num_graphs)
+                add_terms(val_terms)
             selection_mse = vrun / max(n_val, 1)
             val_msg = f" val={selection_mse:.6f}"
         log.info("Epoch %d/%d: train=%.6f%s", epoch + 1, epochs, train_mse, val_msg)
         if describe is not None and train_terms:
-            log.info(
-                "Epoch %d/%d terms: train %s", epoch + 1, epochs, describe(mean_terms(train_terms))
-            )
+            log.info("Epoch %d/%d terms: train %s", epoch + 1, epochs, describe(train_terms))
             if val_terms:
-                log.info(
-                    "Epoch %d/%d terms: val %s", epoch + 1, epochs, describe(mean_terms(val_terms))
-                )
+                log.info("Epoch %d/%d terms: val %s", epoch + 1, epochs, describe(val_terms))
         if selection_mse < best_val:
             best_val = selection_mse
             best_epoch = epoch + 1

@@ -360,10 +360,58 @@ def test_loss_reports_each_term_and_they_sum_to_the_loss():
     loss = float(spec(_model(), batch).detach())
     terms = dict(spec.last_terms)
     assert set(terms) == {"energy", "forces", "moments"}
-    weighted = 2.0 * terms["energy"] + 3.0 * terms["forces"] + 0.5 * terms["moments"]
+    # Each term counts what it averages: graphs, force components, the 3 Cr sites with a direction.
+    assert terms["energy"][1] == 1 and terms["forces"][1] == 12 and terms["moments"][1] == 3
+    mean = {k: total / count for k, (total, count) in terms.items()}
+    weighted = 2.0 * mean["energy"] + 3.0 * mean["forces"] + 0.5 * mean["moments"]
     assert loss == pytest.approx(weighted, rel=1e-9)
     text = spec.describe_terms(terms)
     assert "meV/atom" in text and "eV/A" in text and "muB" in text
+
+
+def test_epoch_terms_do_not_depend_on_the_batching(caplog):
+    pytest.importorskip("torch_geometric")
+    from torch_geometric.loader import DataLoader
+
+    from matsim_agents.backends.mlip.hydragnn_newhead import NODE_SUM_READOUT
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import _LossSpec
+    from matsim_agents.backends.mlip.training.train_loop import train_keep_best
+
+    class PerAtom(_FakeBackbone):
+        def forward(self, data):
+            h, _, _ = self._embedding(data)
+            for conv in self.graph_convs:
+                h = torch.nn.functional.silu(self._apply_graph_conditioning(conv(h), None, data))
+            return [self.out(h)]
+
+    # Sites with a direction differ per frame (3, 1, 2), so batch means weight them unevenly.
+    graphs = [
+        _training_graph([0.9, -0.8, 0.6, 0.0], [0.1, -0.1, 0.1, 0.0]),
+        _training_graph([0.9, 0.0, 0.0, 0.0], [0.1, 0.0, 0.0, 0.0]),
+        _training_graph([0.7, -0.5, 0.0, 0.0], [0.1, -0.1, 0.0, 0.0]),
+    ]
+    spec = _LossSpec(1.0, 1.0, 1.0, 1.0, None, readout=NODE_SUM_READOUT, m_w=1.0)
+
+    def logged(batch_size):
+        torch.manual_seed(0)
+        model = install_magnetic_conditioning(PerAtom().double(), SPEC, radius=RADIUS)
+        caplog.clear()
+        with caplog.at_level("INFO"):
+            train_keep_best(
+                model,
+                DataLoader(graphs, batch_size=batch_size),
+                None,
+                torch.optim.SGD(model.parameters(), lr=0.0),
+                spec,
+                dev="cpu",
+                epochs=1,
+                n_train=len(graphs),
+                n_val=0,
+                train_mode=True,
+            )
+        return [r.getMessage() for r in caplog.records if "terms: train" in r.getMessage()]
+
+    assert logged(1) == logged(3)
 
 
 # --------------------------------------------------------------------------- #
