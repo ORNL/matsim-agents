@@ -216,7 +216,7 @@ changes as commits or building without the patch step:
 
 - Repository: <https://github.com/allaffa/q-e>
 - Branch `lux-gpu-port`, pinned commit
-  `3c00d7f69a006e0837444be7eb72360a6999e7a0`: upstream `develop_omp5` at
+  `ccd62dd3d025047ac7a5c6c2da339e0649171c76`: upstream `develop_omp5` at
   `50d1c488aa070cfcf3a3b27b74853626837c0adf`, plus
   `qe-develop-omp5-lux-amdflang.patch`, plus `qe-lux-gpu-port.patch` (one
   commit per GPU change), plus the Wannier90 submodule moved to the fork
@@ -231,7 +231,7 @@ changes as commits or building without the patch step:
   points at it, and `external/submodule_commit_hash_records` records it, as
   QE's CMake requires.
 
-A clone of the fork at `3c00d7f6`, with its submodules, has the same files as
+A clone of the fork at `3c00d7f6` (the previous GPU commit), with its submodules, has the same files as
 upstream with all three patches applied, except `.gitmodules` and
 `external/submodule_commit_hash_records` (checked with `diff -r` on two
 trees prepared by the script). The script reports all three patches as
@@ -242,7 +242,7 @@ To build from the fork, point the script at it:
 ```bash
 QE_REPO=https://github.com/allaffa/q-e.git \
 QE_VERSION=lux-gpu-port \
-QE_COMMIT=3c00d7f69a006e0837444be7eb72360a6999e7a0 \
+QE_COMMIT=ccd62dd3d025047ac7a5c6c2da339e0649171c76 \
 PREPARE_ONLY=1 bash deployments/lux/setup/build-qe-gpu-lux.sh   # login node
 ```
 
@@ -252,7 +252,7 @@ script does not change the remote of an existing source tree. To clone by hand:
 
 ```bash
 git clone --branch lux-gpu-port https://github.com/allaffa/q-e.git
-cd q-e && git checkout --detach 3c00d7f69a006e0837444be7eb72360a6999e7a0
+cd q-e && git checkout --detach ccd62dd3d025047ac7a5c6c2da339e0649171c76
 git submodule sync
 git submodule update --init external/devxlib external/mbd external/wannier90
 ```
@@ -271,7 +271,7 @@ runtime. A second patch,
 [`patches/wannier90-lux-amdflang.patch`](../deployments/lux/setup/patches/wannier90-lux-amdflang.patch),
 is applied to the Wannier90 submodule that `epw.x` uses.
 The current patches are `qe-develop-omp5-lux-amdflang.patch` SHA-256
-`56e1d6199d68…`, `qe-lux-gpu-port.patch` `47ac73d3c2c4…`, and
+`56e1d6199d68…`, `qe-lux-gpu-port.patch` `a21794f2f7df…`, and
 `wannier90-lux-amdflang.patch` `4d5c75c60c63…`. `qe-build-record.txt` in the
 install directory records the SHA-256 of each patch the build applied.
 A third patch,
@@ -343,6 +343,13 @@ Wrong results or aborts at run time:
 
 The patch also touches the batched-FFT scatter routines and the task-group
 gather so that they compile; those code paths are not enabled or validated.
+
+Without GPU-aware MPI, `fft_scatter_omp` copied each slice between device and
+host with `omp_target_memcpy_rect`, one small copy per row. With more than
+one rank per k-point pool this dominated the run: a 128-atom W-alloy SCF at
+`-nk 4` on one node did not finish in 30 min. The patch packs and unpacks the
+buffers on the device and moves each with one `target update`; the same run
+takes 349 s.
 
 ### GPU code added by the patch
 
@@ -554,7 +561,7 @@ per rank and `OMP_TARGET_OFFLOAD=MANDATORY`. The CPU reference is the same
 patched source built without OpenMP offload and ROCm. Inputs marked "QE" are
 from QE's `test-suite` or `NEB/examples`.
 
-### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `47ac73d3…`)
+### GPU port patch (`qe-lux-gpu-port.patch`, SHA-256 `a21794f2…`)
 
 The results in the rest of this section predate this patch. What has been
 checked for it so far:
@@ -577,7 +584,7 @@ checked for it so far:
   Davidson preconditioner mapped `h_diag(1:n,1:npol)` and
   `s_diag(1:n,1:npol)` to the GPU; the arrays are allocated `(npwx,npol)`, so for `npol = 2` that section is not contiguous
   and the second spinor component was preconditioned with the wrong data. The
-  current patch (`47ac73d3…`, fork commit `3c00d7f6`) maps the whole arrays;
+  next patch (`47ac73d3…`, fork commit `3c00d7f6`) maps the whole arrays;
   on a development build the affected inputs then agreed with the CPU build
   (12 of 12, job 459907).
 - On 2026-12-04 every earlier build was deleted and both builds were made
@@ -610,6 +617,14 @@ checked for it so far:
     because QE does not compute hybrid-functional stress with pools. It is
     no longer in the pools check; `hse-si222-nostress.in` covers HSE with
     pools (−15.84465177 Ry on every build and layout, job 460399).
+- The device-side `fft_scatter_omp` pack (fork commit `ccd62dd3`) has been
+  checked only on the 128-atom W-alloy benchmark, not on the standard set.
+  `-nk 8` (scatter not used) reproduces −81219.65371749 Ry exactly; `-nk 4`
+  gives −81219.65378017 Ry in 349 s, where the build without it did not
+  finish in 30 min (jobs 467733, 467920, 467963). With more than two ranks
+  per pool, the parallel Cholesky in `pcdiaghg` (`laxlib_pzpotrf`) stops with
+  code 40; with `-nd 1`, `-nk 2` gives −81219.65189854 Ry in 628 s (job
+  467968). That defect and the 1.8e-3 Ry difference are not yet resolved.
 
 Launcher, with telemetry and kernel trace both enabled:
 
