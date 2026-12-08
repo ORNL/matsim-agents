@@ -18,7 +18,7 @@ external launcher reads instead of walking the output directory or importing eng
 
 The manifest lists, per calculation: its directory (relative to ``output_dir``), the ``pw.in``
 path and sha256, its ``workload.json`` path, its kind (``scf``, ``k-convergence`` or ``neb``)
-and status.
+and status. Provenance carries the overlay's applied overrides and environment substitutions.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from matsim_agents.core.application import load_application
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.workflows import full_supercell_campaign as fsc
+from matsim_agents.workflows.campaign_overlay import OverlaidCampaign, load_campaign
 from matsim_agents.workflows.qe_kpoint_prepare import prepare_kpoint_convergence
 
 PREPARED_MANIFEST_FILE = "prepared_manifest.json"
@@ -85,12 +86,13 @@ def _calculation(output_dir: Path, calc_id: str, kind: str, calc_dir: Path, **ex
 
 def _manifest(
     verb: str,
-    cfg: fsc.FullSupercellCampaign,
+    overlaid: OverlaidCampaign,
     config_path: Path,
     output_dir: Path,
     commit: str | None,
     calculations: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    cfg = overlaid.campaign
     return {
         "schema_version": PREPARED_MANIFEST_SCHEMA_VERSION,
         "verb": verb,
@@ -100,6 +102,7 @@ def _manifest(
         "scf_profile": cfg.qe.scf_profile,
         "config": {"path": str(config_path), "sha256": sha256_file(config_path)},
         "output_dir": str(output_dir),
+        "provenance": overlaid.provenance,
         "calculations": calculations,
     }
 
@@ -114,15 +117,21 @@ def prepare_campaign_calculations(
     config_path: str | os.PathLike[str],
     output_dir: str | os.PathLike[str],
     *,
+    set_values: tuple[str, ...] | list[str] = (),
     scf_profile: str | None = None,
     git_revision: str | None = None,
 ) -> dict[str, Any]:
     """Write the full-supercell campaign inputs under *output_dir* and return the manifest."""
     config_path = Path(config_path)
     out = Path(output_dir).resolve()
-    cfg = fsc.FullSupercellCampaign.from_yaml(config_path).with_scf_profile(scf_profile)
+    overlaid = load_campaign(config_path, set_values=set_values, scf_profile=scf_profile)
     commit = git_revision if git_revision is not None else engine_commit()
-    entries = fsc.prepare_campaign(cfg, out, git_revision=commit or "unknown")
+    entries = fsc.prepare_campaign(
+        overlaid.campaign,
+        out,
+        git_revision=commit or "unknown",
+        overrides=overlaid.overrides,
+    )
     calculations = [
         _calculation(
             out,
@@ -134,7 +143,7 @@ def prepare_campaign_calculations(
         )
         for entry in entries
     ]
-    manifest = _manifest("prepare campaign", cfg, config_path, out, commit, calculations)
+    manifest = _manifest("prepare campaign", overlaid, config_path, out, commit, calculations)
     manifest["campaign_manifest"] = fsc.MANIFEST_FILE
     _write(manifest, out)
     return manifest
@@ -144,13 +153,14 @@ def prepare_kconv_calculations(
     config_path: str | os.PathLike[str],
     output_dir: str | os.PathLike[str],
     *,
+    set_values: tuple[str, ...] | list[str] = (),
     scf_profile: str | None = None,
 ) -> dict[str, Any]:
     """Write the k-mesh convergence inputs under *output_dir* and return the manifest."""
     config_path = Path(config_path)
     out = Path(output_dir).resolve()
-    cfg = fsc.FullSupercellCampaign.from_yaml(config_path).with_scf_profile(scf_profile)
-    scan = prepare_kpoint_convergence(cfg, out)
+    overlaid = load_campaign(config_path, set_values=set_values, scf_profile=scf_profile)
+    scan = prepare_kpoint_convergence(overlaid.campaign, out, overrides=overlaid.overrides)
     calculations = [
         _calculation(
             out,
@@ -164,7 +174,7 @@ def prepare_kconv_calculations(
         )
         for case, info in scan["cases"].items()
     ]
-    manifest = _manifest("prepare kconv", cfg, config_path, out, engine_commit(), calculations)
+    manifest = _manifest("prepare kconv", overlaid, config_path, out, engine_commit(), calculations)
     manifest["scan_manifest"] = "manifest.json"
     _write(manifest, out)
     return manifest

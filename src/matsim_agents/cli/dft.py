@@ -108,8 +108,17 @@ WORKFLOW_CONFIG = typer.Option(
     dir_okay=False,
     help="Campaign configuration YAML. Give this or --application.",
 )
-SCF_PROFILE = typer.Option(None, "--scf-profile", help="Named SCF-solver profile.")
+SCF_PROFILE = typer.Option(
+    None, "--scf-profile", help="Named SCF-solver profile (same as --set qe.scf_profile=NAME)."
+)
 OUTPUT_DIR = typer.Option(..., "--output-dir", help="Directory to write the calculations into.")
+SET_OPTION = typer.Option(
+    None,
+    "--set",
+    metavar="KEY=VALUE",
+    help="Override one allow-listed key (repeatable); ${VAR} and ${VAR:-default} are resolved. "
+    "Applied overrides are recorded in the manifest.",
+)
 STRICT = typer.Option(
     False, "--strict", help="Exit 1 when any calculation is INPUT_BLOCKED (no input written)."
 )
@@ -141,6 +150,7 @@ def dft_prepare_campaign(
     workflow_config: Path | None = WORKFLOW_CONFIG,
     output_dir: Path = OUTPUT_DIR,
     scf_profile: str | None = SCF_PROFILE,
+    overrides: list[str] | None = SET_OPTION,
     git_revision: str | None = typer.Option(
         None,
         "--git-revision",
@@ -161,10 +171,11 @@ def dft_prepare_campaign(
         manifest = prepare_campaign_calculations(
             config,
             output_dir,
+            set_values=overrides or [],
             scf_profile=scf_profile,
             git_revision=git_revision,
         )
-    except ValueError as exc:  # configuration validation errors
+    except ValueError as exc:  # overlay errors and configuration validation errors
         raise typer.BadParameter(str(exc)) from None
     _finish(manifest, strict)
 
@@ -175,6 +186,7 @@ def dft_prepare_kconv(
     workflow_config: Path | None = WORKFLOW_CONFIG,
     output_dir: Path = OUTPUT_DIR,
     scf_profile: str | None = SCF_PROFILE,
+    overrides: list[str] | None = SET_OPTION,
     strict: bool = STRICT,
 ) -> None:
     """Write the k-point convergence scan inputs on the 128-atom test cell.
@@ -186,7 +198,9 @@ def dft_prepare_kconv(
 
     config = _config_path(application, workflow_config)
     try:
-        manifest = prepare_kconv_calculations(config, output_dir, scf_profile=scf_profile)
+        manifest = prepare_kconv_calculations(
+            config, output_dir, set_values=overrides or [], scf_profile=scf_profile
+        )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
     _finish(manifest, strict)

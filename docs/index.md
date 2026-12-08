@@ -75,7 +75,7 @@ the framework.
 - [QE calculation sidecars and resource limits](qe-calculation-sidecars.md): timing-probe key
   allow-list, per-calculation `workload.json` and `outcome.json`, resource-limit variables
 - [Preparing QE calculations from a launcher](dft-prepare.md): `dft prepare campaign|kconv`, the
-  JSON manifest of prepared calculations
+  JSON manifest of prepared calculations, and the per-site override overlay
 - [HPC task coordination](hpc-task-coordination.md) and
   [Aurora task-board read check](aurora-task-board-check.md)
 

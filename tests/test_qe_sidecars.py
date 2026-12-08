@@ -483,3 +483,21 @@ def test_cli_write_outcome_for_a_directory_without_output(tmp_path):
     assert json.loads((d / "outcome.json").read_text())["converged"] is False
     res = CliRunner().invoke(app, ["dft", "write-workload", str(d)])
     assert res.exit_code == 1 and not (d / "workload.json").exists()
+
+
+# --- overrides field (backward compatible) -----------------------------------------------------
+
+
+def test_workload_overrides_field_is_optional_and_validated(tmp_path):
+    d = _calc_dir(tmp_path, "relax_converged")
+    path = sc.write_workload(d)
+    data = json.loads(path.read_text())
+    assert data["overrides"] is None and data["schema_version"] == 1
+    del data["overrides"]  # a file written before the field existed still loads
+    assert sc.WorkloadDescriptor.model_validate(data).overrides is None
+    record = {"key": "qe.conv_thr_ry", "kind": "physics", "value": 1e-9, "source": "--set"}
+    sc.write_workload(d, overrides=[record])
+    loaded = sc.WorkloadDescriptor.model_validate_json(path.read_text())
+    assert loaded.overrides[0].key == "qe.conv_thr_ry" and loaded.overrides[0].file_value is None
+    with pytest.raises(ValueError):
+        sc.write_workload(d, overrides=[{"key": "x"}])

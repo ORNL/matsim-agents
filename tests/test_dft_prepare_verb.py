@@ -40,6 +40,11 @@ GOLDEN = json.loads((ROOT / "tests/data/prepare_verb_pw_in_sha256.json").read_te
 SIDECARS = {"workload.json", "outcome.json", "prepared_manifest.json"}
 REVISION = "test"
 
+# Values equal to the ones in examples/fusion_bcc_1024/campaign.yaml: a no-op override.
+NOOP_SETS = ["--set", "qe.conv_thr_ry=1e-7", "--set", "qe.ecutwfc_ry=180", "--set", "qe.kpts=3,3,3"]
+# What a site copy changes on top of the default configuration, expressed as overlay arguments.
+SITE_SETS = ["--set", "qe.conv_thr_ry=1e-9", "--set", "slurm.account=acct1"]
+
 
 def _write(cfg: fsc.FullSupercellCampaign, tmp_path: Path, name: str = "campaign.json") -> Path:
     path = tmp_path / name
@@ -108,6 +113,17 @@ def test_verb_inputs_match_the_pinned_hashes_of_the_old_code(base):
     assert _pw_in_hashes(base["new"], base["cfg"].qe.pseudo_dir) == GOLDEN["full/default"]
 
 
+def test_noop_overrides_leave_every_file_unchanged(base):
+    out = base["tmp"] / "noop"
+    manifest = _campaign(base["config"], out, *NOOP_SETS)
+    assert _tree(base["old"]) == _tree(out)
+    assert [o["key"] for o in manifest["provenance"]["overrides"]] == [
+        "qe.conv_thr_ry",
+        "qe.ecutwfc_ry",
+        "qe.kpts",
+    ]
+
+
 def test_scf_profile_inputs_match_the_old_path_and_the_pins(tmp_path):
     cfg = _config(tmp_path, scf_profile=PROFILE)
     old = tmp_path / "old"
@@ -119,6 +135,20 @@ def test_scf_profile_inputs_match_the_old_path_and_the_pins(tmp_path):
     assert _pw_in_hashes(new, cfg.qe.pseudo_dir) == GOLDEN["full/profile"]
 
 
+def test_overlay_reproduces_a_site_copy_of_the_configuration(tmp_path):
+    """Default file + overlay equals a copy that carries the site deltas (here conv_thr 1e-9)."""
+    copy = _config(tmp_path, scf_profile=PROFILE, conv_thr_ry=1.0e-9)
+    copy_out = tmp_path / "copy"
+    fsc.prepare_campaign(copy, copy_out, git_revision=REVISION)
+    overlay_out = tmp_path / "overlay"
+    _campaign(
+        _write(_config(tmp_path), tmp_path), overlay_out,
+        "--set", "qe.conv_thr_ry=1e-9", "--scf-profile", PROFILE,
+    )  # fmt: skip
+    assert _tree(copy_out) == _tree(overlay_out)
+    assert _pw_in_hashes(overlay_out, copy.qe.pseudo_dir) == GOLDEN["full/site"]
+
+
 def test_kconv_verb_matches_the_script_and_the_pins(tmp_path):
     cfg = _config(tmp_path)
     config = _write(cfg, tmp_path)
@@ -128,7 +158,21 @@ def test_kconv_verb_matches_the_script_and_the_pins(tmp_path):
     manifest = _kconv(config, new)
     assert _tree(old) == _tree(new)
     assert _pw_in_hashes(new, cfg.qe.pseudo_dir) == GOLDEN["kconv/default"]
+    noop = tmp_path / "noop"
+    _kconv(config, noop, *NOOP_SETS)
+    assert _tree(old) == _tree(noop)
     assert [c["calc_id"] for c in manifest["calculations"]] == ["k4", "k6", "k8"]
+
+
+def test_kconv_with_profile_and_override_matches_the_script_and_the_pins(tmp_path):
+    cfg = _config(tmp_path, scf_profile=PROFILE, conv_thr_ry=1.0e-9)
+    old = tmp_path / "old"
+    _kconv_module().prepare(_write(cfg, tmp_path, "full.json"), old)
+    new = tmp_path / "new"
+    _kconv(_write(_config(tmp_path), tmp_path), new, "--set", "qe.conv_thr_ry=1e-9",
+           "--scf-profile", PROFILE)  # fmt: skip
+    assert _tree(old) == _tree(new)
+    assert _pw_in_hashes(new, cfg.qe.pseudo_dir) == GOLDEN["kconv/site"]
 
 
 # --- the manifest --------------------------------------------------------------------------------
@@ -141,6 +185,7 @@ def test_campaign_manifest_lists_every_calculation(base):
     assert manifest["campaign_id"] == "wtacrvhfmo-1024"
     assert manifest["scf_profile"] == "default"
     assert manifest["output_dir"] == str(out.resolve())
+    assert manifest["provenance"]["overrides"] == []
     kinds = [c["kind"] for c in manifest["calculations"]]
     assert kinds.count("scf") == 15 and kinds.count("neb") == 3
     for calc in manifest["calculations"]:
@@ -153,6 +198,7 @@ def test_campaign_manifest_lists_every_calculation(base):
         assert calc["pw_in_sha256"] == hashlib.sha256(pw_in.read_bytes()).hexdigest()
         workload = WorkloadDescriptor.model_validate_json((out / calc["workload_json"]).read_text())
         assert workload.input.sha256 == calc["pw_in_sha256"]
+        assert workload.overrides == []
     config = base["config"]
     assert manifest["config"] == {
         "path": str(config),
@@ -161,6 +207,27 @@ def test_campaign_manifest_lists_every_calculation(base):
     # the existing campaign manifest is untouched and still written
     entries = json.loads((out / "campaign_manifest.json").read_text())
     assert {e["calc_id"] for e in entries} == {c["calc_id"] for c in manifest["calculations"]}
+
+
+def test_overrides_are_recorded_in_the_manifest_and_in_workload_json(tmp_path):
+    config = _write(_config(tmp_path), tmp_path)
+    out = tmp_path / "out"
+    manifest = _campaign(config, out, *SITE_SETS, "--scf-profile", PROFILE)
+    keys = {o["key"]: o for o in manifest["provenance"]["overrides"]}
+    assert keys["qe.conv_thr_ry"]["kind"] == "physics" and keys["qe.conv_thr_ry"]["value"] == 1e-9
+    assert keys["slurm.account"]["kind"] == "site"
+    assert keys["qe.scf_profile"]["kind"] == "solver" and manifest["scf_profile"] == PROFILE
+    scf = next(c for c in manifest["calculations"] if c["kind"] == "scf")
+    workload = json.loads((out / scf["workload_json"]).read_text())
+    assert workload["schema_version"] == 1
+    assert workload["overrides"] == manifest["provenance"]["overrides"]
+    assert workload["numerics"]["conv_thr_ry"] == 1e-9
+
+
+def test_workload_json_without_the_verb_has_no_overrides_field_value(base):
+    old = base["old"]
+    data = json.loads((old / "pristine_nonmagnetic" / "workload.json").read_text())
+    assert data["overrides"] is None
 
 
 def test_kconv_manifest(tmp_path):
@@ -172,7 +239,9 @@ def test_kconv_manifest(tmp_path):
         assert (
             calc["pw_in_sha256"] == hashlib.sha256((out / calc["pw_in"]).read_bytes()).hexdigest()
         )
-        assert (out / calc["workload_json"]).is_file()
+        assert json.loads((out / calc["workload_json"]).read_text())["overrides"][0]["key"] == (
+            "qe.scf_profile"
+        )
     assert {c["mesh"]: c["equivalent_full_cell_mesh"] for c in manifest["calculations"]} == {
         4: 2,
         6: 3,
@@ -194,6 +263,9 @@ def test_application_option_resolves_the_workflow_config(tmp_path, monkeypatch):
     manifest = _kconv_via_application(tmp_path)
     assert manifest["campaign_id"] == "wtacrvhfmo-1024"
     assert manifest["config"]["path"].endswith("examples/fusion_bcc_1024/campaign.yaml")
+    assert manifest["provenance"]["env_substitutions"] == [
+        {"key": "qe.pseudo_dir", "variable": "MATSIM_PSEUDO_DIR", "used_default": False}
+    ]
 
 
 def _kconv_via_application(tmp_path: Path) -> dict:
@@ -216,6 +288,29 @@ def test_exactly_one_of_application_and_workflow_config(tmp_path):
         assert res.exit_code != 0
         assert "exactly one of --application and --workflow-config" in res.output
     assert not (tmp_path / "x").exists()
+
+
+@pytest.mark.parametrize("command", ["campaign", "kconv"])
+@pytest.mark.parametrize(
+    "item, key",
+    [
+        ("qe.functional=PBEsol", "qe.functional"),
+        ("parent_supercell.seed=2", "parent_supercell.seed"),
+        ("qe.bogus=1", "qe.bogus"),
+        ("qe.ecutwfc_ry=-5", "qe.ecutwfc_ry"),
+    ],
+)
+def test_forbidden_or_bad_overrides_fail_naming_the_key_and_write_nothing(
+    tmp_path, command, item, key
+):
+    config = _write(_config(tmp_path), tmp_path)
+    out = tmp_path / "out"
+    res = _invoke(
+        command, "--workflow-config", str(config), "--output-dir", str(out), "--set", item
+    )
+    assert res.exit_code != 0
+    assert key in res.output
+    assert not out.exists()
 
 
 def test_blocked_calculations_are_reported_and_strict_fails(tmp_path):

@@ -43,7 +43,7 @@
   "k6": "ece736dacddf04490288c385dab2de440e98286d4478e5a1f0f296c1a8f86d19",
   "k8": "3ab9581bb0263d705fd8a9e5d8c741157feb65ffcd044f0fc35d125193860f14"
  },
- "full/lux": {
+ "full/site": {
   "divacancy_antiferromagnetic": "ed251ac78a7bcb11715f87baa63a3d528bf026ed50b5193ff2a74fb9caf6974b",
   "divacancy_ferromagnetic": "0abd4c71dc9f68b8ee8c3c8f1db1e11df22daf408a265bb69b46914ea2affe58",
   "divacancy_nonmagnetic": "36dcdd6d4980d40af9458a7fa9a410f39461ae7568d06fb6e71303a74d793247",
@@ -60,7 +60,7 @@
   "vacancy_ferromagnetic": "7be423b621a39dec5f30a50d6ff873aee792006fd0b4f307b36dd29d34993dc5",
   "vacancy_nonmagnetic": "59dafb05cde247a9f59037284cabb660a8425548d9c0f455c2e7bcb40cf09397"
  },
- "kconv/lux": {
+ "kconv/site": {
   "k4": "0a88cf6b2a8623176209d90b74a60ddd8d6f1b54b9e7f05e600509e9feb4068b",
   "k6": "e9bc90f53eb11ad26658b9ff9981e69b5747d675d7ca8a52c7d427b4b401ad7a",
   "k8": "bfb8cb5c06c68c3b3d9e47e124657203a29e6db64ddd610e055289932eb71242"

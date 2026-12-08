@@ -20,7 +20,9 @@ is 4x4x4 (128 atoms). ``scripts/qe_kpoint_convergence.py prepare`` and
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -44,8 +46,17 @@ def scan_meshes(cfg: FullSupercellCampaign) -> dict[int, int]:
     return {m: m * full // TEST_REPEATS for m in FULL_MESHES}
 
 
-def prepare_kpoint_convergence(cfg: FullSupercellCampaign, out: Path) -> dict:
-    """Write the k-mesh scan inputs of *cfg* under *out* and return the scan manifest."""
+def prepare_kpoint_convergence(
+    cfg: FullSupercellCampaign,
+    out: Path,
+    *,
+    overrides: Sequence[Mapping[str, Any]] | None = None,
+) -> dict:
+    """Write the k-mesh scan inputs of *cfg* under *out* and return the scan manifest.
+
+    *overrides* (the overlay's applied-override records) is written to each ``workload.json``
+    and changes no input.
+    """
     parent = cfg.parent_supercell
     scale = math_prod(parent.conventional_repeats) // TEST_REPEATS**3
     counts = {k: v // scale for k, v in parent.composition.items()}
@@ -105,7 +116,7 @@ def prepare_kpoint_convergence(cfg: FullSupercellCampaign, out: Path) -> dict:
             **scf_kwargs,
         )
         write_pw_input(atoms, settings, str(d / "pw.in"), prefix=f"k{mesh}", outdir="./tmp")
-        write_workload(d, calc_id=f"k{mesh}")
+        write_workload(d, calc_id=f"k{mesh}", overrides=overrides)
         manifest["cases"][f"k{mesh}"] = {"mesh": mesh, "equivalent_full_cell_mesh": full_mesh}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return manifest
