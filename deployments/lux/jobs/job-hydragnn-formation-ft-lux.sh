@@ -43,6 +43,11 @@
 # FT_EVAL_CRYSTALS (default FT_DATA/eval-crystals.txt), FT_EVAL_ARGS (extra mlip_physics_eval
 # arguments), FT_EVAL_INIT=1 (evaluate FT_INIT too, as the baseline), FT_DRY_RUN=1 (one forward
 # and loss per variant, no evaluation: checks data, moments and model before a long run).
+# FT_ENERGY_WEIGHT / FT_FORCE_WEIGHT / FT_WARMUP_FRAC: passed to the trainer only when set (unset = trainer default).
+# FT_SKIP_EVAL=1: no per-variant physics evaluation (packed HPO or ensemble runs qualify the chosen model later).
+# FT_VARIANT_ENV_DIR: per-variant settings. Before training variant NAME the job sources DIR/NAME.env in a subshell,
+# so each variant (one GPU) can have its own FT_DATA, FT_SEED, FT_LR, FT_EPOCHS, FT_BATCH, loss weights and
+# FT_MOMENT_WEIGHT: ensemble members (own bootstrap set and seed) and HPO trials (own settings) share one node.
 # The magnetic thresholds (benchmarks/refractory_physics/gate-magnetic.yaml) apply to magnetic
 # variants and gate.yaml to the others; both against pbe.yaml. Results go to
 # FT_OUT/eval-<name>/ (physics-eval.json, qualification.json).
@@ -75,16 +80,25 @@ done
 [[ -n "${VARIANTS}" || "${EVAL_INIT}" == 1 ]] || { echo "nothing to do: set FT_VARIANTS" >&2; exit 2; }
 HAS_CONTROL=0
 for v in ${VARIANTS}; do
-  IFS=: read -r _ _ mag <<< "${v}"
+  IFS=: read -r vname _ mag <<< "${v}"
   [[ "${mag}" == 0 || "${mag}" == 1 || "${mag}" == 2 ]] || {
     echo "variant ${v}: magnetic must be 0, 1 or 2" >&2; exit 2; }
   [[ "${mag}" == 0 ]] && HAS_CONTROL=1
   if [[ "${mag}" != 0 && -z "${MAG_ELEMENTS}" ]]; then
     echo "variant ${v} is magnetic: set FT_MAGNETIC_ELEMENTS" >&2; exit 2
   fi
+  vdata=${DATA}
+  if [[ -n "${FT_VARIANT_ENV_DIR:-}" ]]; then
+    [[ -f "${FT_VARIANT_ENV_DIR}/${vname}.env" ]] || { echo "missing ${FT_VARIANT_ENV_DIR}/${vname}.env" >&2; exit 2; }
+    # shellcheck disable=SC1090
+    vdata=$( source "${FT_VARIANT_ENV_DIR}/${vname}.env"; echo "${FT_DATA}" )
+    for f in train.extxyz references/manifest.json; do
+      [[ -f "${vdata}/${f}" ]] || { echo "variant ${vname}: missing ${vdata}/${f}" >&2; exit 2; }
+    done
+  fi
   # The moment head needs collapsed FM/AFM starts kept as separate samples (build --moment-head).
-  if [[ "${mag}" == 2 ]] && ! grep -q '"moment_head": true' "${DATA}/summary.json" 2>/dev/null; then
-    echo "variant ${v}: ${DATA} was not built with finetune_training_set.py build --moment-head" >&2
+  if [[ "${mag}" == 2 ]] && ! grep -q '"moment_head": true' "${vdata}/summary.json" 2>/dev/null; then
+    echo "variant ${v}: ${vdata} was not built with finetune_training_set.py build --moment-head" >&2
     exit 2
   fi
 done
@@ -145,8 +159,17 @@ evaluate() {  # evaluate NAME LOGDIR MAGNETIC
 
 variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
   local name=$1 sw=$2 mag=$3 model=${OUT}/model-$1 init=${INIT}
+  if [[ -n "${FT_VARIANT_ENV_DIR:-}" ]]; then
+    # shellcheck disable=SC1090
+    source "${FT_VARIANT_ENV_DIR}/${name}.env"
+    DATA=${FT_DATA}; SEED=${FT_SEED:-${SEED}}; LR=${FT_LR:-${LR}}; EPOCHS=${FT_EPOCHS:-${EPOCHS}}
+    BATCH=${FT_BATCH:-${BATCH}}; MOMENT_WEIGHT=${FT_MOMENT_WEIGHT:-${MOMENT_WEIGHT}}
+  fi
   [[ "${mag}" == 0 ]] && init=${CONTROL_INIT}
   local extra=()
+  [[ -n "${FT_ENERGY_WEIGHT:-}" ]] && extra+=(--energy-weight "${FT_ENERGY_WEIGHT}")
+  [[ -n "${FT_FORCE_WEIGHT:-}" ]] && extra+=(--force-weight "${FT_FORCE_WEIGHT}")
+  [[ -n "${FT_WARMUP_FRAC:-}" ]] && extra+=(--warmup-frac "${FT_WARMUP_FRAC}")
   [[ -f "${DATA}/validation.extxyz" ]] && extra+=(--validation-dataset "${DATA}/validation.extxyz")
   if [[ "${mag}" != 0 ]]; then
     read -r -a elements <<< "${MAG_ELEMENTS}"
@@ -165,7 +188,7 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
       --gfm-logdir "${init}" --output-dir "${model}" \
       --epochs "${EPOCHS}" --lr "${LR}" --batch-size "${BATCH}" --seed "${SEED}" \
       --stress-weight "${sw}" "${extra[@]}" > "${OUT}/train-${name}.log" 2>&1 || return 1
-  [[ "${DRY_RUN}" == 1 ]] && return 0
+  [[ "${DRY_RUN}" == 1 || "${FT_SKIP_EVAL:-0}" == 1 ]] && return 0
   evaluate "${name}" "${model}" "${mag}"
 }
 
@@ -176,7 +199,7 @@ if [[ "${EVAL_INIT}" == 1 && "${DRY_RUN}" != 1 ]]; then
 fi
 for v in ${VARIANTS}; do
   IFS=: read -r name sw mag <<< "${v}"
-  variant "${name}" "${sw}" "${mag}" &
+  ( variant "${name}" "${sw}" "${mag}" ) &
   PIDS[${name}]=$!
 done
 status=0
