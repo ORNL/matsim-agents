@@ -48,6 +48,8 @@
 # FT_VARIANT_ENV_DIR: per-variant settings. Before training variant NAME the job sources DIR/NAME.env in a subshell,
 # so each variant (one GPU) can have its own FT_DATA, FT_SEED, FT_LR, FT_EPOCHS, FT_BATCH, loss weights and
 # FT_MOMENT_WEIGHT: ensemble members (own bootstrap set and seed) and HPO trials (own settings) share one node.
+# An evaluated variant uses its own FT_DATA/physics-reference.yaml and FT_EVAL_CRYSTALS (default FT_DATA/eval-crystals.txt);
+# a variant env may also set FT_SKIP_EVAL or FT_DRY_RUN. All are checked before any training starts.
 # The magnetic thresholds (benchmarks/refractory_physics/gate-magnetic.yaml) apply to magnetic
 # variants and gate.yaml to the others; both against pbe.yaml. Results go to
 # FT_OUT/eval-<name>/ (physics-eval.json, qualification.json).
@@ -87,13 +89,23 @@ for v in ${VARIANTS}; do
   if [[ "${mag}" != 0 && -z "${MAG_ELEMENTS}" ]]; then
     echo "variant ${v} is magnetic: set FT_MAGNETIC_ELEMENTS" >&2; exit 2
   fi
-  vdata=${DATA}
+  vdata=${DATA} vcrystals=${CRYSTALS_FILE} veval=1
+  [[ "${DRY_RUN}" == 1 || "${FT_SKIP_EVAL:-0}" == 1 ]] && veval=0
   if [[ -n "${FT_VARIANT_ENV_DIR:-}" ]]; then
     [[ -f "${FT_VARIANT_ENV_DIR}/${vname}.env" ]] || { echo "missing ${FT_VARIANT_ENV_DIR}/${vname}.env" >&2; exit 2; }
+    # The variant's own data, crystal list and evaluation switch, exactly as variant() will resolve them.
     # shellcheck disable=SC1090
-    vdata=$( source "${FT_VARIANT_ENV_DIR}/${vname}.env"; echo "${FT_DATA}" )
+    IFS=$'\t' read -r vdata vcrystals veval < <( source "${FT_VARIANT_ENV_DIR}/${vname}.env"
+      e=1; [[ "${FT_DRY_RUN:-${DRY_RUN}}" == 1 || "${FT_SKIP_EVAL:-0}" == 1 ]] && e=0
+      printf '%s\t%s\t%s\n' "${FT_DATA}" "${FT_EVAL_CRYSTALS:-${FT_DATA}/eval-crystals.txt}" "${e}" )
     for f in train.extxyz references/manifest.json; do
       [[ -f "${vdata}/${f}" ]] || { echo "variant ${vname}: missing ${vdata}/${f}" >&2; exit 2; }
+    done
+  fi
+  # A variant that is evaluated needs its reference and crystal list before any training starts.
+  if [[ "${veval}" == 1 ]]; then
+    for f in "${vdata}/physics-reference.yaml" "${vcrystals}"; do
+      [[ -f "${f}" ]] || { echo "variant ${vname}: missing ${f} (needed for its evaluation; FT_SKIP_EVAL=1 skips it)" >&2; exit 2; }
     done
   fi
   # The moment head needs collapsed FM/AFM starts kept as separate samples (build --moment-head).
@@ -164,6 +176,7 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
     source "${FT_VARIANT_ENV_DIR}/${name}.env"
     DATA=${FT_DATA}; SEED=${FT_SEED:-${SEED}}; LR=${FT_LR:-${LR}}; EPOCHS=${FT_EPOCHS:-${EPOCHS}}
     BATCH=${FT_BATCH:-${BATCH}}; MOMENT_WEIGHT=${FT_MOMENT_WEIGHT:-${MOMENT_WEIGHT}}
+    CRYSTALS_FILE=${FT_EVAL_CRYSTALS:-${DATA}/eval-crystals.txt}; DRY_RUN=${FT_DRY_RUN:-${DRY_RUN}}
   fi
   [[ "${mag}" == 0 ]] && init=${CONTROL_INIT}
   local extra=()
