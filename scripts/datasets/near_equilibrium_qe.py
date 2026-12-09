@@ -59,6 +59,11 @@ from pathlib import Path
 
 import numpy as np
 
+from matsim_agents.backends.dft.qe_fingerprint import (
+    qe_physics_fingerprint,
+    qe_settings_fingerprint,
+)
+
 from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY
 
 VOIGT = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)]
@@ -229,22 +234,6 @@ def kmesh(atoms, spacing):
     return tuple(max(1, math.ceil(b / spacing - 1e-9)) for b in recip)
 
 
-# QE settings that do not change the result: the binary (CPU or GPU build), its wrapper, the
-# timeout, the checkpoint/restart policy (a resumed SCF reaches the same conv_thr), the FM-collapse
-# watch and the SCF mixing fallback (mixing changes the path to the SCF solution, not its
-# conv_thr; backends/dft/qe_scf_fallback.py). ``kpts`` is per frame and part of the structure
-# fingerprint instead.
-_NON_PHYSICS_QE_FIELDS = {
-    "pw_bin",
-    "pw_wrapper",
-    "timeout_sec",
-    "kpts",
-    "checkpoint",
-    "fm_collapse",
-    "scf_fallback",
-}
-
-
 def _frame_kpts(f) -> tuple[int, int, int]:
     # extxyz reads "18 18 18" back as an int array; a hand-written file may keep a string.
     raw = f.info["kpts"]
@@ -294,41 +283,6 @@ def magnetic_config(f):
     fid = f.info["frame_id"]
     cfg = custom_collinear(atoms, fid, dict(zip(ids, start.tolist(), strict=True)), config_id=fid)
     return atoms, cfg.model_copy(update={"qe_starting_magnetization": tuple(start.tolist())})
-
-
-def _input_file_hashes(cfg) -> dict[str, str]:
-    """Content hashes of the files the QE input is built from.
-
-    ``model_dump`` holds only their paths and names, so an in-place edit of the template or a
-    replaced UPF would otherwise leave the fingerprint unchanged. Without an explicit
-    ``pseudopotentials`` mapping the backend picks a UPF from ``pseudo_dir``, so all are hashed.
-    """
-    from matsim_agents.core.hashing import sha256_file
-
-    files: dict[str, Path] = {}
-    for key in ("pw_template", "pseudo_manifest"):
-        if getattr(cfg, key) is not None:
-            files[key] = Path(getattr(cfg, key))
-    pdir = Path(cfg.pseudo_dir)
-    if cfg.pseudopotentials:
-        upfs = sorted(set(cfg.pseudopotentials.values()))
-    else:
-        upfs = sorted(p.name for p in pdir.iterdir() if p.name.lower().endswith(".upf"))
-    for name in upfs:
-        files[f"pseudo/{name}"] = pdir / name
-    return {k: sha256_file(v) for k, v in files.items()}
-
-
-def qe_settings_fingerprint(cfg) -> str:
-    """SHA-256 of the QE physics settings (see ``_NON_PHYSICS_QE_FIELDS``) and input files."""
-    from matsim_agents.core.hashing import sha256_json
-
-    return sha256_json(
-        {
-            "settings": cfg.model_dump(mode="json", exclude=_NON_PHYSICS_QE_FIELDS),
-            "files": _input_file_hashes(cfg),
-        }
-    )
 
 
 def _complete(rec) -> bool:
@@ -422,6 +376,7 @@ def label(args) -> int:
         raise SystemExit(f"{args.slots} slots x {args.gpus_per_slot} GPUs > {args.node_devices}")
     workdir = Path(args.workdir).resolve()
     settings_sha = qe_settings_fingerprint(base_cfg)
+    physics_sha = qe_physics_fingerprint(base_cfg)
     todo = [
         f
         for f in frames
@@ -462,6 +417,7 @@ def label(args) -> int:
             "frame_id": fid,
             "structure_sha256": structure_fingerprint(f),
             "qe_settings_sha256": settings_sha,
+            "qe_physics_sha256": physics_sha,
             "magnetic_state": f.info.get("mag", "nm" if mag_cfg is None else "custom"),
             "magmoms_muB": None
             if res.magmoms_muB is None
@@ -580,6 +536,8 @@ def collect(args) -> int:
         # The settings fingerprint becomes the dataset's DFT method signature
         # (scripts/datasets/finetune_training_set.py).
         a.info["qe_settings_sha256"] = rec["qe_settings_sha256"]
+        if rec.get("qe_physics_sha256"):
+            a.info["qe_physics_sha256"] = rec["qe_physics_sha256"]
         out.append(a)
     if len(settings) > 1:
         error = {"error": "results use different QE settings", "settings": sorted(settings)}

@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 
 from matsim_agents.backends.dft.base import DFTJobSpec, make_backend
+from matsim_agents.backends.dft.qe_fingerprint import qe_label_stamp
 from matsim_agents.backends.dft.runner import run_dft_batch
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.hashing import sha256_file
@@ -411,6 +412,7 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
     MD-only; NEB image indices are recorded as optimization coordinates, not time.
     """
     candidates = {candidate.candidate_id: candidate for candidate in selected}
+    stamp = qe_label_stamp(cfg.dft.qe) if cfg.dft.backend == "qe" and cfg.dft.qe is not None else {}
     for frame in frames:
         work_dir = Path(frame.source_work_dir)
         candidate = candidates.get(work_dir.name)
@@ -483,6 +485,7 @@ def _record_provenance(cfg: ALConfig, frames: list, selected: list, i: int) -> N
                 if key in candidate.atoms.info:
                     info[key] = candidate.atoms.info[key]
         info["source_campaign"] = str(cfg.loop.out_dir)
+        info.update(stamp)
         if work_dir.parent.parent.name == ATTEMPTS_DIR:
             info["dft_attempt_id"] = work_dir.parent.name
         if candidate is None:

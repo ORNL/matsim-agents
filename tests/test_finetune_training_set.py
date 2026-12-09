@@ -258,3 +258,94 @@ def test_a_collapsed_magnetic_reference_is_evaluated_as_nm_and_small_moments_sta
     spec, _ = fts.physics_state(_group(2.88, 0.0, [0.002, -0.002], "eq"), fit, "afm")
     assert spec.endswith(":afm=0.002")
     assert np.allclose(np.abs(ev._crystal(spec).get_initial_magnetic_moments()), 0.002)
+
+
+def _qe_cfg(tmp_path, **electrons):
+    from matsim_agents.backends.dft.config import QEBackendConfig
+
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir(exist_ok=True)
+    (pseudo / "W.pbe.UPF").write_text("<UPF version=1/>\n")
+    return QEBackendConfig(
+        pw_bin="/x/pw.x",
+        pw_wrapper="/x/wrap.sh",
+        pseudo_dir=pseudo,
+        ecutwfc_ry=80.0,
+        extra_electrons={"conv_thr": 1e-9, **electrons},
+    )
+
+
+def test_physics_fingerprint_ignores_the_scf_path_only(tmp_path):
+    from matsim_agents.backends.dft.qe_fingerprint import (
+        qe_physics_fingerprint,
+        qe_settings_fingerprint,
+    )
+
+    base = _qe_cfg(tmp_path, mixing_beta=0.3, electron_maxstep=300)
+    other_path = _qe_cfg(tmp_path, mixing_beta=0.1, mixing_ndim=12, electron_maxstep=600)
+    assert qe_physics_fingerprint(base) == qe_physics_fingerprint(other_path)
+    assert qe_settings_fingerprint(base) != qe_settings_fingerprint(other_path)
+    assert qe_physics_fingerprint(base) != qe_physics_fingerprint(
+        _qe_cfg(tmp_path, mixing_beta=0.3, conv_thr=1e-8)
+    )
+    assert qe_physics_fingerprint(base) != qe_physics_fingerprint(
+        base.model_copy(update={"ecutwfc_ry": 90.0})
+    )
+    assert qe_physics_fingerprint(base) == qe_physics_fingerprint(
+        base.model_copy(update={"koffset": (0, 0, 0)})
+    )
+
+
+def _stamp(labelled, frames_settings, physics):
+    frames = read(labelled, index=":")
+    for a, settings in zip(frames, frames_settings, strict=True):
+        a.info["qe_settings_sha256"] = settings
+        if physics:
+            a.info["qe_physics_sha256"] = physics
+    write(labelled, frames, format="extxyz")
+
+
+def test_rounds_with_the_same_physics_and_another_scf_path_build_together(tmp_path):
+    labelled, manifest = _round(tmp_path)
+    n = len(read(labelled, index=":"))
+    _stamp(labelled, ["a" * 64] * (n // 2) + ["b" * 64] * (n - n // 2), "c" * 64)
+    out = _build(tmp_path, labelled, manifest)
+    refs = json.loads((out / "references" / "manifest.json").read_text())
+    assert refs["method_signature"] == "c" * 64
+    frames = read(labelled, index=":")
+    frames[0].info["qe_physics_sha256"] = "d" * 64
+    write(labelled, frames, format="extxyz")
+    with pytest.raises(ValueError, match="2 QE physics fingerprints"):
+        fts.main(["build", "--round", str(labelled), str(manifest), "--out", str(tmp_path / "ft2")])
+
+
+def test_an_older_round_gets_its_physics_fingerprint_from_its_qe_config(tmp_path):
+    import yaml
+
+    from matsim_agents.backends.dft.qe_fingerprint import (
+        qe_physics_fingerprint,
+        qe_settings_fingerprint,
+    )
+
+    cfg = _qe_cfg(tmp_path, mixing_beta=0.3)
+    labelled, manifest = _round(tmp_path)
+    _stamp(labelled, [qe_settings_fingerprint(cfg)] * len(read(labelled, index=":")), None)
+    path = tmp_path / "qe.yaml"
+    path.write_text(yaml.safe_dump(cfg.model_dump(mode="json")))
+    out = _build(tmp_path, labelled, manifest, "--qe-config", str(path))
+    refs = json.loads((out / "references" / "manifest.json").read_text())
+    assert refs["method_signature"] == qe_physics_fingerprint(cfg)
+    with pytest.raises(ValueError, match="in no --qe-config"):
+        _stamp(labelled, ["e" * 64] * len(read(labelled, index=":")), None)
+        fts.main(
+            [
+                "build",
+                "--round",
+                str(labelled),
+                str(manifest),
+                "--out",
+                str(tmp_path / "ft3"),
+                "--qe-config",
+                str(path),
+            ]
+        )
