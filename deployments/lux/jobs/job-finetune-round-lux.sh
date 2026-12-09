@@ -76,7 +76,7 @@ EOF
 
 source /sw/lux/init/profile
 module load rocm/7.14.0 gcc/14.4.0 mpich/5.0.1 miniforge3/26.3.2-3
-PY="${REPO}/.venv/bin/python"
+PY="${MATSIM_PY:-${REPO}/.venv/bin/python}"
 export PYTHONPATH="${REPO}/src${PYTHONPATH:+:${PYTHONPATH}}"
 echo "[ft-round] $(date) job=${JOB} mode=${MODE} nodes=${NODES[*]} shards ${SHARD_BASE}+k of" \
   "${SHARD_TOTAL} end=${SLURM_JOB_END_TIME:-unset} repo=${REPO}" \

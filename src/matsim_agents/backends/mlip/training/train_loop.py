@@ -21,40 +21,17 @@ from __future__ import annotations
 
 import logging
 import os
-import random
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from matsim_agents.core.seeding import global_rng_state as _rng_state
+from matsim_agents.core.seeding import restore_global_rng_state as _set_rng_state
+
 log = logging.getLogger(__name__)
 
 CHECKPOINT_VERSION = 2  # 2: early-stopping state (#179)
-
-
-def _rng_state() -> dict:
-    import numpy as np
-    import torch
-
-    state = {
-        "python": random.getstate(),
-        "numpy": np.random.get_state(),
-        "torch": torch.get_rng_state(),
-    }
-    if torch.cuda.is_available():
-        state["cuda"] = torch.cuda.get_rng_state_all()
-    return state
-
-
-def _set_rng_state(state: dict) -> None:
-    import numpy as np
-    import torch
-
-    random.setstate(state["python"])
-    np.random.set_state(state["numpy"])
-    torch.set_rng_state(state["torch"])
-    if "cuda" in state and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(state["cuda"])
 
 
 def _save_checkpoint(path: Path, payload: dict) -> None:

@@ -142,7 +142,7 @@ hydragnn_export_pythonpath
 export PYTHONPATH="${REPO}/src${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1
 export MIOPEN_USER_DB_PATH=/tmp/miopen-${SLURM_JOB_ID:-local}; mkdir -p "${MIOPEN_USER_DB_PATH}"
-PY="${REPO}/.venv/bin/python"
+PY="${MATSIM_PY:-${REPO}/.venv/bin/python}"
 
 # A magnetic-0 control must not inherit moment inputs: the GFM (no newhead.json) and a
 # non-magnetic fine-tune ("magnetic_features": null) pass; unreadable metadata is its own error.

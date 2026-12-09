@@ -64,7 +64,7 @@ hydragnn_export_pythonpath
 export PYTHONPATH="${REPO}/src${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1
 export MIOPEN_USER_DB_PATH=/tmp/miopen-${SLURM_JOB_ID:-local}; mkdir -p "${MIOPEN_USER_DB_PATH}"
-PY="${REPO}/.venv/bin/python"
+PY="${MATSIM_PY:-${REPO}/.venv/bin/python}"
 
 echo "[Lux HydraGNN node-sum head] $(date) job ${SLURM_JOB_ID:-N/A} on $(hostname)"
 echo "init ${INIT}  variants '${VARIANTS}'  epochs ${EPOCHS} lr ${LR}  eval_init ${EVAL_INIT}"

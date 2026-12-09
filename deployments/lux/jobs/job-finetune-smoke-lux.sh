@@ -23,5 +23,5 @@ REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 cd "${REPO}"
 : "${STAGE:?set STAGE=first or STAGE=resumed}"
 bash deployments/lux/jobs/job-finetune-round-lux.sh "${OUT}" || echo "[smoke] label rc=$?"
-"${REPO}/.venv/bin/python" scripts/datasets/finetune_round0.py smoke-check --out "${OUT}" \
+"${MATSIM_PY:-${REPO}/.venv/bin/python}" scripts/datasets/finetune_round0.py smoke-check --out "${OUT}" \
   --stage "${STAGE}"
