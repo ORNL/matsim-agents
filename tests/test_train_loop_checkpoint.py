@@ -218,3 +218,32 @@ def test_warmup_then_plateau_ramps_and_resumes():
     s2.load_state_dict(s.state_dict())
     s2.step(1.0)
     assert s2.steps == 4 and opt2.param_groups[0]["lr"] == 0.25
+
+
+def test_resumed_run_reports_the_wall_time_of_every_segment(tmp_path, monkeypatch):
+    from matsim_agents.backends.mlip.training.cost import CostReport, track_cost
+
+    tr, va = _data(64, 0), _data(16, 1)
+    ckpt = tmp_path / "train-checkpoint.pt"
+    real = tl._save_checkpoint
+    saved = {"n": 0}
+
+    def kill_after_four(path, payload):
+        payload["wall_time_s"] = 100.0  # pretend the first segment ran for 100 s
+        real(path, payload)
+        saved["n"] += 1
+        if saved["n"] == 4:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(tl, "_save_checkpoint", kill_after_four)
+    m, o, s = _make()
+    with pytest.raises(KeyboardInterrupt):
+        tl.train_keep_best(m, tr, va, o, _loss, scheduler=s, checkpoint_path=ckpt, **KW)
+    monkeypatch.setattr(tl, "_save_checkpoint", real)
+    report = CostReport(model_backend="hydragnn", dataset_label="test")
+    with track_cost(report):
+        tl.train_keep_best(
+            m, tr, va, o, _loss, scheduler=s, checkpoint_path=ckpt, report=report, **KW
+        )
+    assert report.extra["resumed_wall_time_s"] == 100.0
+    assert report.wall_time_s >= 100.0

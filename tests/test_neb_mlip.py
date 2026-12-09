@@ -352,3 +352,31 @@ def test_failed_model_load_leaves_no_stale_record(catalog, tmp_path, monkeypatch
     summary = json.loads(run_neb_mlip(cfg, out, resume=True).read_text())["transitions"]
     assert summary[0]["state"] == "failed"
     assert not record.exists()  # the old model's barrier is no longer readable downstream
+
+
+def test_cli_dispatch_exits_nonzero_when_a_transition_fails(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from matsim_agents.cli import app
+
+    out = tmp_path / "out"
+    out.mkdir()
+    summary = out / "summary.json"
+    summary.write_text(
+        json.dumps(
+            {
+                "transitions": [
+                    {"label": "ok", "state": "converged"},
+                    {"label": "v-hop", "state": "failed", "error": "RuntimeError: x"},
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(neb_mlip, "load_neb_mlip_config", lambda c: object())
+    monkeypatch.setattr(neb_mlip, "plan_neb_mlip", lambda cfg: {})
+    monkeypatch.setattr(neb_mlip, "run_neb_mlip", lambda cfg, o, resume=False: summary)
+    cfg = tmp_path / "neb.yaml"
+    cfg.write_text("{}\n")
+    r = CliRunner().invoke(app, ["neb", "mlip", str(cfg), "--dispatch", "--out", str(out)])
+    assert r.exit_code == 1, r.output
+    assert "v-hop" in r.output

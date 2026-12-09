@@ -1505,7 +1505,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--plateau-factor", type=float, default=0.5)
     parser.add_argument("--plateau-patience", type=int, default=4)
-    parser.add_argument("--lr", type=float, default=1e-3)
+    # 3e-5: the Lux recipe (#171); 1e-4 already diverged on the unfrozen node-sum round-0 fine-tune.
+    parser.add_argument("--lr", type=float, default=3e-5)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--val-fraction", type=float, default=0.1)
     parser.add_argument(

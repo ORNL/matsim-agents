@@ -117,7 +117,9 @@ def track_cost(report: CostReport, *, reset_cuda_peak: bool = True):
     try:
         yield report
     finally:
-        report.wall_time_s = round(time.perf_counter() - start, 3)
+        # A resumed fine-tune also counts the segments before the restart (train_loop checkpoint).
+        resumed = float(report.extra.get("resumed_wall_time_s", 0.0))
+        report.wall_time_s = round(time.perf_counter() - start + resumed, 3)
         if report.num_gpus:
             report.gpu_hours = round(report.wall_time_s * report.num_gpus / 3600.0, 6)
         if torch_cuda is not None:
