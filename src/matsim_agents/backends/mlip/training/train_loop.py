@@ -28,7 +28,7 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2  # 2: early-stopping state (#179)
 
 
 def _rng_state() -> dict:
@@ -110,7 +110,12 @@ def train_keep_best(
     key = dict(checkpoint_key or {}, epochs=epochs, n_train=n_train, n_val=n_val)
     if ckpt is not None and ckpt.is_file():
         saved = torch.load(ckpt, map_location="cpu", weights_only=False)
-        if saved.get("version") != CHECKPOINT_VERSION or saved.get("key") != key:
+        if saved.get("version") != CHECKPOINT_VERSION:
+            raise ValueError(
+                f"training checkpoint {ckpt} has format version {saved.get('version')}, "
+                f"this trainer writes {CHECKPOINT_VERSION}; move it aside to start fresh"
+            )
+        if saved.get("key") != key:
             raise ValueError(
                 f"training checkpoint {ckpt} belongs to another run "
                 f"(key {saved.get('key')} != {key}); "
@@ -127,10 +132,13 @@ def train_keep_best(
             saved["best_epoch"],
         )
         epochs_without_improvement = saved.get("epochs_without_improvement", 0)
-        epochs_completed = saved.get("epochs_completed", start)
+        epochs_completed = saved.get("epochs_completed", saved["next_epoch"])
         validation_history = list(saved.get("validation_history", []))
         learning_rate_history = list(saved.get("learning_rate_history", []))
+        stop_reason = saved.get("stop_reason", stop_reason)
         start = saved["next_epoch"]
+        if stop_reason == "validation_loss_plateau":
+            start = epochs  # killed after an early stop: do not train past it
         log.info(
             "Resuming training at epoch %d/%d from %s (best so far: epoch %d, val=%.6f)",
             start + 1,
@@ -164,6 +172,8 @@ def train_keep_best(
             optimizer.step()
             if scheduler is not None and not scheduler_step_on_validation:
                 scheduler.step()
+            elif hasattr(scheduler, "batch_step"):
+                scheduler.batch_step()
             running += float(loss.detach()) * batch.num_graphs
             add_terms(train_terms)
         train_mse = running / max(n_train, 1)
@@ -224,6 +234,7 @@ def train_keep_best(
                     "epochs_completed": epochs_completed,
                     "validation_history": validation_history,
                     "learning_rate_history": learning_rate_history,
+                    "stop_reason": stop_reason,
                 },
             )
         if stop_reason == "validation_loss_plateau":
@@ -235,6 +246,11 @@ def train_keep_best(
             )
             break
 
+    if val_loader is not None and best_state is None:
+        raise RuntimeError(
+            f"no finite validation loss in {epochs_completed} epochs "
+            f"(last {validation_history[-1:]}): the fine-tune diverged; not saving its weights"
+        )
     if best_state is not None:
         model.load_state_dict(best_state)
         log.info("Best epoch %d/%d: val=%.6f (restored for save)", best_epoch, epochs, best_val)
