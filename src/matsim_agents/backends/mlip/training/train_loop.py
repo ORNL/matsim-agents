@@ -77,6 +77,10 @@ def train_keep_best(
     n_val: int,
     train_mode: bool,
     scheduler=None,
+    scheduler_step_on_validation: bool = False,
+    early_stopping_patience: int | None = None,
+    min_delta: float = 0.0,
+    report: Any = None,
     grad_clip: float = 0.0,
     checkpoint_path: str | os.PathLike | None = None,
     checkpoint_key: dict | None = None,
@@ -96,6 +100,11 @@ def train_keep_best(
     best_val = float("inf")
     best_state = None
     best_epoch = 0
+    epochs_without_improvement = 0
+    epochs_completed = 0
+    stop_reason = "max_epochs_reached"
+    validation_history: list[float] = []
+    learning_rate_history: list[float] = []
     start = 0
     ckpt = Path(checkpoint_path) if checkpoint_path else None
     key = dict(checkpoint_key or {}, epochs=epochs, n_train=n_train, n_val=n_val)
@@ -117,6 +126,10 @@ def train_keep_best(
             saved["best_state"],
             saved["best_epoch"],
         )
+        epochs_without_improvement = saved.get("epochs_without_improvement", 0)
+        epochs_completed = saved.get("epochs_completed", start)
+        validation_history = list(saved.get("validation_history", []))
+        learning_rate_history = list(saved.get("learning_rate_history", []))
         start = saved["next_epoch"]
         log.info(
             "Resuming training at epoch %d/%d from %s (best so far: epoch %d, val=%.6f)",
@@ -149,7 +162,7 @@ def train_keep_best(
                     [p for p in model.parameters() if p.requires_grad], grad_clip
                 )
             optimizer.step()
-            if scheduler is not None:
+            if scheduler is not None and not scheduler_step_on_validation:
                 scheduler.step()
             running += float(loss.detach()) * batch.num_graphs
             add_terms(train_terms)
@@ -167,15 +180,32 @@ def train_keep_best(
                 add_terms(val_terms)
             selection_mse = vrun / max(n_val, 1)
             val_msg = f" val={selection_mse:.6f}"
+            validation_history.append(selection_mse)
         log.info("Epoch %d/%d: train=%.6f%s", epoch + 1, epochs, train_mse, val_msg)
         if describe is not None and train_terms:
             log.info("Epoch %d/%d terms: train %s", epoch + 1, epochs, describe(train_terms))
             if val_terms:
                 log.info("Epoch %d/%d terms: val %s", epoch + 1, epochs, describe(val_terms))
-        if selection_mse < best_val:
+        improved = selection_mse < best_val - min_delta
+        if improved:
             best_val = selection_mse
             best_epoch = epoch + 1
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            epochs_without_improvement = 0
+        else:
+            epochs_without_improvement += 1
+        epochs_completed = epoch + 1
+        if scheduler is not None and scheduler_step_on_validation:
+            if val_loader is None:
+                raise ValueError("validation-stepped scheduler requires a validation loader")
+            scheduler.step(selection_mse)
+        learning_rate_history.append(float(optimizer.param_groups[0]["lr"]))
+        if (
+            early_stopping_patience is not None
+            and val_loader is not None
+            and epochs_without_improvement >= early_stopping_patience
+        ):
+            stop_reason = "validation_loss_plateau"
         if ckpt is not None:
             _save_checkpoint(
                 ckpt,
@@ -190,9 +220,36 @@ def train_keep_best(
                     "best_val": best_val,
                     "best_state": best_state,
                     "best_epoch": best_epoch,
+                    "epochs_without_improvement": epochs_without_improvement,
+                    "epochs_completed": epochs_completed,
+                    "validation_history": validation_history,
+                    "learning_rate_history": learning_rate_history,
                 },
             )
+        if stop_reason == "validation_loss_plateau":
+            log.info(
+                "Early stopping at epoch %d: validation loss did not improve by %.6g for %d epochs",
+                epochs_completed,
+                min_delta,
+                early_stopping_patience,
+            )
+            break
 
     if best_state is not None:
         model.load_state_dict(best_state)
         log.info("Best epoch %d/%d: val=%.6f (restored for save)", best_epoch, epochs, best_val)
+    if report is not None:
+        report.extra.update(
+            {
+                "best_validation_loss": best_val,
+                "best_epoch": best_epoch,
+                "epochs_completed": epochs_completed,
+                "max_epochs": epochs,
+                "stop_reason": stop_reason,
+                "early_stopping_patience": early_stopping_patience,
+                "early_stopping_min_delta": min_delta,
+                "scheduler": type(scheduler).__name__ if scheduler is not None else None,
+                "validation_history": validation_history,
+                "learning_rate_history": learning_rate_history,
+            }
+        )

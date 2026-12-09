@@ -781,6 +781,10 @@ def finetune_hydragnn_newhead(
     supplement_datasets: list[str | Path] | None = None,
     supplement_offsets: str | Path | None = None,
     supplement_repeat: int = 1,
+    early_stopping_patience: int | None = 12,
+    early_stopping_min_delta: float = 1e-4,
+    plateau_factor: float = 0.5,
+    plateau_patience: int = 4,
 ) -> Path:
     """Keep pretrained branch-7 (OMat24) as the single head and fine-tune it.
 
@@ -803,6 +807,14 @@ def finetune_hydragnn_newhead(
     Returns the output logdir (``config.json`` + ``newhead.json`` +
     ``checkpoint_name``). With ``run=False`` only one forward/loss step runs.
     """
+    if early_stopping_patience is not None and early_stopping_patience < 1:
+        raise ValueError("early_stopping_patience must be positive or None")
+    if early_stopping_min_delta < 0:
+        raise ValueError("early_stopping_min_delta must be non-negative")
+    if not 0 < plateau_factor < 1:
+        raise ValueError("plateau_factor must be between 0 and 1")
+    if plateau_patience < 0:
+        raise ValueError("plateau_patience must be non-negative")
     if strategy not in STRATEGIES:
         raise ValueError(f"strategy must be one of {STRATEGIES}; got {strategy!r}")
     if energy_labels not in ENERGY_LABELS:
@@ -1173,7 +1185,16 @@ def finetune_hydragnn_newhead(
 
     train_loader = DataLoader(train_graphs, batch_size=batch_size, shuffle=True)
     val_loader = DataLoader(val_graphs, batch_size=batch_size) if val_graphs else None
-    scheduler = _warmup_cosine_scheduler(optimizer, len(train_loader), epochs, warmup_frac)
+    if val_loader is None:
+        raise ValueError("plateau scheduling and early stopping require held-out validation data")
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer,
+        mode="min",
+        factor=plateau_factor,
+        patience=plateau_patience,
+        threshold=early_stopping_min_delta,
+        threshold_mode="abs",
+    )
     # Re-running the same command after a wall-time kill resumes from here; a checkpoint written
     # for any other input file or setting is refused (the key is the full effective configuration).
     train_ckpt = output_dir / TRAIN_CHECKPOINT
@@ -1218,6 +1239,10 @@ def finetune_hydragnn_newhead(
         "scales": [f_scale, e_scale, s_scale],
         "grad_clip": grad_clip,
         "warmup_frac": warmup_frac,
+        "early_stopping_patience": early_stopping_patience,
+        "early_stopping_min_delta": early_stopping_min_delta,
+        "plateau_factor": plateau_factor,
+        "plateau_patience": plateau_patience,
         "charge": charge,
         "spin": spin,
         "magnetic_features": magnetic_features,
@@ -1239,6 +1264,10 @@ def finetune_hydragnn_newhead(
             grad_clip=grad_clip,
             checkpoint_path=train_ckpt,
             checkpoint_key=ckpt_key,
+            scheduler_step_on_validation=True,
+            early_stopping_patience=early_stopping_patience,
+            min_delta=early_stopping_min_delta,
+            report=report,
         )
 
     node_sum = readout == NODE_SUM_READOUT
@@ -1405,6 +1434,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--gfm-checkpoint", default=None, help="GFM .pk filename/path.")
     parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument(
+        "--early-stopping-patience",
+        type=int,
+        default=12,
+        help="Stop after this many epochs without a meaningful validation-loss improvement.",
+    )
+    parser.add_argument(
+        "--early-stopping-min-delta",
+        type=float,
+        default=1e-4,
+        help="Minimum validation-loss improvement counted as progress.",
+    )
+    parser.add_argument("--plateau-factor", type=float, default=0.5)
+    parser.add_argument("--plateau-patience", type=int, default=4)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--val-fraction", type=float, default=0.1)
@@ -1482,6 +1525,10 @@ def main(argv: list[str] | None = None) -> int:
         supplement_datasets=args.supplement_dataset,
         supplement_offsets=args.supplement_offsets,
         supplement_repeat=args.supplement_repeat,
+        early_stopping_patience=args.early_stopping_patience,
+        early_stopping_min_delta=args.early_stopping_min_delta,
+        plateau_factor=args.plateau_factor,
+        plateau_patience=args.plateau_patience,
         normalize=args.normalize,
         grad_clip=args.grad_clip,
         warmup_frac=args.warmup_frac,
