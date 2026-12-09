@@ -79,7 +79,7 @@ qe_config "${GPU_PW}" "${REPO}/deployments/lux/launchers/_qe-step-lux.sh" "${DAT
 
 source /sw/lux/init/profile
 module load rocm/7.14.0 gcc/14.4.0 mpich/5.0.1 miniforge3/26.3.2-3
-PY="${REPO}/.venv/bin/python"
+PY="${MATSIM_PY:-${REPO}/.venv/bin/python}"
 export PYTHONPATH="${REPO}/src${PYTHONPATH:+:${PYTHONPATH}}"
 SCRIPT="${REPO}/scripts/datasets/near_equilibrium_qe.py"
 
