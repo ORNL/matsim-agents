@@ -2,11 +2,11 @@
 
 Choose a task first:
 
-- A small MLIP-only search: [bounded exploration](simple-exploration.md).
+- A small phase search with one MLIP: [bounded exploration](simple-exploration.md).
 - A campaign application (fusion BCC, perovskites, FCC hierarchy): see
   [examples/README.md](../../examples/README.md).
 - The E3 benchmark streams: [E3 operations](../../benchmarks/e3/operations.md).
-- An advanced workflow: the common interface and capability table below.
+- Any other workflow: the common interface and capability table below.
 - After execution: [interpret results](interpret-results.md).
 - To implement scientific changes: [extend the library](extend-library.md).
 

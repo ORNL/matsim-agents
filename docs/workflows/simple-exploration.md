@@ -1,14 +1,13 @@
-# A small phase search, without writing Python
+# A small phase search from one YAML file
 
-This is the beginner-facing entry point for **bounded batches or rounds** of
+This is the entry point for **bounded batches or rounds** of
 MLIP structure generation and relaxation. It reuses the same generators,
 calculator, ranking, and evidence storage as the library workflows.
-You need one YAML file, not a session-specific test driver.
+The whole search is configured in one YAML file.
 
 The model is selected by the YAML's `mlip:` block, so any supported backend
-(HydraGNN, UMA, or MACE) runs the same search. There are no LLM calls, SOAP
-filtering, adaptive decisions, DFT, or active learning in this interface.
-Existing advanced commands remain available.
+(HydraGNN, UMA, or MACE) runs the same search. For LLM-guided search, SOAP
+filtering, DFT, or active learning, see [run a workflow](run-campaigns.md).
 
 ## 1. Prepare once
 
@@ -307,11 +306,10 @@ thermodynamic stability claims, or DFT calls.
 
 This implementation requires **version 3** of the exploration checkpoint.
 Older single-batch evidence (`results.json` without a checkpoint) and version-1
-or version-2 round journals are **not supported** by summary or resume. There is no migration,
-legacy reader, or automatic conversion. Start a fresh run with your YAML; do not
-relabel an old checkpoint's version.
+or version-2 round journals are **not supported** by summary or resume. Start a fresh
+run with your YAML; do not relabel an old checkpoint's version.
 
-The independent advanced phase-exploration workflow is not part of this
-config-driven interface. Its results are not accepted as exploration checkpoints.
+Results of the LLM-guided phase-exploration workflow use a different format and
+cannot be resumed as exploration checkpoints.
 Changed code or scientific dependency versions also block resume of version-3
 runs. The stored configuration and source/dependency identities are authoritative.

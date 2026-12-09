@@ -39,7 +39,7 @@ matsim-agents objective \
   "Relax examples/characterization/structures/MgO-rocksalt.vasp and summarize results." \
   --mlip-config hydragnn.yaml
 
-# 1a) Core graph with UMA relaxation backend (no HydraGNN checkpoints needed)
+# 1a) Core graph with the UMA relaxation backend
 matsim-agents objective \
   "Relax examples/characterization/structures/MgO-rocksalt.vasp and summarize results." \
   --mlip-config examples/mlip/uma-s-1p1-omat.yaml
@@ -77,7 +77,7 @@ matsim-agents objective "Find stable phases of Li2MnO3" \
 matsim-agents al validate-config examples/active_learning/al_config.example.yaml
 matsim-agents al run examples/active_learning/al_config.example.yaml
 
-# 4a) Same AL config, UMA surrogate instead of HydraGNN
+# 4a) Same AL config with a UMA surrogate
 matsim-agents al run examples/active_learning/al_config.example.yaml \
   --mlip-config examples/mlip/uma-s-1p1-omat.yaml
 ```

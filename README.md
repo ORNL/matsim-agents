@@ -33,10 +33,10 @@ Every run supports resume. Use `iterations: 3` for multiple rounds and `selectio
 to skip equivalent structures and prioritize structural diversity.
 See the [step-by-step guide](docs/workflows/simple-exploration.md) and
 [Nb2O5 example](examples/workflows/explore-nb2o5.yaml).
-This path needs no custom Python driver and never launches LLM, DFT, or
-active-learning work. Multi-round LLM steering is not part of this first interface.
+This focused phase search runs directly from the CLI. For LLM-guided exploration
+or workflows that include DFT and active learning, use the campaign interface below.
 
-For a common interface across advanced workflows, start with
+For a common interface across workflows, start with
 [run a workflow](docs/workflows/run-campaigns.md). Campaigns such as the fusion
 BCC 1024-site study are applications in [examples/](examples/): each declares
 an `application.yaml` loaded by the framework.
@@ -73,7 +73,7 @@ git clone https://github.com/ORNL/matsim-agents.git
 cd matsim-agents
 ```
 
-### Lightweight install (one MLIP, no HydraGNN)
+### Lightweight install
 
 For a workstation or a first trial, install the package with one MLIP backend
 and one LLM provider:
@@ -107,7 +107,7 @@ stack through HydraGNN's official scripts:
 
 # Frontier / Lux (OLCF), Aurora (ALCF), or Perlmutter (NERSC)
 bash deployments/frontier/setup/install.sh
-bash deployments/lux/setup/install.sh      # HydraGNN only, frozen source pin; ROCM_VARIANT=rocm72|rocm714
+bash deployments/lux/setup/install.sh      # HydraGNN, frozen source pin; ROCM_VARIANT=rocm72|rocm714
 bash deployments/aurora/setup/install.sh
 bash deployments/perlmutter/setup/install.sh
 ```
@@ -266,7 +266,7 @@ matsim-agents evidence RUN_ID              # a run's record, summary, blockers a
 matsim-agents objective "TEXT" [options]   # planner -> executor -> analyst (--plan-only)
 matsim-agents chat    [options]             # interactive discovery REPL
 matsim-agents explore check CONFIG.yaml    # static preflight for a bounded MLIP phase search
-matsim-agents explore run CONFIG.yaml      # generate, select, relax, and rank MLIP-only batches
+matsim-agents explore run CONFIG.yaml      # generate, select, relax, and rank candidate batches
 matsim-agents explore summary RUN_DIRECTORY # inspect counts, termination reasons, and errors
 matsim-agents explore status RUN_DIRECTORY # last saved checkpoint progress; no scheduler query
 matsim-agents explore resume RUN_DIRECTORY # resume checkpointed exploration (one or more rounds)

@@ -1,4 +1,4 @@
-# Extend a workflow without tracing the entire application
+# Extend a workflow
 
 Choose the responsibility you need to change. See the complete
 [package architecture](../architecture.md) for enforced import layers.
@@ -23,7 +23,7 @@ candidate/attempt records atomically before publishing their identities. A
 failed in-memory update must not become a partial resumable checkpoint.
 Preserve final-ranking hash coverage and scientific resume identity checks.
 
-## Common interface, not another numerical engine
+## Common interface
 
 The common `validate`, `plan`, `run` and `resume` commands delegate to the
 native implementations:
@@ -38,7 +38,7 @@ native implementations:
 - [Run directories](../../src/matsim_agents/execution/run_directory.py):
   collision-resistant run layout and the `events.jsonl` stream.
 
-For a new advanced workflow, register a `Handler` for its config kind whose
+For a new workflow, register a `Handler` for its config kind whose
 preflight validates the native config without computation, and set `resume` only
 if its native engine has a safe persistence contract. Do not implement
 “resume” as blind replay. Keep scientific output and checkpoint handling native.
