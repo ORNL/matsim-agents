@@ -11,6 +11,7 @@
 """A fine-tune killed mid-run and resumed from its epoch checkpoint ends with the same weights."""
 
 import pytest
+from types import SimpleNamespace
 
 torch = pytest.importorskip("torch")
 
@@ -86,3 +87,54 @@ def test_checkpoint_of_another_run_is_refused(tmp_path):
         tl.train_keep_best(
             m, tr, va, o, _loss, scheduler=s, checkpoint_path=ckpt, checkpoint_key={"run": 2}, **KW
         )
+
+
+def test_validation_plateau_stops_early_and_records_trial_report():
+    class ConstantModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.tensor(1.0))
+
+        def forward(self, x):
+            return self.weight * x
+
+    class PlateauScheduler:
+        def __init__(self):
+            self.values = []
+
+        def step(self, value):
+            self.values.append(float(value))
+
+    model = ConstantModel()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    scheduler = PlateauScheduler()
+    report = SimpleNamespace(extra={})
+    batch = _Batch(torch.zeros(1, 1), torch.ones(1, 1))
+
+    def constant_loss(model, batch):
+        return model.weight * 0 + 1
+
+    tl.train_keep_best(
+        model,
+        [batch],
+        [batch],
+        optimizer,
+        constant_loss,
+        dev="cpu",
+        epochs=10,
+        n_train=1,
+        n_val=1,
+        train_mode=True,
+        scheduler=scheduler,
+        scheduler_step_on_validation=True,
+        early_stopping_patience=2,
+        min_delta=1e-4,
+        report=report,
+    )
+
+    assert scheduler.values == [1.0, 1.0, 1.0]
+    assert report.extra["best_validation_loss"] == 1.0
+    assert report.extra["best_epoch"] == 1
+    assert report.extra["epochs_completed"] == 3
+    assert report.extra["stop_reason"] == "validation_loss_plateau"
+    assert report.extra["validation_history"] == [1.0, 1.0, 1.0]
