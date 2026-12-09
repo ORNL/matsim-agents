@@ -58,11 +58,10 @@ contention failure, rather than `flock`, which is unsupported on NERSC CFS
 compute nodes. The lock covers generation, attempts, and final reporting and is
 released on interruption; competing writers are still rejected.
 
-Only version-3 exploration checkpoints are supported; there is no legacy reader
-or migration layer. The separate advanced phase-exploration/active-learning
-workflow retains its own contracts and is not invoked by this config-driven API.
+Exploration reads version-3 checkpoints. The LLM-guided phase-exploration and
+active-learning workflows keep their own contracts and run through their own commands.
 
-## Common advanced-workflow interface
+## Common workflow interface
 
 [`workflows.runner`](../src/matsim_agents/workflows/runner.py) is the one entry
 point for config-driven runs: it detects a config's kind, preflights it without

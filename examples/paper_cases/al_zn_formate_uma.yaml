@@ -2,9 +2,8 @@
 # Paper test case: Zn(HCOO)2 zinc-formate MOF — UMA surrogate variant
 #
 # Same system as al_zn_formate.yaml, but driven by the UMA universal foundation
-# model (fairchem) instead of HydraGNN. This demonstrates the seamless surrogate
-# switch: only the `mlip:` block changes; the MD, acquisition, DFT, and loop
-# blocks are identical in spirit.
+# model (fairchem). Only the `mlip:` block differs; the MD, acquisition, DFT,
+# and loop blocks follow the same structure.
 #
 # Per the collaborator email (Zekun Chen, 2026-06-10), a universal potential
 # such as UMA is expected to label hybrid organic-inorganic MOFs better than

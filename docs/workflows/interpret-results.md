@@ -65,7 +65,7 @@ for thresholds and selection semantics.
 
 ## Resume deliberately
 
-Read the [capability table](run-campaigns.md#advanced-workflow-catalog) first.
+Read the [capability table](run-campaigns.md#config-kinds) first.
 Unsupported restart operations fail explicitly. A fresh invocation is not a
 resume and may repeat work.
 

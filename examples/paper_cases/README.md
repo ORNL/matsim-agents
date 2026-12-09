@@ -103,7 +103,7 @@ python examples/paper_cases/singlepass.py --all --seeds-only
 python examples/paper_cases/singlepass.py --case lifepo4 \
   --mlip-config examples/paper_cases/al_lifepo4.yaml
 
-# 3) use UMA instead of HydraGNN:
+# 3) the same run with UMA:
 python examples/paper_cases/singlepass.py --case lifepo4 \
   --mlip-config examples/mlip/uma-s-1p1-omat.yaml
 

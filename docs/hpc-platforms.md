@@ -72,8 +72,8 @@ Highlights:
 - CPU companion build: [deployments/lux/setup/build-qe-cpu-lux.sh](../deployments/lux/setup/build-qe-cpu-lux.sh)
 - Launcher: [deployments/lux/launchers/run-pw-gpu-lux.sh](../deployments/lux/launchers/run-pw-gpu-lux.sh)
   (finds `pw.x` under `install-gpu/bin`, else the newest `release/*-gpu-*/bin`)
-- Python environment: `bash deployments/lux/setup/install.sh` builds `.venv` (HydraGNN only; no MACE
-  or UMA). The model source is the frozen HydraGNN commit `81d5b883` from
+- Python environment: `bash deployments/lux/setup/install.sh` builds the HydraGNN
+  `.venv`. The model source is the frozen HydraGNN commit `81d5b883` from
   [hydragnn-frozen-source.md](hydragnn-frozen-source.md), cloned to `HydraGNN-e4b-frozen-81d5b883`.
   The installer is self-contained: the whole recipe (conda env, ROCm PyTorch, ROCm PyG forks, mpi4py,
   ADIOS2, DDStore, DeepHyper, GPTL) is in that script and uses no HydraGNN installer. Versions:
