@@ -33,7 +33,9 @@ Writes into ``--out`` (which must not exist):
 
 Frames:
 - A frame is used only if the round manifest lists it with ``training: true``.
-- Every frame must carry the same ``qe_settings_sha256``, written by ``collect``. That
+- Every frame must carry the same ``qe_settings_sha256``, written by ``collect``, or the same
+  ``qe_physics_sha256`` (also written by the AL loop; ``--qe-config`` supplies it for older rounds, so labels
+  differing only in the SCF path, i.e. mixing or the iteration cap, are one method). That
   fingerprint is the method signature of the data and of the references, so one
   ``finetune_hydragnn_newhead --energy-labels formation`` run cannot mix QE protocols.
 - Frames with a k-point correction are refused: the protocol labels are used as computed.
@@ -111,8 +113,44 @@ def load_rounds(rounds) -> list:
     return out
 
 
-def method_signature(frames) -> str:
-    """The single QE settings fingerprint shared by all frames."""
+def method_signature(frames, qe_configs=()) -> str:
+    """The single QE method fingerprint shared by all frames.
+
+    Frames carrying ``qe_physics_sha256`` (collect, the AL loop) are compared on it; frames with only the older
+    ``qe_settings_sha256`` get their physics fingerprint from the ``qe_configs`` they were labelled with. Settings
+    that differ only in the SCF path (mixing, iteration cap) are one method; any other difference is refused.
+    """
+    from matsim_agents.backends.dft.config import QEBackendConfig
+    from matsim_agents.backends.dft.qe_fingerprint import (
+        qe_physics_fingerprint,
+        qe_settings_fingerprint,
+    )
+    from matsim_agents.core.yamlio import load_yaml_mapping
+
+    if not qe_configs and not any(a.info.get("qe_physics_sha256") for a in frames):
+        return _single_settings_signature(frames)
+    bridge = {}
+    for path in qe_configs:
+        cfg = QEBackendConfig(**load_yaml_mapping(path))
+        bridge[qe_settings_fingerprint(cfg)] = qe_physics_fingerprint(cfg)
+    physics, unresolved = set(), []
+    for a in frames:
+        sha = a.info.get("qe_physics_sha256") or bridge.get(a.info.get("qe_settings_sha256"))
+        if sha:
+            physics.add(sha)
+        else:
+            unresolved.append(a.info.get("frame_id"))
+    if unresolved:
+        raise ValueError(
+            f"{len(unresolved)} frames have no qe_physics_sha256 and their qe_settings_sha256 is in no "
+            f"--qe-config, e.g. {unresolved[:3]}"
+        )
+    if len(physics) != 1:
+        raise ValueError(f"frames use {len(physics)} QE physics fingerprints: {sorted(physics)}")
+    return physics.pop()
+
+
+def _single_settings_signature(frames) -> str:
     shas = {a.info.get("qe_settings_sha256") for a in frames}
     if None in shas or "" in shas:
         missing = [a.info.get("frame_id") for a in frames if not a.info.get("qe_settings_sha256")]
@@ -354,7 +392,7 @@ def build(args) -> int:
     if out.exists():
         raise SystemExit(f"{out} exists; choose a new directory")
     frames = load_rounds([(Path(lab), Path(man)) for lab, man in args.round])
-    signature = method_signature(frames)
+    signature = method_signature(frames, args.qe_config or ())
     held_out = set(args.validation_sets or ())
     unknown = held_out - {a.info["round_record"].get("set") for a in frames}
     if unknown:
@@ -415,6 +453,13 @@ def main(argv=None) -> int:
         "--moment-head",
         action="store_true",
         help="a moment-size-head dataset: the starting directions are part of the duplicate key",
+    )
+    b.add_argument(
+        "--qe-config",
+        action="append",
+        default=None,
+        help="YAML of a dft.qe block that labelled a round without qe_physics_sha256 (repeatable); "
+        "its physics fingerprint stands for that round's qe_settings_sha256",
     )
     b.add_argument("--out", required=True)
     args = ap.parse_args(argv)
