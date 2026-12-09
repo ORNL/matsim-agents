@@ -393,3 +393,10 @@ def neb_mlip(
     except (NebMlipError, ValueError, OSError) as exc:
         fail(str(exc))
     console.print(f"Wrote {summary} (exploratory, magnetic_verdict not_assessed)")
+    failed = [
+        t["label"]
+        for t in json.loads(Path(summary).read_text())["transitions"]
+        if t.get("state") == "failed"
+    ]
+    if failed:
+        fail(f"{len(failed)} transition(s) failed: {', '.join(failed)} (see {summary})")

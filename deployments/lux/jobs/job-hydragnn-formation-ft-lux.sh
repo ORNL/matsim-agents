@@ -226,7 +226,7 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
       --energy-labels formation --readout "${READOUT}" --strategy "${STRATEGY}" \
       --max-neighbours "${MAX_NEIGHBOURS}" \
       --head-activation "${HEAD_ACT}" --backbone-activation "${BACKBONE_ACT}" \
-      --gfm-logdir "${init}" --output-dir "${model}" \
+      --gfm-logdir "${init}" --output-dir "${model}" --checkpoint-name "${FT_CHECKPOINT_NAME:-ft_model.pk}" \
       --epochs "${EPOCHS}" --lr "${LR}" --batch-size "${BATCH}" --seed "${SEED}" \
       --stress-weight "${sw}" "${extra[@]}" >> "${OUT}/train-${name}.log" 2>&1 || return 1
   fi

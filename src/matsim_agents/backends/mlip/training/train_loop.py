@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import random
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -106,6 +107,8 @@ def train_keep_best(
     validation_history: list[float] = []
     learning_rate_history: list[float] = []
     start = 0
+    prior_wall_s = 0.0
+    t0 = time.perf_counter()
     ckpt = Path(checkpoint_path) if checkpoint_path else None
     key = dict(checkpoint_key or {}, epochs=epochs, n_train=n_train, n_val=n_val)
     if ckpt is not None and ckpt.is_file():
@@ -136,6 +139,9 @@ def train_keep_best(
         validation_history = list(saved.get("validation_history", []))
         learning_rate_history = list(saved.get("learning_rate_history", []))
         stop_reason = saved.get("stop_reason", stop_reason)
+        prior_wall_s = float(saved.get("wall_time_s", 0.0))
+        if report is not None:
+            report.extra["resumed_wall_time_s"] = prior_wall_s
         start = saved["next_epoch"]
         if stop_reason == "validation_loss_plateau":
             start = epochs  # killed after an early stop: do not train past it
@@ -235,6 +241,7 @@ def train_keep_best(
                     "validation_history": validation_history,
                     "learning_rate_history": learning_rate_history,
                     "stop_reason": stop_reason,
+                    "wall_time_s": prior_wall_s + time.perf_counter() - t0,
                 },
             )
         if stop_reason == "validation_loss_plateau":
