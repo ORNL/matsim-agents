@@ -102,6 +102,31 @@ def seeded_torch(seed: int, *stream: StreamKey, devices: Iterable[Any]) -> Itera
         yield
 
 
+def global_rng_state() -> dict:
+    """The global Python, NumPy and PyTorch generator states, for a training checkpoint."""
+    import torch
+
+    state = {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(),
+    }
+    if torch.cuda.is_available():
+        state["cuda"] = torch.cuda.get_rng_state_all()
+    return state
+
+
+def restore_global_rng_state(state: dict) -> None:
+    """Restore states from :func:`global_rng_state`: a resumed run continues the same streams."""
+    import torch
+
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"])
+    if "cuda" in state and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["cuda"])
+
+
 def seed_process(seed: int, *stream: StreamKey) -> None:
     """Seed the global Python, NumPy, and PyTorch generators of this process.
 
