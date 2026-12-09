@@ -10,8 +10,9 @@
 ##############################################################################
 """A fine-tune killed mid-run and resumed from its epoch checkpoint ends with the same weights."""
 
-import pytest
 from types import SimpleNamespace
+
+import pytest
 
 torch = pytest.importorskip("torch")
 
@@ -138,3 +139,82 @@ def test_validation_plateau_stops_early_and_records_trial_report():
     assert report.extra["epochs_completed"] == 3
     assert report.extra["stop_reason"] == "validation_loss_plateau"
     assert report.extra["validation_history"] == [1.0, 1.0, 1.0]
+
+
+def _plateau_run(tmp_path, **kw):
+    m, o, _ = _make()
+    va = _data(16, 1)
+    return (
+        m,
+        o,
+        dict(
+            train_loader=_data(64, 0),
+            val_loader=va,
+            checkpoint_path=tmp_path / "train-checkpoint.pt",
+            checkpoint_key={"run": 1},
+            early_stopping_patience=1,
+            min_delta=1e9,  # nothing counts as an improvement after epoch 1
+            **KW,
+            **kw,
+        ),
+    )
+
+
+def test_resume_after_an_early_stop_does_not_train_further(tmp_path):
+    m, o, kw = _plateau_run(tmp_path)
+    tr, va = kw.pop("train_loader"), kw.pop("val_loader")
+    r1 = SimpleNamespace(extra={})
+    tl.train_keep_best(m, tr, va, o, _loss, report=r1, **kw)
+    assert r1.extra["stop_reason"] == "validation_loss_plateau"
+    stopped = m.weight.detach().clone()
+    r2 = SimpleNamespace(extra={})
+    tl.train_keep_best(
+        m, tr, va, o, _loss, report=r2, **kw
+    )  # job killed before the checkpoint was removed
+    assert r2.extra["epochs_completed"] == r1.extra["epochs_completed"]
+    assert torch.equal(m.weight, stopped)
+
+
+def test_diverged_run_is_not_saved():
+    m, o, _ = _make()
+
+    def nan_loss(model, batch):
+        return _loss(model, batch) * float("nan")
+
+    with pytest.raises(RuntimeError, match="diverged"):
+        tl.train_keep_best(m, _data(64, 0), _data(16, 1), o, nan_loss, **KW)
+
+
+def test_older_checkpoint_format_is_refused_by_version(tmp_path):
+    ckpt = tmp_path / "train-checkpoint.pt"
+    torch.save({"version": 1, "key": {}}, ckpt)
+    m, o, s = _make()
+    with pytest.raises(ValueError, match="format version 1"):
+        tl.train_keep_best(
+            m, _data(64, 0), _data(16, 1), o, _loss, scheduler=s, checkpoint_path=ckpt, **KW
+        )
+
+
+def test_warmup_then_plateau_ramps_and_resumes():
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import _WarmupThenPlateau
+
+    def make():
+        p = torch.nn.Parameter(torch.zeros(1))
+        opt = torch.optim.SGD([p], lr=1.0)
+        plateau = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=0)
+        return opt, _WarmupThenPlateau(opt, 4, plateau)
+
+    opt, s = make()
+    lrs = [opt.param_groups[0]["lr"]]
+    for _ in range(4):
+        s.batch_step()
+        lrs.append(opt.param_groups[0]["lr"])
+    assert lrs == [0.25, 0.5, 0.75, 1.0, 1.0]
+    s.step(1.0)
+    s.step(1.0)
+    assert opt.param_groups[0]["lr"] == 0.5
+    opt2, s2 = make()
+    opt2.load_state_dict(opt.state_dict())
+    s2.load_state_dict(s.state_dict())
+    s2.step(1.0)
+    assert s2.steps == 4 and opt2.param_groups[0]["lr"] == 0.25

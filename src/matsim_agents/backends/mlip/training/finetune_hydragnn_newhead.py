@@ -696,6 +696,48 @@ def _warmup_cosine_scheduler(optimizer, steps_per_epoch: int, epochs: int, warmu
     return torch.optim.lr_scheduler.LambdaLR(optimizer, _lr_lambda)
 
 
+class _WarmupThenPlateau:
+    """Linear per-batch warmup over ``warmup_steps``, then ReduceLROnPlateau on validation."""
+
+    def __init__(self, optimizer, warmup_steps: int, plateau):
+        self.optimizer = optimizer
+        self.warmup_steps = max(int(warmup_steps), 0)
+        self.plateau = plateau
+        self.base_lrs = [g["lr"] for g in optimizer.param_groups]
+        self.steps = 0
+        self._set_warmup_lr()
+
+    def _set_warmup_lr(self) -> None:
+        if self.steps < self.warmup_steps:
+            f = (self.steps + 1) / self.warmup_steps
+            for g, lr in zip(self.optimizer.param_groups, self.base_lrs, strict=True):
+                g["lr"] = lr * f
+
+    def batch_step(self) -> None:
+        self.steps += 1
+        if self.steps < self.warmup_steps:
+            self._set_warmup_lr()
+        elif self.steps == self.warmup_steps:
+            for g, lr in zip(self.optimizer.param_groups, self.base_lrs, strict=True):
+                g["lr"] = lr
+
+    def step(self, metric) -> None:
+        if self.steps >= self.warmup_steps:
+            self.plateau.step(metric)
+
+    def state_dict(self) -> dict:
+        return {
+            "steps": self.steps,
+            "base_lrs": self.base_lrs,
+            "plateau": self.plateau.state_dict(),
+        }
+
+    def load_state_dict(self, state: dict) -> None:
+        self.steps = state["steps"]
+        self.base_lrs = state["base_lrs"]
+        self.plateau.load_state_dict(state["plateau"])
+
+
 def _save_single_head_logdir(
     model,
     output_dir: Path,
@@ -809,6 +851,8 @@ def finetune_hydragnn_newhead(
     """
     if early_stopping_patience is not None and early_stopping_patience < 1:
         raise ValueError("early_stopping_patience must be positive or None")
+    if not 0 <= warmup_frac < 1:
+        raise ValueError("warmup_frac must be in [0, 1)")
     if early_stopping_min_delta < 0:
         raise ValueError("early_stopping_min_delta must be non-negative")
     if not 0 < plateau_factor < 1:
@@ -1185,16 +1229,28 @@ def finetune_hydragnn_newhead(
 
     train_loader = DataLoader(train_graphs, batch_size=batch_size, shuffle=True)
     val_loader = DataLoader(val_graphs, batch_size=batch_size) if val_graphs else None
-    if val_loader is None:
-        raise ValueError("plateau scheduling and early stopping require held-out validation data")
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer,
-        mode="min",
-        factor=plateau_factor,
-        patience=plateau_patience,
-        threshold=early_stopping_min_delta,
-        threshold_mode="abs",
-    )
+    # Without held-out data there is nothing to step a plateau on: warmup + cosine, no early stop.
+    on_validation = val_loader is not None
+    if on_validation:
+        warmup_steps = int(len(train_loader) * epochs * warmup_frac) if warmup_frac > 0 else 0
+        scheduler = _WarmupThenPlateau(
+            optimizer,
+            warmup_steps,
+            torch.optim.lr_scheduler.ReduceLROnPlateau(
+                optimizer,
+                mode="min",
+                factor=plateau_factor,
+                patience=plateau_patience,
+                threshold=early_stopping_min_delta,
+                threshold_mode="abs",
+            ),
+        )
+    else:
+        scheduler = _warmup_cosine_scheduler(optimizer, len(train_loader), epochs, warmup_frac)
+        if early_stopping_patience is not None:
+            log.warning(
+                "No validation data: early stopping is off and the LR follows warmup + cosine"
+            )
     # Re-running the same command after a wall-time kill resumes from here; a checkpoint written
     # for any other input file or setting is refused (the key is the full effective configuration).
     train_ckpt = output_dir / TRAIN_CHECKPOINT
@@ -1264,8 +1320,8 @@ def finetune_hydragnn_newhead(
             grad_clip=grad_clip,
             checkpoint_path=train_ckpt,
             checkpoint_key=ckpt_key,
-            scheduler_step_on_validation=True,
-            early_stopping_patience=early_stopping_patience,
+            scheduler_step_on_validation=on_validation,
+            early_stopping_patience=early_stopping_patience if on_validation else None,
             min_delta=early_stopping_min_delta,
             report=report,
         )
@@ -1438,7 +1494,8 @@ def main(argv: list[str] | None = None) -> int:
         "--early-stopping-patience",
         type=int,
         default=12,
-        help="Stop after this many epochs without a meaningful validation-loss improvement.",
+        help="Stop after this many epochs without a meaningful validation-loss improvement "
+        "(0: never stop early).",
     )
     parser.add_argument(
         "--early-stopping-min-delta",
@@ -1525,7 +1582,7 @@ def main(argv: list[str] | None = None) -> int:
         supplement_datasets=args.supplement_dataset,
         supplement_offsets=args.supplement_offsets,
         supplement_repeat=args.supplement_repeat,
-        early_stopping_patience=args.early_stopping_patience,
+        early_stopping_patience=args.early_stopping_patience or None,
         early_stopping_min_delta=args.early_stopping_min_delta,
         plateau_factor=args.plateau_factor,
         plateau_patience=args.plateau_patience,

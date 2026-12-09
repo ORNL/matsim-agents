@@ -45,7 +45,9 @@
 # FT_EVAL_CRYSTALS (default FT_DATA/eval-crystals.txt), FT_EVAL_ARGS (extra mlip_physics_eval
 # arguments), FT_EVAL_INIT=1 (evaluate FT_INIT too, as the baseline), FT_DRY_RUN=1 (one forward
 # and loss per variant, no evaluation: checks data, moments and model before a long run).
-# FT_ENERGY_WEIGHT / FT_FORCE_WEIGHT / FT_WARMUP_FRAC: passed to the trainer only when set (unset = trainer default).
+# FT_ENERGY_WEIGHT / FT_FORCE_WEIGHT / FT_WARMUP_FRAC / FT_EARLY_STOPPING_PATIENCE (0: off) /
+# FT_EARLY_STOPPING_MIN_DELTA / FT_PLATEAU_FACTOR / FT_PLATEAU_PATIENCE: passed to the trainer only
+# when set (unset = trainer default: warmup then ReduceLROnPlateau, early stop after 12 flat epochs).
 # FT_SKIP_EVAL=1: no per-variant physics evaluation (packed HPO or ensemble runs qualify the chosen model later).
 # Restart: every variant keeps an epoch checkpoint (MODEL/train-checkpoint.pt). Re-submitting the same command resumes
 # interrupted variants and skips finished ones. FT_REQUEUE=N (default 0): when Slurm warns 5 min before the wall time,
@@ -58,7 +60,7 @@
 # The magnetic thresholds (benchmarks/refractory_physics/gate-magnetic.yaml) apply to magnetic
 # variants and gate.yaml to the others; both against pbe.yaml. Results go to
 # FT_OUT/eval-<name>/ (physics-eval.json, qualification.json).
-# The trainer saves only at the end: size the epochs to the wall time.
+# FT_EPOCHS is a ceiling: the trainer stops early once the validation loss is flat.
 # =============================================================================
 set -euo pipefail
 REPO="${PROJECT_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
@@ -199,6 +201,10 @@ variant() {  # variant NAME STRESS_WEIGHT MAGNETIC
   [[ -n "${FT_ENERGY_WEIGHT:-}" ]] && extra+=(--energy-weight "${FT_ENERGY_WEIGHT}")
   [[ -n "${FT_FORCE_WEIGHT:-}" ]] && extra+=(--force-weight "${FT_FORCE_WEIGHT}")
   [[ -n "${FT_WARMUP_FRAC:-}" ]] && extra+=(--warmup-frac "${FT_WARMUP_FRAC}")
+  [[ -n "${FT_EARLY_STOPPING_PATIENCE:-}" ]] && extra+=(--early-stopping-patience "${FT_EARLY_STOPPING_PATIENCE}")
+  [[ -n "${FT_EARLY_STOPPING_MIN_DELTA:-}" ]] && extra+=(--early-stopping-min-delta "${FT_EARLY_STOPPING_MIN_DELTA}")
+  [[ -n "${FT_PLATEAU_FACTOR:-}" ]] && extra+=(--plateau-factor "${FT_PLATEAU_FACTOR}")
+  [[ -n "${FT_PLATEAU_PATIENCE:-}" ]] && extra+=(--plateau-patience "${FT_PLATEAU_PATIENCE}")
   [[ -f "${DATA}/validation.extxyz" ]] && extra+=(--validation-dataset "${DATA}/validation.extxyz")
   if [[ "${mag}" != 0 ]]; then
     read -r -a elements <<< "${MAG_ELEMENTS}"
