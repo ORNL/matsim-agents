@@ -80,3 +80,30 @@ def test_merge_rejects_mismatched_histories():
     bad["provenance"]["particles"] = 99
     with pytest.raises(ValueError):
         merge_mod.merge([_doc(1, [1.0, 1.0], [0.1, 0.1]), bad])
+
+
+def _run_module():
+    pytest.importorskip("openmc")
+    return _load("run_demo_sector")
+
+
+def test_armour_defaults_to_pure_tungsten_and_validates_an_alloy():
+    run = _run_module()
+    assert run.armour_composition(None) == {"W": 1.0}
+    alloy = run.armour_composition(
+        '{"W": 0.625, "Ta": 0.125, "Cr": 0.0625, "V": 0.09375, "Hf": 0.03125, "Mo": 0.0625}'
+    )
+    assert alloy["Ta"] == 0.125
+    for bad in ('{"W": 0.5}', '{"W": 1.2, "Ta": -0.2}', "{}"):
+        with pytest.raises(ValueError):
+            run.armour_composition(bad)
+
+
+def test_nrt_dpa_rate_uses_the_composition_weighted_threshold():
+    run = _run_module()
+    # 0.8 x 1e6 eV/s / (2 x 90 eV) over 1e3 atoms.
+    assert run.nrt_dpa_rate(1e6, 1e3, {"W": 1.0}) == pytest.approx(0.8 * 1e6 / 180.0 / 1e3)
+    half = run.nrt_dpa_rate(1e6, 1e3, {"W": 0.5, "Cr": 0.5})
+    assert half == pytest.approx(0.8 * 1e6 / (2 * 65.0) / 1e3)
+    with pytest.raises(ValueError):
+        run.nrt_dpa_rate(1e6, 1e3, {"Xx": 1.0})
