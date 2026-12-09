@@ -63,6 +63,18 @@ Outputs: `neutron-spectrum.json` (schema of the engine's `external openmc spectr
 5. Production: `deployments/lux/jobs/job-demo-sector-transport-lux.sh` (array of seeds), then
    `scripts/neutronics/merge_spectra.py`.
 
+### Armour composition and damage
+
+- `--armour-composition '{"W": 0.625, "Ta": 0.125, ...}'` (atom fractions, sum 1) and `--armour-density`
+  (g/cm³, default 19.3) replace the pure-W armour. The default is unchanged.
+- A `damage-energy` tally on the armour gives the damage energy rate (eV/s). The NRT dpa rate is
+  0.8 × E_damage / (2 × Ed) / N_atoms, with Ed the atom-fraction-weighted displacement threshold (ASTM E521 /
+  Konobeyev 2017: W, Ta, Re, Os 90; Hf 61; Mo 60; Cr, V 40 eV). Outputs: `armour_damage_energy_eV_per_s`,
+  `armour_nrt_dpa_per_s` and `armour_nrt_dpa_per_fpy` in `transport-summary.json`. arc-dpa and cascade
+  survival are not applied here.
+- 2000 × 5 test: pure W 2.1 NRT dpa/FPY; W62.5Ta12.5Cr6.25V9.4Hf3.1Mo6.25 at 16.5 g/cm³ 3.4 NRT dpa/FPY
+  (lower Ed of Cr and V); TBR 1.43 in both.
+
 ### DAGMC pitfalls found and fixed
 
 - gmsh segfaults on BSpline surfaces: the shells use polygon wires.

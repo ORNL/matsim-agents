@@ -18,6 +18,7 @@
 #   <cad-dagmc>/bin/python -I scripts/neutronics/build_demo_sector.py --out <DEMO_GEOMETRY>
 #
 #   DEMO_GEOMETRY=<dir with dagmc.h5m> DEMO_OUT=<new dir> [DEMO_PARTICLES=20000] [DEMO_BATCHES=50] \
+#     [DEMO_ARMOUR_COMPOSITION='{"W": 0.9, "Ta": 0.1}'] [DEMO_ARMOUR_DENSITY=19.3] \
 #     sbatch -A <account> deployments/lux/jobs/job-demo-sector-transport-lux.sh
 # =============================================================================
 set -euo pipefail
@@ -27,6 +28,9 @@ OPENMC_ENV="${OPENMC_DAGMC_ENV:-${REPO}/.hpc-build/lux/openmc-dagmc}"
 # shellcheck disable=SC1091
 source "${OPENMC_ENV}/activate.sh"
 export OPENMC_CROSS_SECTIONS OPENMC_CHAIN_FILE
+ARMOUR=()
+[[ -n "${DEMO_ARMOUR_COMPOSITION:-}" ]] && ARMOUR+=(--armour-composition "${DEMO_ARMOUR_COMPOSITION}")
+[[ -n "${DEMO_ARMOUR_DENSITY:-}" ]] && ARMOUR+=(--armour-density "${DEMO_ARMOUR_DENSITY}")
 python -I "${REPO}/scripts/neutronics/run_demo_sector.py" --geometry "${DEMO_GEOMETRY}" \
     --out "${DEMO_OUT}/seed-${SLURM_ARRAY_TASK_ID}" --seed "${SLURM_ARRAY_TASK_ID}" \
-    --particles "${DEMO_PARTICLES:-20000}" --batches "${DEMO_BATCHES:-50}"
+    --particles "${DEMO_PARTICLES:-20000}" --batches "${DEMO_BATCHES:-50}" "${ARMOUR[@]}"
