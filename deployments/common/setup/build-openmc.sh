@@ -71,7 +71,7 @@ fi
 # 2. Python package. --no-deps keeps the environment's numpy/scipy; the explicit list is the
 #    runtime dependency set from OpenMC's pyproject.toml.
 python -m pip install --quiet numpy h5py scipy matplotlib pandas lxml uncertainties \
-    setuptools endf ipython
+    setuptools endf ipython pydantic   # pydantic: campaign scripts validate inventories with the engine models
 python -m pip install --quiet --no-deps "${SRC}"
 
 # 3. C++ library (libopenmc.so), serial: no MPI, no OpenMP, no libMesh; DAGMC only on request.
