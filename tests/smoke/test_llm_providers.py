@@ -169,10 +169,12 @@ class TestGetChatModelInstantiation:
         response = MagicMock()
         response.choices[0].message.content = "local response"
         client = MagicMock()
+        client.__enter__.return_value = client
         client.chat.completions.create.return_value = response
         with patch("openai.OpenAI", return_value=client) as openai_client:
             result = ChatVLLM(model="test-model").invoke([HumanMessage(content="hello")])
 
+        client.__exit__.assert_called_once()
         openai_client.assert_called_once_with(
             base_url="http://localhost:8000/v1",
             api_key="EMPTY",
@@ -188,6 +190,7 @@ class TestGetChatModelInstantiation:
         response = MagicMock()
         response.choices[0].message.content = "gateway response"
         client = MagicMock()
+        client.__enter__.return_value = client
         raw_response = MagicMock()
         raw_response.parse.return_value = response
         raw_response.headers = {"x-amsc-mag-applied": "provider=openai"}
@@ -200,6 +203,7 @@ class TestGetChatModelInstantiation:
             )
             result = model.invoke([HumanMessage(content="hello")])
 
+        client.__exit__.assert_called_once()
         assert isinstance(model, ChatMAG)
         openai_client.assert_called_once_with(
             base_url="https://mag.genesis.americansciencecloud.org/v1",

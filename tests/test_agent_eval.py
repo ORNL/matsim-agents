@@ -424,12 +424,14 @@ def test_vllm_requests_carry_the_decoding_controls():
     from matsim_agents.backends.llm.provider import get_chat_model
 
     client = MagicMock()
+    client.__enter__.return_value = client
     client.chat.completions.create.return_value.choices[0].message.content = "ok"
     model = get_chat_model(
         provider="vllm", model="m", max_tokens=300, temperature=0.2, top_p=0.5, seed=7
     )
     with patch("openai.OpenAI", return_value=client):
         model.invoke([HumanMessage(content="hi")])
+    client.__exit__.assert_called_once()
     sent = client.chat.completions.create.call_args.kwargs
     assert (sent["temperature"], sent["top_p"], sent["seed"]) == (0.2, 0.5, 7)
     assert sent["max_completion_tokens"] == 300

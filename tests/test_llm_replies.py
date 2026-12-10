@@ -64,9 +64,11 @@ def _completion(content, *, reasoning=None, finish="stop", usage=(12, 34)):
 )
 def test_vllm_replies_carry_reasoning_finish_reason_and_usage(completion, answer, reasoning):
     client = MagicMock()
+    client.__enter__.return_value = client
     client.chat.completions.create.return_value = completion
     with patch("openai.OpenAI", return_value=client):
         reply = invoke_model(ChatVLLM(model="m"), [HumanMessage(content="q")])
+    client.__exit__.assert_called_once()
     assert (reply.text, reply.reasoning) == (answer, reasoning)
     assert reply.finish_reason == completion.choices[0].finish_reason
     assert reply.truncated is (reply.finish_reason == "length")
