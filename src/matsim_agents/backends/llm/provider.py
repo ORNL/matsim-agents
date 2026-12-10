@@ -125,21 +125,22 @@ class ChatVLLM(BaseChatModel):
         }
         if self.default_headers:
             client_kwargs["default_headers"] = self.default_headers
-        client = openai.OpenAI(**client_kwargs)
-        create = (
-            client.chat.completions.with_raw_response.create
-            if self.capture_response_headers
-            else client.chat.completions.create
-        )
-        raw_response = create(
-            model=self.model,
-            messages=self._convert_messages(messages),
-            temperature=self.temperature,
-            max_completion_tokens=self.max_completion_tokens,
-            stop=stop,
-            **{**self._sampling(), **kwargs},
-        )
-        response = raw_response.parse() if self.capture_response_headers else raw_response
+        # A fresh client is opened per call; close it so its connection isn't leaked.
+        with openai.OpenAI(**client_kwargs) as client:
+            create = (
+                client.chat.completions.with_raw_response.create
+                if self.capture_response_headers
+                else client.chat.completions.create
+            )
+            raw_response = create(
+                model=self.model,
+                messages=self._convert_messages(messages),
+                temperature=self.temperature,
+                max_completion_tokens=self.max_completion_tokens,
+                stop=stop,
+                **{**self._sampling(), **kwargs},
+            )
+            response = raw_response.parse() if self.capture_response_headers else raw_response
         choice = response.choices[0]
         # With a reasoning parser vLLM returns the reasoning separately
         # (`reasoning`, formerly `reasoning_content`); without one it precedes
@@ -204,26 +205,27 @@ class ChatVLLM(BaseChatModel):
         }
         if self.default_headers:
             client_kwargs["default_headers"] = self.default_headers
-        client = openai.OpenAI(**client_kwargs)
-        create = (
-            client.chat.completions.with_raw_response.create
-            if self.capture_response_headers
-            else client.chat.completions.create
-        )
-        raw_stream = create(
-            model=self.model,
-            messages=self._convert_messages(messages),
-            temperature=self.temperature,
-            max_completion_tokens=self.max_completion_tokens,
-            stop=stop,
-            stream=True,
-            **{**self._sampling(), **kwargs},
-        )
-        stream = raw_stream.parse() if self.capture_response_headers else raw_stream
-        for chunk in stream:
-            delta = chunk.choices[0].delta.content or ""
-            if delta:
-                yield ChatGenerationChunk(message=AIMessageChunk(content=delta))
+        # A fresh client is opened per call; close it so its connection isn't leaked.
+        with openai.OpenAI(**client_kwargs) as client:
+            create = (
+                client.chat.completions.with_raw_response.create
+                if self.capture_response_headers
+                else client.chat.completions.create
+            )
+            raw_stream = create(
+                model=self.model,
+                messages=self._convert_messages(messages),
+                temperature=self.temperature,
+                max_completion_tokens=self.max_completion_tokens,
+                stop=stop,
+                stream=True,
+                **{**self._sampling(), **kwargs},
+            )
+            stream = raw_stream.parse() if self.capture_response_headers else raw_stream
+            for chunk in stream:
+                delta = chunk.choices[0].delta.content or ""
+                if delta:
+                    yield ChatGenerationChunk(message=AIMessageChunk(content=delta))
 
 
 class ChatMAG(ChatVLLM):
