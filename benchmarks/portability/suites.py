@@ -138,6 +138,10 @@ def active_learning_loop_contract(structure: Path, output: Path) -> dict[str, An
     candidates = [
         Candidate(f"candidate-{index}", atoms.copy(), str(structure), index) for index in range(4)
     ]
+    # Labels are stamped with a hash of the pseudopotential directory, so it must exist.
+    pseudo_dir = output / "pseudo"
+    pseudo_dir.mkdir(parents=True, exist_ok=True)
+    (pseudo_dir / "Si.synthetic.UPF").write_text("synthetic pseudopotential")
 
     def fake_batch(specs, backend, pool, on_complete):
         results = []
@@ -179,7 +183,7 @@ def active_learning_loop_contract(structure: Path, output: Path) -> dict[str, An
                 "qe": {
                     "pw_bin": "/portability/pw.x",
                     "pw_wrapper": "/portability/qe-wrapper.sh",
-                    "pseudo_dir": "/portability/pseudo",
+                    "pseudo_dir": str(pseudo_dir),
                 },
             },
             "trainer": {"enabled": False},
