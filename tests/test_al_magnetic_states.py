@@ -181,7 +181,11 @@ def test_states_of_one_geometry_share_its_trajectory_and_split_partition(tmp_pat
         SimpleNamespace(atoms=c.atoms.copy(), source_work_dir=str(tmp_path / c.candidate_id))
         for c in selected
     ]
-    cfg = SimpleNamespace(loop=SimpleNamespace(out_dir=tmp_path), md=None)
+    cfg = SimpleNamespace(
+        loop=SimpleNamespace(out_dir=tmp_path),
+        md=None,
+        dft=SimpleNamespace(backend="mock", qe=None),
+    )
     _record_provenance(cfg, frames, selected, 0)
 
     by_parent = {}
@@ -243,7 +247,11 @@ def test_labels_record_whether_dft_kept_the_requested_state(
         )
         for c in selected
     ]
-    cfg = SimpleNamespace(loop=SimpleNamespace(out_dir=tmp_path), md=None)
+    cfg = SimpleNamespace(
+        loop=SimpleNamespace(out_dir=tmp_path),
+        md=None,
+        dft=SimpleNamespace(backend="mock", qe=None),
+    )
     with caplog.at_level("WARNING"):
         _record_provenance(cfg, frames, selected, 0)
     got = {
@@ -280,7 +288,11 @@ def test_label_without_dft_moments_is_indeterminate(tmp_path):
         source_work_dir=str(tmp_path / selected[0].candidate_id),
         magmoms_muB=None,
     )
-    cfg = SimpleNamespace(loop=SimpleNamespace(out_dir=tmp_path), md=None)
+    cfg = SimpleNamespace(
+        loop=SimpleNamespace(out_dir=tmp_path),
+        md=None,
+        dft=SimpleNamespace(backend="mock", qe=None),
+    )
     _record_provenance(cfg, [frame], selected, 0)
     assert frame.atoms.info["magnetic_state_relation"] == "indeterminate"
 

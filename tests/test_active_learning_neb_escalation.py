@@ -185,7 +185,11 @@ def test_neb_image_labels_are_marked_single_points_not_a_dft_mep(tmp_path):
         provenance={"transition_id": "t1", "label_is_dft_mep": True},
     )
     frame = SimpleNamespace(atoms=image.copy(), source_work_dir=str(tmp_path / "img-1"))
-    cfg = SimpleNamespace(loop=SimpleNamespace(out_dir=tmp_path), md=None)
+    cfg = SimpleNamespace(
+        loop=SimpleNamespace(out_dir=tmp_path),
+        md=None,
+        dft=SimpleNamespace(backend="mock", qe=None),
+    )
 
     _record_provenance(cfg, [frame], [candidate], 0)
 
