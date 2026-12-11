@@ -327,6 +327,7 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
     from matsim_agents.backends.mlip.hydragnn_energy import restore_hydragnn_total_energy
 
     config_path = logdir / "config.json"
+    # CXXABI error here: torch_scatter was built by a newer GCC; put its lib64 on LD_LIBRARY_PATH.
     from hydragnn.models.create import create_model_config
     from hydragnn.train.train_validate_test import resolve_precision
 
