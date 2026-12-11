@@ -54,6 +54,7 @@ module load rocm/7.14.0 gcc/14.4.0 miniforge3/26.3.2-3
 source activate "${VENV}"
 set -eu
 cd "${REPO}"
+export PYTHONPATH="${REPO}/src${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONUNBUFFERED=1 PYTHONNOUSERSITE=1
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ftp_proxy FTP_PROXY all_proxy ALL_PROXY
 export no_proxy='*' NO_PROXY='*'
