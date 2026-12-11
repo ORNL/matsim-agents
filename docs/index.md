@@ -80,6 +80,8 @@ the framework.
   allow-list, per-calculation `workload.json` and `outcome.json`, resource-limit variables
 - [Preparing QE calculations from a launcher](dft-prepare.md): `dft prepare campaign|kconv`, the
   JSON manifest of prepared calculations, and the per-site override overlay
+- [Reporting to a campaign monitor](campaign-monitor.md): `MATSIM_MONITOR_URL` and the run,
+  agent-step and phase events sent to it
 - [HPC task coordination](hpc-task-coordination.md) and
   [Aurora task-board read check](aurora-task-board-check.md)
 
