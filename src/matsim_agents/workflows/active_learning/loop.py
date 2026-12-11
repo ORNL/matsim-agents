@@ -54,6 +54,7 @@ from matsim_agents.backends.mlip.config import MLIPConfig
 from matsim_agents.backends.mlip.pool import (
     driver_on_mlip_device,
 )
+from matsim_agents.core import monitor
 from matsim_agents.core.seeding import stream_seed
 from matsim_agents.execution.placement import Placement
 from matsim_agents.workflows.active_learning.campaign_init import (
@@ -279,9 +280,11 @@ def _run_iterations(
         it_dir = _iter_dir(root, i)
         it_dir.mkdir(parents=True, exist_ok=True)
         state = IterationState(iteration=i)
+        phases = monitor.PhaseSequence(iteration=i)
         t_iter0 = time.time()
 
         try:
+            phases.enter("sampling")
             # --- 1. Build calculator(s) for this iteration --------------------
             t0 = time.time()
             enable_drop = cfg.acquisition.strategy in {"mc_dropout", "ensemble_then_dropout"}
@@ -333,6 +336,7 @@ def _run_iterations(
                 break
 
             # --- 3. Score & select --------------------------------------------
+            phases.enter("acquisition")
             selected = _select_for_labelling(
                 cfg,
                 candidates,
@@ -407,6 +411,7 @@ def _run_iterations(
             )
 
             # --- 4. DFT labelling (VASP or QE) --------------------------------
+            phases.enter("dft")
             results, backend = _label_with_dft(
                 cfg, selected, it_dir, i, state, placement, attempt_budget=attempt_budget
             )
@@ -423,6 +428,7 @@ def _run_iterations(
                 )
 
             # --- 5. Append to dataset -----------------------------------------
+            phases.enter("append_dataset")
             labelled_elements, method_signature, n_appended = _append_labelled_frames(
                 cfg,
                 results,
@@ -437,6 +443,7 @@ def _run_iterations(
             # --- 6. (Optional) retrain the surrogate --------------------------
             if comparison_enabled:
                 _check_reference_method(cfg, labelled_elements, backend, method_signature)
+            phases.enter("retrain")
             t0 = time.time()
             if cfg.trainer.enabled and state.accuracy_triggered is False:
                 state.training_status = "not_triggered"
@@ -491,6 +498,7 @@ def _run_iterations(
             _write_state(it_dir, state)
             raise
         finally:
+            phases.close("error" if state.status == "failed" else "ok")
             state.timings_sec["total"] = time.time() - t_iter0
             if state.status == "complete" and iteration_assessor is not None:
                 try:

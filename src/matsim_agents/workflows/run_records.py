@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from matsim_agents.core import monitor
 from matsim_agents.core.contracts import EvidenceLevel, ProvenanceRecord
 from matsim_agents.core.hashing import sha256_file
 from matsim_agents.execution.run_directory import ScientificRunDirectory
@@ -82,6 +83,14 @@ def start_run(
 
 def write_record(run: ScientificRunDirectory, record: RunRecord) -> None:
     run.write_json(RECORD_FILE, record)
+    monitor.emit(
+        "run.state",
+        run_id=record.run_id,
+        run_kind=record.kind,
+        state=record.state,
+        blockers=len(record.blockers),
+        failed=record.failure_reason is not None,
+    )
     lines = [
         f"# {record.kind} run {record.run_id}",
         "",
