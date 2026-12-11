@@ -7,7 +7,7 @@ must not import from this tree; platform selection belongs at deployment time.
 - `frontier/`: OLCF Frontier (Slurm)
 - `aurora/`: ALCF Aurora (PBS Pro)
 - `perlmutter/`: NERSC Perlmutter (Slurm)
-- `lux/`: OLCF Lux (Slurm; QE GPU and CPU build recipes and GPU launcher only)
+- `lux/`: OLCF Lux (Slurm; QE GPU and CPU builds and launcher, open-model downloads, local vLLM serving)
 
 ## One-command Python installation
 

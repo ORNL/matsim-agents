@@ -7,7 +7,7 @@
 #     --output "$RUN_DIR/llm-servers" -- bash deployments/common/run-llm-check.sh
 set -euo pipefail
 
-: "${FACILITY:?set FACILITY (perlmutter, frontier, or aurora)}"
+: "${FACILITY:?set FACILITY (perlmutter, frontier, aurora, or lux)}"
 : "${RUN_DIR:?set RUN_DIR}"
 : "${MATSIM_LLM_ENDPOINTS:?run under matsim-agents resources serve}"
 REPO="${PROJECT_ROOT:?export PROJECT_ROOT}"

@@ -22,7 +22,7 @@ MANIFESTS = (
 )
 DOWNLOADERS = tuple(
     ROOT / "deployments" / facility / "download" / script
-    for facility in ("frontier", "aurora", "perlmutter")
+    for facility in ("frontier", "aurora", "perlmutter", "lux")
     for script in (
         "download-models-" + facility + ".sh",
         "download-open-models-" + facility + ".sh",
