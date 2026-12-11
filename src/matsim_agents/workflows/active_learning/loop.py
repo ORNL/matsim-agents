@@ -497,6 +497,9 @@ def _run_iterations(
             log.exception("Iteration %d failed", i)
             _write_state(it_dir, state)
             raise
+        except BaseException:
+            phases.close("error")
+            raise
         finally:
             phases.close("error" if state.status == "failed" else "ok")
             state.timings_sec["total"] = time.time() - t_iter0

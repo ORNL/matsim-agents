@@ -11,8 +11,10 @@ started and nothing changes.
 | `MATSIM_MONITOR_STAGE` | Stage id of the launcher, copied into every event. |
 | `MATSIM_MONITOR_TOKEN` | Sent as `X-Campaign-Token` when the monitor requires one. |
 
-Events are queued and posted in batches from a daemon thread with a 5 s timeout. An unreachable
-monitor is logged once and its events are dropped; it never delays or fails a run.
+Events are queued and posted from one daemon thread in requests of at most 1 MiB, each with a 5 s
+timeout. An unreachable monitor is logged once and its events are dropped; it never fails a run, and
+the only wait is the flush at exit, bounded at 5 s in total. A request the monitor refuses (4xx) is
+dropped so that later events still go out. A forked child process reports through its own thread.
 
 ## What is reported
 

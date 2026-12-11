@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TypedDict
 
@@ -173,3 +175,122 @@ def test_graph_nodes_are_reported_as_agent_steps(received):
         ("agent.step.start", "executor", None),
         ("agent.step.end", "executor", "error"),
     ]
+
+
+def _serve(monkeypatch, handler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv(monitor.MONITOR_URL_ENV, f"http://127.0.0.1:{server.server_port}")
+    return server
+
+
+def test_flush_wait_is_bounded_when_the_monitor_stalls(monkeypatch):
+    class Stalls(BaseHTTPRequestHandler):
+        def do_POST(self):
+            time.sleep(3)
+
+        def log_message(self, *args):
+            pass
+
+    server = _serve(monkeypatch, Stalls)
+    monitor.emit("run.state", state="running")
+    started = time.monotonic()
+    assert monitor.flush(timeout=0.5) is False
+    assert time.monotonic() - started < 1.5
+    server.shutdown()
+
+
+def test_backlog_is_sent_in_size_bounded_requests(received, monkeypatch):
+    monkeypatch.setattr(monitor, "_MAX_BODY_BYTES", 4000)
+    sizes: list[int] = []
+    post = monitor._Reporter._post
+    monkeypatch.setattr(
+        monitor._Reporter,
+        "_post",
+        lambda self, body: (sizes.append(len(body)), post(self, body))[1],
+    )
+    for index in range(40):
+        monitor.emit("agent.reasoning", text="x" * 500, index=index)
+    monitor.emit("agent.reasoning", text="y" * 5000)
+    monitor.emit("run.state", state="complete")
+    assert monitor.flush()
+    assert len(sizes) > 1 and max(sizes) <= 4000
+    assert [e["data"]["index"] for e in received.events if "index" in e["data"]] == list(range(40))
+    assert received.events[-1]["kind"] == "run.state"
+    assert not any(e["data"].get("text", "").startswith("y") for e in received.events)
+
+
+def test_refused_batch_does_not_block_later_events(monkeypatch):
+    seen: list[str] = []
+
+    class RefusesFirst(BaseHTTPRequestHandler):
+        def do_POST(self):
+            events = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.extend(e["kind"] for e in events)
+            self.send_response(413 if len(seen) == len(events) else 200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = _serve(monkeypatch, RefusesFirst)
+    monitor.emit("first")
+    monitor.flush()
+    monitor.emit("second")
+    assert monitor.flush() is True
+    assert seen == ["first", "second"]
+    server.shutdown()
+
+
+def test_truncated_response_does_not_stop_reporting(monkeypatch):
+    posts: list[int] = []
+
+    class Truncates(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            posts.append(1)
+            self.send_response(200)
+            self.send_header("Content-Length", "100" if len(posts) == 1 else "0")
+            self.end_headers()
+            self.wfile.write(b"short" if len(posts) == 1 else b"")
+
+        def log_message(self, *args):
+            pass
+
+    server = _serve(monkeypatch, Truncates)
+    monitor.emit("first")
+    assert monitor.flush() is False
+    monitor.emit("second")
+    assert monitor.flush() is True
+    assert any(t.name == "matsim-monitor" and t.is_alive() for t in threading.enumerate())
+    server.shutdown()
+
+
+def test_interrupted_phase_is_reported_as_error(received):
+    phases = monitor.PhaseSequence(iteration=0)
+    with pytest.raises(KeyboardInterrupt):
+        try:
+            phases.enter("dft")
+            raise KeyboardInterrupt
+        except Exception:  # noqa: BLE001
+            pass
+        except BaseException:
+            phases.close("error")
+            raise
+        finally:
+            phases.close("ok")
+    assert _kinds(received)[-1] == ("workflow.phase.end", "dft")
+    assert received.events[-1]["data"]["status"] == "error"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.filterwarnings("ignore:This process:DeprecationWarning")
+def test_forked_child_reports_through_its_own_sender(received):
+    monitor.emit("parent")
+    assert monitor.flush()
+    pid = os.fork()
+    if pid == 0:
+        monitor.emit("child")
+        os._exit(0 if monitor.flush() else 1)
+    assert os.waitpid(pid, 0)[1] == 0
+    assert [e["kind"] for e in received.events] == ["parent", "child"]
