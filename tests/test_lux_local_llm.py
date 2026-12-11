@@ -137,8 +137,12 @@ def test_lux_vllm_smoke_test_serves_a_local_model_offline() -> None:
     [
         ("391", True),
         ("So, 17 multiplied by 23 equals 391.", True),
+        ("+391", True),
         ("1391", False),
         ("3910", False),
+        ("-391", False),
+        ("0.391", False),
+        ("391.5", False),
         ("17*23 = 391, not 400", False),
         ("", False),
     ],
@@ -168,6 +172,9 @@ def test_lux_llm_check_layout_uses_the_lux_preset_and_launcher() -> None:
     assert "FACILITY=lux" in job
     assert "unset MATSIM_RUN_PORTABILITY" in job
     assert "deployments/lux/resources/llm-check.yaml" in job
+    # A pinned worktree has no .venv: the client env comes from MATSIM_PY, as in the other Lux jobs.
+    assert 'PY="${MATSIM_PY:-${REPO}/.venv/bin/python}"' in job
+    assert 'source activate "${VENV}"' in job and 'export PATH="${VENV}/bin:${PATH}"' in job
 
 
 def _run_launcher(tmp_path: Path, **env: str) -> list[str]:

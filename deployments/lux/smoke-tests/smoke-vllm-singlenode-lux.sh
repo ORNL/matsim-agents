@@ -92,9 +92,9 @@ import json, re, sys
 reply = json.load(open(sys.argv[1]))
 text = reply["choices"][0]["message"]["content"] or ""
 print("reply:", text.strip()[-200:])
-# Models often answer in a sentence; the final whole number must be 391 (1391 or 3910 fail).
-numbers = re.findall(r"\d+", text)
-sys.exit(0 if numbers and numbers[-1] == "391" else 1)
+# Models often answer in a sentence; the final number must be exactly 391 (1391, -391, 0.391 fail).
+numbers = re.findall(r"[-+]?\d+(?:[.,]\d+)*", text)
+sys.exit(0 if numbers and numbers[-1].lstrip("+") == "391" else 1)
 PY
 status=$?
 [[ $status -eq 0 ]] && echo "PASS: vLLM served $SMOKE_MODEL_NAME on Lux" || echo "FAIL: wrong or empty answer"

@@ -24,6 +24,7 @@
 #   MATSIM_RESOURCES           layout with one server (default:
 #                              deployments/lux/resources/llm-check.yaml)
 #   MODEL_ROOT                 directory of model snapshots (default: $PROJ/models)
+#   MATSIM_PY                  client python (default: $REPO/.venv/bin/python)
 #   MATSIM_LLM_CONCURRENCY     simultaneous qualification requests (default: 1)
 #
 # Preview the placement first: matsim-agents resources plan <layout>
@@ -40,7 +41,9 @@ RUNTIME_ENV="${PROJECT_ROOT:-$(cd "${SCRIPT_DIR}/../../.." 2>/dev/null && pwd)}/
 source "${RUNTIME_ENV}"
 REPO="$(resolve_repo_root "${SCRIPT_DIR}")"
 PROJ="$(dirname "${REPO}")"
-VENV="${REPO}/.venv"
+PY="${MATSIM_PY:-${REPO}/.venv/bin/python}"
+[[ -x "${PY}" ]] || { echo "ERROR: client python not found: ${PY} (set MATSIM_PY)" >&2; exit 2; }
+VENV="$(cd "$(dirname "${PY}")/.." && pwd)"
 init_run_dirs "${PROJ}" "llm-check-lux" "${SLURM_JOB_ID:-$$}"
 export PROJECT_ROOT="${REPO}" MODEL_ROOT="${MODEL_ROOT:-${PROJ}/models}"
 RESOURCES="${MATSIM_RESOURCES:-${REPO}/deployments/lux/resources/llm-check.yaml}"
@@ -53,6 +56,8 @@ module reset
 module load rocm/7.14.0 gcc/14.4.0 miniforge3/26.3.2-3
 source activate "${VENV}"
 set -eu
+# run-llm-check.sh calls python3 and matsim-agents from PATH: they must come from the client env.
+export PATH="${VENV}/bin:${PATH}"
 cd "${REPO}"
 export PYTHONPATH="${REPO}/src${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONUNBUFFERED=1 PYTHONNOUSERSITE=1
