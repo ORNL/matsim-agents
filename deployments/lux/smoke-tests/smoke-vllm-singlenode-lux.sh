@@ -88,11 +88,13 @@ REPLY=$(curl -fsS "http://127.0.0.1:${SMOKE_PORT}/v1/chat/completions" -H 'Conte
   -d "{\"model\":\"${SMOKE_MODEL_NAME}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 17*23? Reply with the number only.\"}],\"max_tokens\":1024,\"temperature\":0,\"chat_template_kwargs\":{\"enable_thinking\":false}}")
 echo "$REPLY" > "$RUN_DIR/reply.json"
 python - "$RUN_DIR/reply.json" <<'PY'
-import json, sys
+import json, re, sys
 reply = json.load(open(sys.argv[1]))
 text = reply["choices"][0]["message"]["content"] or ""
 print("reply:", text.strip()[-200:])
-sys.exit(0 if "391" in text else 1)
+# Models often answer in a sentence; the final whole number must be 391 (1391 or 3910 fail).
+numbers = re.findall(r"\d+", text)
+sys.exit(0 if numbers and numbers[-1] == "391" else 1)
 PY
 status=$?
 [[ $status -eq 0 ]] && echo "PASS: vLLM served $SMOKE_MODEL_NAME on Lux" || echo "FAIL: wrong or empty answer"

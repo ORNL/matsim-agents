@@ -80,7 +80,14 @@ if [[ ! -d "$VLLM_SRC/.git" ]]; then
     git clone --depth=1 --branch "$VLLM_REF" \
         https://github.com/vllm-project/vllm.git "$VLLM_SRC"
 else
-    echo "vLLM source already at $VLLM_SRC"
+    want="$(git -C "$VLLM_SRC" rev-parse -q --verify "${VLLM_REF}^{commit}" \
+        || { git -C "$VLLM_SRC" fetch -q --depth=1 origin "$VLLM_REF" && git -C "$VLLM_SRC" rev-parse FETCH_HEAD; })"
+    have="$(git -C "$VLLM_SRC" rev-parse HEAD)"
+    [[ "$have" == "$want" ]] || {
+        echo "ERROR: $VLLM_SRC is at ${have:0:12}, not $VLLM_REF (${want:0:12}); remove it or set VLLM_SRC" >&2
+        exit 1
+    }
+    echo "vLLM source already at $VLLM_SRC ($VLLM_REF)"
 fi
 
 # numpy and Triton are excluded: the ROCm builds use the pinned replacements below.

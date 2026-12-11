@@ -13,10 +13,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +58,43 @@ def test_lux_vllm_environment_follows_the_frontier_recipe_on_gfx950() -> None:
     assert "require_tvm_ffi_artifact" in launcher
 
 
+def _git(repo: Path, *args: str) -> str:
+    # Override any user-level signing so the fixture repo builds the same everywhere.
+    config = ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+    config += ["-c", "user.name=t", "-c", "user.email=t@t"]
+    return subprocess.run(
+        ["git", "-C", str(repo), *config, *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _vllm_checkout_guard(tmp_path: Path, ref: str) -> subprocess.CompletedProcess:
+    install = _text("setup/install-vllm-rocm72-lux.sh")
+    start = install.index('VLLM_REF="${VLLM_REF:-')
+    guard = install[start : install.index("\nfi\n", start) + 4]
+    src = tmp_path / "vllm"
+    src.mkdir()
+    _git(src, "init", "-q")
+    for tag in ("v0.34.0", "v0.35.0"):
+        _git(src, "commit", "-q", "--allow-empty", "-m", tag)
+        _git(src, "tag", tag)
+    _git(src, "checkout", "-q", "v0.34.0")
+    script = tmp_path / "guard.sh"
+    script.write_text("set -euo pipefail\n" + guard)
+    env = {**os.environ, "VLLM_SRC": str(src), "VLLM_REF": ref}
+    return subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+
+
+def test_lux_installer_refuses_a_vllm_checkout_at_another_ref(tmp_path: Path) -> None:
+    stale = _vllm_checkout_guard(tmp_path, "v0.35.0")
+    assert stale.returncode != 0
+    assert "not v0.35.0" in stale.stderr
+
+
+def test_lux_installer_reuses_a_vllm_checkout_at_the_requested_ref(tmp_path: Path) -> None:
+    same = _vllm_checkout_guard(tmp_path, "v0.34.0")
+    assert same.returncode == 0, same.stderr
+
+
 def test_lux_downloaders_run_on_login_nodes() -> None:
     # Lux compute nodes have no outbound network: a batch download job would fail.
     for name in ("download-models-lux.sh", "download-open-models-lux.sh"):
@@ -90,6 +130,31 @@ def test_lux_vllm_smoke_test_serves_a_local_model_offline() -> None:
     assert "require_tvm_ffi_artifact" in smoke
     assert "PYTORCH_ROCM_ARCH=gfx950" in smoke
     assert "/v1/chat/completions" in smoke
+
+
+@pytest.mark.parametrize(
+    ("answer", "passes"),
+    [
+        ("391", True),
+        ("So, 17 multiplied by 23 equals 391.", True),
+        ("1391", False),
+        ("3910", False),
+        ("17*23 = 391, not 400", False),
+        ("", False),
+    ],
+)
+def test_lux_vllm_smoke_test_accepts_only_the_right_number(
+    tmp_path: Path, answer: str, passes: bool
+) -> None:
+    smoke = _text("smoke-tests/smoke-vllm-singlenode-lux.sh")
+    start = smoke.index("python - \"$RUN_DIR/reply.json\" <<'PY'\n")
+    start = smoke.index("\n", start) + 1
+    check = tmp_path / "check.py"
+    check.write_text(smoke[start : smoke.index("\nPY\n", start)])
+    reply = tmp_path / "reply.json"
+    reply.write_text(json.dumps({"choices": [{"message": {"content": answer}}]}))
+    run = subprocess.run([sys.executable, str(check), str(reply)], capture_output=True)
+    assert (run.returncode == 0) is passes
 
 
 def test_lux_llm_check_layout_uses_the_lux_preset_and_launcher() -> None:
