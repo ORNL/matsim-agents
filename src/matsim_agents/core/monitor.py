@@ -13,7 +13,8 @@
 
 Set ``MATSIM_MONITOR_URL`` to the monitor's base URL to turn reporting on; unset, every call here
 returns at once. Events are queued and posted in batches from a daemon thread, so a slow or
-unreachable monitor never delays or fails a run. Events carry names, states, counts and timings;
+unreachable monitor never delays or fails a run; the only wait is the flush at exit, which is
+bounded. Events carry names, states, counts and timings;
 the agent callback also sends the first 2000 characters of each LLM reply.
 
 ``MATSIM_MONITOR_CAMPAIGN``
@@ -28,12 +29,14 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import http.client
 import json
 import logging
 import os
 import queue
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from typing import Any
@@ -46,13 +49,17 @@ TOKEN_HEADER = "X-Campaign-Token"
 DEFAULT_SOURCE = "workflow"
 
 _MAX_PENDING = 20000
+_MAX_BODY_BYTES = 1 << 20
 _BATCH_SECONDS = 0.5
 _POST_TIMEOUT_SECONDS = 5.0
+_FLUSH_TIMEOUT_SECONDS = 5.0
 
 log = logging.getLogger(__name__)
 
 
 class _Reporter:
+    """Owns the queue and the one thread that posts; nothing else does network I/O."""
+
     def __init__(self, url: str) -> None:
         self.url = url.rstrip("/") + "/api/events"
         self.campaign = os.environ.get(MONITOR_CAMPAIGN_ENV, "default")
@@ -60,8 +67,12 @@ class _Reporter:
         self.stage = os.environ.get(MONITOR_STAGE_ENV)
         self.job = os.environ.get("SLURM_JOB_ID", "local")
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue()
-        self._pending: list[dict[str, Any]] = []
-        self._lock = threading.Lock()
+        self._pending: list[bytes] = []
+        self._wake = threading.Event()
+        self._cond = threading.Condition()
+        self._cycle = 0
+        self._sending = False
+        self._ok = True
         self._warned = False
         threading.Thread(target=self._run, name="matsim-monitor", daemon=True).start()
         atexit.register(self.flush)
@@ -79,28 +90,77 @@ class _Reporter:
             }
         )
 
-    def flush(self) -> bool:
-        with self._lock:
-            while True:
-                try:
-                    self._pending.append(self._queue.get_nowait())
-                except queue.Empty:
-                    break
-            if not self._pending:
-                return True
-            try:
-                self._post(self._pending)
-            except (OSError, ValueError) as error:
-                if not self._warned:
-                    log.warning("Campaign monitor unreachable (%s); events are dropped.", error)
-                    self._warned = True
-                del self._pending[:-_MAX_PENDING]
-                return False
-            self._pending.clear()
-            return True
+    def flush(self, timeout: float = _FLUSH_TIMEOUT_SECONDS) -> bool:
+        """Wait at most ``timeout`` seconds for the sender to post what is queued now."""
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            target = self._cycle + (2 if self._sending else 1)
+            self._wake.set()
+            while self._cycle < target:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(remaining)
+            return self._ok
 
-    def _post(self, batch: list[dict[str, Any]]) -> None:
-        body = json.dumps(batch, default=str).encode()
+    def _run(self) -> None:
+        while True:
+            self._wake.wait(_BATCH_SECONDS)
+            self._wake.clear()
+            with self._cond:
+                self._sending = True
+            try:
+                ok = self._send_pending()
+            except Exception as error:  # noqa: BLE001
+                ok = False
+                self._warn("Campaign monitor reporting failed (%s); events are dropped.", error)
+            with self._cond:
+                self._sending = False
+                self._cycle += 1
+                self._ok = ok
+                self._cond.notify_all()
+
+    def _send_pending(self) -> bool:
+        while True:
+            try:
+                encoded = json.dumps(self._queue.get_nowait(), default=str).encode()
+            except queue.Empty:
+                break
+            if len(encoded) > _MAX_BODY_BYTES:
+                self._warn("Campaign monitor event over %d bytes dropped.", _MAX_BODY_BYTES)
+                continue
+            self._pending.append(encoded)
+        while self._pending:
+            count, size = 0, 2
+            while count < len(self._pending) and (
+                count == 0 or size + len(self._pending[count]) + 1 <= _MAX_BODY_BYTES
+            ):
+                size += len(self._pending[count]) + 1
+                count += 1
+            try:
+                self._post(b"[" + b",".join(self._pending[:count]) + b"]")
+            except urllib.error.HTTPError as error:
+                if 400 <= error.code < 500:
+                    self._warn("Campaign monitor refused events (%s); they are dropped.", error)
+                    del self._pending[:count]
+                    continue
+                return self._failed(error)
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                return self._failed(error)
+            del self._pending[:count]
+        return True
+
+    def _failed(self, error: Exception) -> bool:
+        self._warn("Campaign monitor unreachable (%s); events are dropped.", error)
+        del self._pending[:-_MAX_PENDING]
+        return False
+
+    def _warn(self, message: str, detail: object) -> None:
+        if not self._warned:
+            log.warning(message, detail)
+            self._warned = True
+
+    def _post(self, body: bytes) -> None:
         request = urllib.request.Request(self.url, data=body, method="POST")
         request.add_header("Content-Type", "application/json")
         if self.token:
@@ -108,15 +168,20 @@ class _Reporter:
         with urllib.request.urlopen(request, timeout=_POST_TIMEOUT_SECONDS) as response:
             response.read()
 
-    def _run(self) -> None:
-        while True:
-            time.sleep(_BATCH_SECONDS)
-            self.flush()
-
 
 _reporter: _Reporter | None = None
 _reporter_url: str | None = None
 _reporter_lock = threading.Lock()
+
+
+def _forget_reporter() -> None:
+    global _reporter, _reporter_url, _reporter_lock
+    _reporter, _reporter_url, _reporter_lock = None, None, threading.Lock()
+
+
+# A forked child has no sender thread: it starts its own on its first event.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_reporter)
 
 
 def _current() -> _Reporter | None:
@@ -182,10 +247,10 @@ class PhaseSequence:
             self._name = None
 
 
-def flush() -> bool:
-    """Send queued events now; ``False`` when the monitor could not be reached."""
+def flush(timeout: float = _FLUSH_TIMEOUT_SECONDS) -> bool:
+    """Wait up to ``timeout`` seconds for queued events to be sent; ``False`` when they were not."""
     reporter = _current()
-    return True if reporter is None else reporter.flush()
+    return True if reporter is None else reporter.flush(timeout)
 
 
 __all__ = [
