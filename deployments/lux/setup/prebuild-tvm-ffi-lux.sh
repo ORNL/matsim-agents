@@ -51,6 +51,8 @@ export CXX="$(command -v g++)"
 export TVM_FFI_DISABLE_TORCH_C_DLPACK=1
 export TVM_FFI_ARTIFACT_DIR="$ARTIFACT_DIR"
 export TVM_FFI_CACHE_DIR="$ARTIFACT_DIR"
+# torch 2.14 headers require C++20; tvm-ffi defaults to -std=c++17 and appends these flags after it.
+export TVM_FFI_JIT_EXTRA_CFLAGS="-std=c++20"
 
 echo "Hostname: $(hostname)"
 python -c 'import torch; print("torch:", torch.__version__, "hip:", torch.version.hip)'
