@@ -85,7 +85,7 @@ done
 curl -fsS "http://127.0.0.1:${SMOKE_PORT}/health" >/dev/null || { echo "FAIL: not healthy"; tail -40 "$VLLM_LOG"; exit 1; }
 
 REPLY=$(curl -fsS "http://127.0.0.1:${SMOKE_PORT}/v1/chat/completions" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"${SMOKE_MODEL_NAME}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 17*23? Reply with the number only.\"}],\"max_tokens\":256,\"temperature\":0}")
+  -d "{\"model\":\"${SMOKE_MODEL_NAME}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 17*23? Reply with the number only.\"}],\"max_tokens\":1024,\"temperature\":0,\"chat_template_kwargs\":{\"enable_thinking\":false}}")
 echo "$REPLY" > "$RUN_DIR/reply.json"
 python - "$RUN_DIR/reply.json" <<'PY'
 import json, sys
