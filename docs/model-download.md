@@ -175,6 +175,24 @@ matsim-agents chat ...
 
 ---
 
+## Lux (OLCF) — open models from a login node
+
+Lux compute nodes have no outbound network, so the downloaders run on a login node (not via
+`sbatch`). They use the `hf` CLI from the Lux `.venv` and write to `$PROJ/models/<name>`:
+
+```bash
+# Open-access set
+nohup bash deployments/lux/download/download-open-models-lux.sh > dl-open-models.log 2>&1 &
+
+# Open set plus gated Llama and Muse Spark Open models (run `.venv/bin/hf auth login` first)
+nohup bash deployments/lux/download/download-models-lux.sh > dl-models.log 2>&1 &
+
+# Subset
+MODEL_IDS="Qwen/Qwen2.5-14B-Instruct" bash deployments/lux/download/download-open-models-lux.sh
+```
+
+Serving is described in [hpc-platforms.md](hpc-platforms.md) (vLLM inference serving, Lux).
+
 ## Perlmutter (NERSC) — open LLM benchmark models
 
 The sequential benchmark job reads weights directly from CFS. Download them

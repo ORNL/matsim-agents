@@ -159,6 +159,24 @@ Highlights:
 
 See the Frontier vLLM smoke test: [deployments/frontier/smoke-tests/smoke-vllm-singlenode-frontier.sh](../deployments/frontier/smoke-tests/smoke-vllm-singlenode-frontier.sh)
 
+### Lux (OLCF, AMD MI355X)
+
+Same recipe as Frontier (vLLM built from source against ROCm 7.2 torch 2.14.0, isolated `.venv-vllm`,
+tvm-ffi prebuild), targeting gfx950 on ROCm 7.2.4. Lux builds vLLM v0.35.0 rather than Frontier's
+v0.20.0, because v0.20.0 does not serve the 2026 architectures (Muse Spark, DeepSeek V4.1, Kimi K3.1,
+GLM-5.3-Flash, Gemma 4 12B):
+
+1. `SLURM_ACCOUNT=<allocation> bash deployments/lux/setup/install-vllm-rocm72-lux.sh` on a login node;
+   it submits [build-vllm-rocm72-lux.sh](../deployments/lux/setup/build-vllm-rocm72-lux.sh).
+2. `PROJECT_ROOT=$PWD sbatch -A <allocation> deployments/lux/setup/prebuild-tvm-ffi-lux.sh`
+3. Download weights on a login node (compute nodes have no outbound network):
+   [download-open-models-lux.sh](../deployments/lux/download/download-open-models-lux.sh).
+4. `PROJECT_ROOT=$PWD sbatch -A <allocation> deployments/lux/smoke-tests/smoke-vllm-singlenode-lux.sh`
+   serves a small local model and checks one chat answer.
+5. `PROJECT_ROOT=$PWD sbatch -A <allocation> deployments/lux/jobs/job-llm-check-lux.sh` serves the
+   model through [vllm-server-lux.sh](../deployments/lux/launchers/vllm-server-lux.sh) and runs the
+   six-stage LLM check.
+
 ## LLM and model-serving docs on HPC
 
 - Model download and resumable background transfer guide:
