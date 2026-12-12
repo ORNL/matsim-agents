@@ -42,7 +42,7 @@ from ase.io import read as ase_read
 
 from matsim_agents.backends.dft import qe_checkpoint, qe_fm_collapse, qe_scf_fallback
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
-from matsim_agents.backends.dft.launch_env import dft_timeout_sec, with_npool
+from matsim_agents.backends.dft.launch_env import LAUNCHER_NPOOL_ENV, dft_timeout_sec, with_npool
 from matsim_agents.backends.dft.process import TIMEOUT_RETURN_CODE
 from matsim_agents.backends.dft.qe_relax import (
     QESettings,
@@ -119,13 +119,34 @@ class QEBackend:
             s.extra_electrons = {**s.extra_electrons, **cfg.extra_electrons}
         return s
 
+    # ----- layout -----------------------------------------------------------
+
+    def kpoints_for(self, spec: DFTJobSpec):
+        """The k-points pw.x will use for *spec*, from the input this backend writes for it."""
+        import tempfile
+
+        from matsim_agents.execution.qe_layout import kpoints_of_input
+
+        with tempfile.TemporaryDirectory(prefix="qe-layout-") as scratch:
+            probe = DFTJobSpec(
+                job_id=spec.job_id,
+                atoms=spec.atoms,
+                work_dir=scratch,
+                magnetic_config=spec.magnetic_config,
+            )
+            input_path = os.path.join(scratch, "pw.in")
+            self._write_input(probe, input_path, fallback=False)
+            return kpoints_of_input(Path(input_path).read_text())
+
     # ----- run --------------------------------------------------------------
 
     def _render_input(self, spec: DFTJobSpec, input_path: str, fallback: bool) -> None:
         """Write ``pw.in`` for ``spec`` and the ``workload.json`` sidecar that describes it."""
         self._write_input(spec, input_path, fallback)
         try:
-            write_workload(spec.work_dir, calc_id=spec.job_id, launch=spec.launch)
+            write_workload(
+                spec.work_dir, calc_id=spec.job_id, launch=spec.launch, layout=spec.layout
+            )
         except Exception as exc:  # noqa: BLE001 - a sidecar must never fail the calculation
             log.warning("%s: workload.json not written: %s", spec.job_id, exc)
 
@@ -246,6 +267,8 @@ class QEBackend:
 
         # The checkpoint deadline is read from the environment pw.x is launched with.
         env = with_npool(launch.environment())  # QE_NPOOL from MATSIM_DFT_NPOOL, if set
+        if spec.layout is not None:
+            env[LAUNCHER_NPOOL_ENV] = str(spec.layout.npool)  # size-aware layout wins
         exit_files = [
             os.path.join(spec.work_dir, "pwscf.EXIT"),
             os.path.join(spec.work_dir, "tmp", "pwscf.EXIT"),
