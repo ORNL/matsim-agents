@@ -202,6 +202,25 @@ def test_a_target_refuses_an_untimed_cell_size():
         _choose(63, 2, 128, target=50.0)
 
 
+def test_host_ram_spreads_ranks_over_more_nodes():
+    # 250 atoms on one node was OOM-killed on Lux: ~383 GB per rank x 8 ranks > 3 TB of host RAM.
+    host = {
+        "host_memory_gb": 3008,
+        "host_wfc_gb_per_kpoint": {250: 34},
+        "host_base_gb_per_rank": {250: 265},
+    }
+    spec = QELayoutSpec(max_nodes=16, memory_gb_per_kpoint=LUX_MEMORY, **host)
+    count = KPointCount(36, (4, 4, 4), 1, 2)
+    layout = choose(count, n_atoms=250, spec=spec, devices_per_node=8, device_memory_gb=288)
+    assert (layout.nodes, layout.ranks_per_node, layout.npool) == (2, 4, 4)
+    assert "GB host RAM per rank" in layout.reason
+
+
+def test_host_ram_tables_come_together():
+    with pytest.raises(ValueError, match="host RAM needs host_memory_gb"):
+        QELayoutSpec(max_nodes=4, memory_gb_per_kpoint=LUX_MEMORY, host_wfc_gb_per_kpoint={54: 1.6})
+
+
 def test_target_needs_timings():
     with pytest.raises(ValueError, match="needs seconds_per_unit_iteration"):
         QELayoutSpec(max_nodes=4, memory_gb_per_kpoint=LUX_MEMORY, target_seconds_per_iteration=50)

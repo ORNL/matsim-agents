@@ -169,6 +169,10 @@ a collinear spin-polarized run counts each spin, as pw.x lists them), and picks:
   otherwise, or for a cell size with no timing, the fewest nodes that fit memory. Extra nodes
   cost node-hours that pools do not fully return, so `max_nodes` is only a cap. If no layout
   within it meets the target, the fastest one is used and `workload.json` says so.
+- with `host_memory_gb`, `host_wfc_gb_per_kpoint` and `host_base_gb_per_rank`, a rank-per-node
+  cap from host RAM. Every pw.x rank keeps its pool's k-point wavefunctions in a host buffer,
+  so a rank needs `base + wfc / devices_per_pool x (k-points per pool + 1)`; large cells get
+  fewer ranks per node over more nodes.
 
 The job then leases that many whole nodes of the pool; jobs that fit run side by side. A run
 whose single k-point cannot fit within `max_nodes` is refused before launch. `pw.x` gets

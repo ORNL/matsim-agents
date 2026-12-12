@@ -143,9 +143,38 @@ class QELayoutSpec(BaseModel):
         ),
     )
 
+    host_memory_gb: float | None = Field(
+        None, gt=0, description="Host RAM per node; needed with the host tables."
+    )
+    host_wfc_gb_per_kpoint: dict[int, float] = Field(
+        default_factory=dict,
+        description=(
+            "Cell size (atoms) -> one k-point's wavefunctions (pw.x 'Dynamical RAM for wfc' x "
+            "ranks per pool, GB). Every rank keeps its pool's k-points in a host buffer."
+        ),
+    )
+    host_base_gb_per_rank: dict[int, float] = Field(
+        default_factory=dict,
+        description="Cell size (atoms) -> peak rank RSS minus its wavefunction buffer (GB).",
+    )
+
     @model_validator(mode="after")
     def _positive(self) -> QELayoutSpec:
-        for name in ("memory_gb_per_kpoint", "seconds_per_unit_iteration"):
+        if (self.host_wfc_gb_per_kpoint or self.host_base_gb_per_rank) and (
+            self.host_memory_gb is None
+            or not self.host_wfc_gb_per_kpoint
+            or not self.host_base_gb_per_rank
+        ):
+            raise ValueError(
+                "qe_layout host RAM needs host_memory_gb, host_wfc_gb_per_kpoint and "
+                "host_base_gb_per_rank together"
+            )
+        for name in (
+            "memory_gb_per_kpoint",
+            "seconds_per_unit_iteration",
+            "host_wfc_gb_per_kpoint",
+            "host_base_gb_per_rank",
+        ):
             bad = {k: v for k, v in getattr(self, name).items() if k < 1 or v <= 0}
             if bad:
                 raise ValueError(f"qe_layout.{name} entries must be positive: {bad}")
@@ -174,6 +203,17 @@ class QELayoutSpec(BaseModel):
         Only exact cell sizes are used: an iteration's cost grows faster than its atom count.
         """
         return self.seconds_per_unit_iteration.get(n_atoms)
+
+    def host_gb_per_rank(
+        self, n_atoms: int, kpoints_per_pool: int, devices_per_pool: int
+    ) -> float | None:
+        """Peak host RSS of one rank, or ``None`` when host RAM is not modelled."""
+        wfc = self._nearest_below(self.host_wfc_gb_per_kpoint, n_atoms)
+        base = self._nearest_below(self.host_base_gb_per_rank, n_atoms)
+        if wfc is None or base is None:
+            return None
+        # The buffer holds every k-point of the pool plus one working copy (pw.x "w. buffer").
+        return base + wfc / devices_per_pool * (kpoints_per_pool + 1)
 
 
 @dataclass(frozen=True)
@@ -231,13 +271,19 @@ def choose(
     candidates = []
     for npool in _divisors(units):
         devices = npool * devices_per_pool
+        host = spec.host_gb_per_rank(n_atoms, units // npool, devices_per_pool)
+        ranks_cap = devices_per_node
+        if host is not None:
+            ranks_cap = min(ranks_cap, int(spec.host_memory_gb * spec.memory_margin // host))
+            if ranks_cap < 1:
+                continue
         # The launcher starts the same ranks on every node, and every rank belongs to an equal
         # pool, so the ranks (npool x devices per pool) must split evenly over the nodes; the
         # fewest such nodes is used (per-node ranks may be below the device count).
         nodes = next(
             (
                 n
-                for n in range(math.ceil(devices / devices_per_node), spec.max_nodes + 1)
+                for n in range(math.ceil(devices / ranks_cap), spec.max_nodes + 1)
                 if devices % n == 0
             ),
             None,
@@ -247,7 +293,7 @@ def choose(
     if not candidates:
         raise LayoutError(
             f"no pool count divides {units} pool unit(s) into pools of {devices_per_pool} "
-            f"device(s) within max_nodes={spec.max_nodes}"
+            f"device(s) within max_nodes={spec.max_nodes} and host RAM"
         )
     seconds = spec.seconds_for(n_atoms)
     target = spec.target_seconds_per_iteration
@@ -277,6 +323,9 @@ def choose(
         npool, devices, nodes = ordered[0]
         why = "fewest nodes that fit memory"
     ranks_per_node = devices // nodes
+    host = spec.host_gb_per_rank(n_atoms, units // npool, devices_per_pool)
+    if host is not None:
+        why += f"; ~{host:.0f} GB host RAM per rank"
     reason = (
         f"{count.irreducible} irreducible k-point(s) x {count.spin_channels} spin = {units} "
         f"pool unit(s); ~{memory:g} GB per k-point -> {devices_per_pool} device(s) per pool; "
