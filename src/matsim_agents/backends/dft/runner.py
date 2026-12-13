@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
 
 from matsim_agents.backends.dft.base import (
@@ -59,7 +59,9 @@ def _run_sized(
     """Size each job from its k-points (``pool.qe_layout``) and run it on that many nodes.
 
     Jobs lease whole nodes of the pool, so several can run side by side while their node
-    counts fit. A job that cannot be laid out within ``max_nodes`` fails with the reason.
+    counts fit; a queued job starts as soon as its nodes are free, in submission order with
+    smaller jobs filling nodes a larger one cannot use yet. A job that cannot be laid out
+    within ``max_nodes`` (or whose input cannot be prepared) fails with the reason.
     """
     from matsim_agents.execution.node_leases import NodeLeases
     from matsim_agents.execution.qe_layout import LayoutError, choose
@@ -83,7 +85,25 @@ def _run_sized(
     leases = NodeLeases(hosts)
     callback_lock = threading.Lock()
 
-    def run(spec: DFTJobSpec) -> DFTResult:
+    def finish(spec: DFTJobSpec, result: DFTResult) -> DFTResult:
+        if on_complete is not None:
+            with callback_lock:
+                on_complete(spec, result)
+        return result
+
+    def run(spec: DFTJobSpec, taken: tuple[str, ...]) -> DFTResult:
+        try:
+            spec.launch = pool.launch_on(taken, spec.layout.ranks_per_node)
+            result = backend.run_one(spec)
+        except Exception as exc:  # noqa: BLE001
+            result = _failed(backend, spec, f"Python-level exception: {exc!r}")
+        finally:
+            leases.give_back(taken)
+        return finish(spec, result)
+
+    results: list[DFTResult] = []
+    queued: list[DFTJobSpec] = []
+    for spec in specs:
         try:
             count = backend.kpoints_for(spec)  # type: ignore[attr-defined]
             spec.layout = choose(
@@ -94,25 +114,26 @@ def _run_sized(
                 device_memory_gb=device_memory,
             )
         except (LayoutError, ValueError) as exc:
-            result = _failed(backend, spec, f"no size-aware layout: {exc}")
+            results.append(finish(spec, _failed(backend, spec, f"no size-aware layout: {exc}")))
+        except Exception as exc:  # noqa: BLE001
+            results.append(finish(spec, _failed(backend, spec, f"Python-level exception: {exc!r}")))
         else:
-            taken = leases.take(spec.layout.nodes)
-            try:
-                spec.launch = pool.launch_on(taken, spec.layout.ranks_per_node)
-                result = backend.run_one(spec)
-            except Exception as exc:  # noqa: BLE001
-                result = _failed(backend, spec, f"Python-level exception: {exc!r}")
-            finally:
-                leases.give_back(taken)
-        if on_complete is not None:
-            with callback_lock:
-                on_complete(spec, result)
-        return result
+            queued.append(spec)
 
-    workers = min(len(specs), len(hosts), pool.max_concurrent or len(hosts))
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
-        futures = [executor.submit(run, spec) for spec in specs]
-        return [future.result() for future in as_completed(futures)]
+    limit = max(1, min(len(hosts), pool.max_concurrent or len(hosts)))
+    with ThreadPoolExecutor(max_workers=limit) as executor:
+        running: set = set()
+        while queued or running:
+            for spec in list(queued):
+                if len(running) >= limit:
+                    break
+                taken = leases.try_take(spec.layout.nodes)
+                if taken is not None:
+                    queued.remove(spec)
+                    running.add(executor.submit(run, spec, taken))
+            done, running = wait(running, return_when=FIRST_COMPLETED)
+            results.extend(future.result() for future in done)
+    return results
 
 
 def run_dft_batch(

@@ -20,28 +20,27 @@ from collections.abc import Sequence
 class NodeLeases:
     """Thread-safe pool of host names; a job takes the hosts it needs and gives them back.
 
-    ``take(n)`` blocks until *n* hosts are free and returns them in pool order, so a job
-    never shares a host with another job. A request larger than the pool fails at once.
+    ``try_take(n)`` returns *n* free hosts in pool order, or ``None`` when fewer are free, so
+    a job never shares a host and the caller never blocks a worker waiting for one.
     """
 
     def __init__(self, hosts: Sequence[str]) -> None:
         self._order = {host: index for index, host in enumerate(hosts)}
         self._free = list(hosts)
-        self._cond = threading.Condition()
+        self._lock = threading.Lock()
 
-    def take(self, count: int) -> tuple[str, ...]:
+    def try_take(self, count: int) -> tuple[str, ...] | None:
         if count < 1 or count > len(self._order):
             raise ValueError(f"a job needs {count} node(s); the pool has {len(self._order)}")
-        with self._cond:
-            while len(self._free) < count:
-                self._cond.wait()
+        with self._lock:
+            if len(self._free) < count:
+                return None
             taken, self._free = self._free[:count], self._free[count:]
             return tuple(taken)
 
     def give_back(self, hosts: Sequence[str]) -> None:
-        with self._cond:
+        with self._lock:
             self._free = sorted({*self._free, *hosts}, key=self._order.__getitem__)
-            self._cond.notify_all()
 
 
 __all__ = ["NodeLeases"]

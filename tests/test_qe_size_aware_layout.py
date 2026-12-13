@@ -144,6 +144,16 @@ def test_kpoints_of_input_reads_mesh_labels_and_spin():
     )
 
 
+def test_kpoints_of_input_reads_several_assignments_on_one_line():
+    text = _pw_in(bulk("Cr", "bcc", a=2.88, cubic=True), ["Cr1", "Cr2"])
+    text = text.replace("  nspin = 2\n", "  ecutrho = 720, nspin=2, nosym=.true., noinv=.true.\n")
+    count = kpoints_of_input(text)
+    assert count.spin_channels == 2 and count.symmetry_operations == 1
+    assert count.irreducible == 6**3  # no symmetry, no time reversal
+    with pytest.raises(ValueError, match="collinear"):
+        kpoints_of_input(text.replace("noinv=.true.", "noinv=.true., noncolin=.true."))
+
+
 def test_kpoints_of_input_refuses_what_it_cannot_count():
     atoms = bulk("Cr", "bcc", a=2.88, cubic=True)
     text = _pw_in(atoms, ["Cr1", "Cr2"])
@@ -296,19 +306,28 @@ def test_launch_on_takes_whole_hosts_and_masks_unused_devices():
         pool.launch_on(("lux999",), 8)
 
 
-def test_node_leases_never_share_a_host_and_wait_for_free_ones():
+def test_node_leases_never_share_a_host():
     leases = NodeLeases(["a", "b", "c"])
-    first = leases.take(2)
-    taken: list[tuple[str, ...]] = []
-    waiter = threading.Thread(target=lambda: taken.append(leases.take(2)))
-    waiter.start()
-    time.sleep(0.05)
-    assert not taken  # only one host is free
+    first = leases.try_take(2)
+    assert first == ("a", "b")
+    assert leases.try_take(2) is None  # only one host is free
     leases.give_back(first)
-    waiter.join(timeout=2)
-    assert taken and set(taken[0]).isdisjoint(set(leases._free))  # noqa: SLF001
+    assert leases.try_take(2) == ("a", "b")
     with pytest.raises(ValueError, match="pool has 3"):
-        leases.take(4)
+        leases.try_take(4)
+
+
+def test_a_wider_pool_is_used_when_the_minimum_cannot_split_evenly():
+    # 2300 GB needs 9 devices of 288 GB x 0.9; 9 ranks cannot split over 2 nodes, 10 can.
+    spec = QELayoutSpec(max_nodes=2, memory_gb_per_kpoint={1: 2300})
+    layout = choose(
+        KPointCount(1, (1, 1, 1), 1, 1),
+        n_atoms=1,
+        spec=spec,
+        devices_per_node=8,
+        device_memory_gb=288,
+    )
+    assert (layout.nodes, layout.ranks_per_node, layout.devices_per_pool) == (2, 5, 10)
 
 
 class _SizedBackend:
@@ -322,6 +341,8 @@ class _SizedBackend:
         self.lock = threading.Lock()
 
     def kpoints_for(self, spec):
+        if spec.job_id == "no-pseudo":
+            raise FileNotFoundError("no pseudopotential for Xx")
         return KPointCount(112 if len(spec.atoms) == 54 else 14, (6, 6, 6), 1, 2)
 
     def run_one(self, spec):
@@ -351,3 +372,58 @@ def test_dispatch_sizes_each_job_from_its_kpoints(tmp_path):
     huge_result = next(r for r in results if r.n_atoms == len(huge))
     assert not huge_result.converged and "no size-aware layout" in huge_result.notes
     assert "huge" not in by_job  # refused before launch, not run on too few nodes
+
+
+def test_a_probe_error_fails_that_job_and_the_rest_still_run(tmp_path):
+    backend = _SizedBackend()
+    specs = [
+        DFTJobSpec("no-pseudo", _disordered_bcc(3), str(tmp_path / "a")),
+        DFTJobSpec("small", _disordered_bcc(3), str(tmp_path / "b")),
+    ]
+    done = []
+    results = run_dft_batch(
+        specs, backend, _pool(nodes=4, max_nodes=2), on_complete=lambda s, r: done.append(s.job_id)
+    )
+    assert sorted(done) == ["no-pseudo", "small"]
+    failed = next(r for r in results if r.work_dir.endswith("a"))
+    assert not failed.converged and "FileNotFoundError" in failed.notes
+
+
+class _SlowBackend(_SizedBackend):
+    """Jobs of 2 nodes run long; 1-node jobs finish at once. Records start order."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    def run_one(self, spec):
+        result = super().run_one(spec)
+        if spec.job_id.startswith("big"):
+            self.release.wait(timeout=5)
+        return result
+
+
+def test_small_jobs_fill_nodes_a_waiting_big_job_cannot_use(tmp_path):
+    # 3 nodes: big-1 takes 2, big-2 must wait for 2, small fits on the third node meanwhile.
+    backend = _SlowBackend()
+    backend.kpoints_for = lambda spec: KPointCount(  # type: ignore[method-assign]
+        8 if spec.job_id.startswith("big") else 4, (2, 2, 2), 1, 2
+    )
+    # A 54-atom k-point needs 9+ devices (two nodes); a 16-atom one fits on one device.
+    spec = QELayoutSpec(max_nodes=2, memory_gb_per_kpoint={1: 100.0, 54: 2300.0})
+    pool = _pool(nodes=3, max_nodes=2).model_copy(update={"qe_layout": spec})
+    specs = [
+        DFTJobSpec("big-1", _disordered_bcc(3), str(tmp_path / "1")),
+        DFTJobSpec("big-2", _disordered_bcc(3), str(tmp_path / "2")),
+        DFTJobSpec("small", _disordered_bcc(2), str(tmp_path / "3")),
+    ]
+    runner = threading.Thread(target=run_dft_batch, args=(specs, backend, pool))
+    runner.start()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and len(backend.seen) < 2:
+        time.sleep(0.01)
+    started = [job for job, *_ in backend.seen]
+    backend.release.set()
+    runner.join(timeout=10)
+    assert started[:2] == ["big-1", "small"]
+    assert [job for job, *_ in backend.seen][2] == "big-2"

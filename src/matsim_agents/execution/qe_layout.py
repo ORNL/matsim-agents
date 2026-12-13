@@ -259,40 +259,40 @@ def choose(
         raise LayoutError("a size-aware QE layout needs devices on the node (GPU builds)")
     memory = spec.memory_for(n_atoms)
     usable = device_memory_gb * spec.memory_margin
-    devices_per_pool = max(1, math.ceil(memory / usable))
+    min_width = max(1, math.ceil(memory / usable))
     max_devices = spec.max_nodes * devices_per_node
-    if devices_per_pool > max_devices:
+    if min_width > max_devices:
         raise LayoutError(
-            f"one k-point of a {n_atoms}-atom cell needs ~{memory:g} GB, {devices_per_pool} "
+            f"one k-point of a {n_atoms}-atom cell needs ~{memory:g} GB, {min_width} "
             f"device(s) of {device_memory_gb:g} GB; max_nodes={spec.max_nodes} gives "
             f"{max_devices}"
         )
     units = count.pool_units
     candidates = []
     for npool in _divisors(units):
-        devices = npool * devices_per_pool
-        host = spec.host_gb_per_rank(n_atoms, units // npool, devices_per_pool)
-        ranks_cap = devices_per_node
-        if host is not None:
-            ranks_cap = min(ranks_cap, int(spec.host_memory_gb * spec.memory_margin // host))
-            if ranks_cap < 1:
-                continue
-        # The launcher starts the same ranks on every node, and every rank belongs to an equal
-        # pool, so the ranks (npool x devices per pool) must split evenly over the nodes; the
-        # fewest such nodes is used (per-node ranks may be below the device count).
-        nodes = next(
-            (
-                n
-                for n in range(math.ceil(devices / ranks_cap), spec.max_nodes + 1)
-                if devices % n == 0
-            ),
-            None,
-        )
-        if nodes is not None:
-            candidates.append((npool, devices, nodes))
+        # A pool may be wider than memory needs when that lets its ranks split evenly.
+        for width in range(min_width, max_devices // npool + 1):
+            devices = npool * width
+            host = spec.host_gb_per_rank(n_atoms, units // npool, width)
+            ranks_cap = devices_per_node
+            if host is not None:
+                ranks_cap = min(ranks_cap, int(spec.host_memory_gb * spec.memory_margin // host))
+                if ranks_cap < 1:
+                    continue
+            # The launcher starts the same ranks on every node, so they must split evenly.
+            nodes = next(
+                (
+                    n
+                    for n in range(math.ceil(devices / ranks_cap), spec.max_nodes + 1)
+                    if devices % n == 0
+                ),
+                None,
+            )
+            if nodes is not None:
+                candidates.append((npool, width, devices, nodes))
     if not candidates:
         raise LayoutError(
-            f"no pool count divides {units} pool unit(s) into pools of {devices_per_pool} "
+            f"no pool count divides {units} pool unit(s) into pools of >= {min_width} "
             f"device(s) within max_nodes={spec.max_nodes} and host RAM"
         )
     seconds = spec.seconds_for(n_atoms)
@@ -303,32 +303,34 @@ def choose(
             f"{sorted(spec.seconds_per_unit_iteration)}); time one SCF iteration of this size first"
         )
 
-    def estimate(c: tuple[int, int, int]) -> float | None:
+    def estimate(c: tuple[int, int, int, int]) -> float | None:
         return None if seconds is None else seconds * units / c[0]
 
-    # Fewest nodes first, then the most pools on those nodes (fewer k-points per pool).
-    ordered = sorted(candidates, key=lambda c: (c[2], -c[0]))
+    # Fewest nodes, then the most pools (fewer k-points each), then the narrowest pools.
+    ordered = sorted(candidates, key=lambda c: (c[3], -c[0], c[1]))
     if target is not None and seconds is not None:
         meeting = [c for c in ordered if estimate(c) <= target]
         if meeting:
-            npool, devices, nodes = meeting[0]
-            why = f"fewest nodes with ~{estimate(meeting[0]):.0f} s/iteration <= {target:g} s"
+            chosen = meeting[0]
+            why = f"fewest nodes with ~{estimate(chosen):.0f} s/iteration <= {target:g} s"
         else:
-            npool, devices, nodes = min(ordered, key=lambda c: (estimate(c), c[2]))
+            chosen = min(ordered, key=lambda c: (estimate(c), c[3], c[1]))
             why = (
                 f"no layout within max_nodes={spec.max_nodes} meets {target:g} s/iteration; "
-                f"fastest is ~{estimate((npool, devices, nodes)):.0f} s"
+                f"fastest is ~{estimate(chosen):.0f} s"
             )
     else:
-        npool, devices, nodes = ordered[0]
+        chosen = ordered[0]
         why = "fewest nodes that fit memory"
+    npool, devices_per_pool, devices, nodes = chosen
     ranks_per_node = devices // nodes
     host = spec.host_gb_per_rank(n_atoms, units // npool, devices_per_pool)
     if host is not None:
         why += f"; ~{host:.0f} GB host RAM per rank"
     reason = (
         f"{count.irreducible} irreducible k-point(s) x {count.spin_channels} spin = {units} "
-        f"pool unit(s); ~{memory:g} GB per k-point -> {devices_per_pool} device(s) per pool; "
+        f"pool unit(s); ~{memory:g} GB per k-point -> >= {min_width} device(s) per pool; "
+        f"{devices_per_pool} used; "
         f"npool={npool} on {nodes} node(s): {why}"
     )
     return QELayout(
@@ -356,11 +358,14 @@ def kpoints_of_input(text: str) -> KPointCount:
     numbers = [int(x) for x in mesh_match.group(1).split()[:6]]
     mesh, shift = numbers[:3], (numbers[3:6] or [0, 0, 0])
 
-    def flag(name: str) -> bool:
-        found = re.search(rf"^\s*{name}\s*=\s*\.?(true|t|false|f)\.?", text, re.I | re.M)
-        return bool(found) and found.group(1).lower() in ("true", "t")
+    from ase.io.espresso import read_fortran_namelist
 
-    nspin = re.search(r"^\s*nspin\s*=\s*(\d+)", text, re.I | re.M)
+    namelists, _ = read_fortran_namelist(io.StringIO(text))
+    system = namelists.get("system", {})
+
+    def flag(name: str) -> bool:
+        return bool(system.get(name, False))
+
     if flag("noncolin") or flag("lspinorb"):
         raise ValueError("a size-aware layout supports collinear runs only (noncolin is set)")
     atoms = read(io.StringIO(text), format="espresso-in")
@@ -371,7 +376,7 @@ def kpoints_of_input(text: str) -> KPointCount:
         mesh,
         shift,
         labels=labels,
-        spin_polarized=bool(nspin) and int(nspin.group(1)) == 2,
+        spin_polarized=int(system.get("nspin", 1)) == 2,
         use_symmetry=not flag("nosym"),
         time_reversal=not flag("noinv"),
     )
