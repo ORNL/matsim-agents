@@ -57,6 +57,22 @@ A configuration or dataset change should create a new run or a new versioned
 artifact with parent lineage. It must not rewrite the provenance of an older
 result.
 
+### QE warm start from a converged neighbour
+
+With `dft.qe.warm_start.enabled: true`, a `pw.x` single point starts from the converged state of a
+nearby structure instead of atomic+random wavefunctions (`backends/dft/qe_warm_start.py`). A donor
+qualifies only when its input equals the new one apart from the atomic coordinates and run control
+(same cell, species labels per site, magnetization, k-points, cutoffs, thresholds), it converged, it
+ran with the same MPI ranks and k-point pools, and its atoms are within `max_rms_displacement_A`
+(default 0.5 Å). Donors are looked up in the job's attempt archive and in `search_dirs`.
+
+The nearest donor's `pwscf.save` is moved, not copied, into the new run, so each donor serves one
+run; `warm_start.json` in the new run and `warm_start_donated.json` in the donor record the link.
+The donor's `pw.in` and `pw.out`, and therefore its label, are kept. No donor, or a warm launch that
+fails, means a cold start. A 54-atom W-alloy DLM frame on Lux gave the same total energy to all
+printed digits and forces within 2e-5 Ry/bohr, in 48 instead of 66 SCF iterations (20% less wall
+time).
+
 ## Dataset governance
 
 Before labeled structures enter a training dataset, validation checks finite

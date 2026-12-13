@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, model_validator
 from matsim_agents.backends.dft.qe_checkpoint import QECheckpointConfig
 from matsim_agents.backends.dft.qe_fm_collapse import FMCollapseConfig
 from matsim_agents.backends.dft.qe_scf_fallback import SCFFallbackConfig
+from matsim_agents.backends.dft.qe_warm_start import QEWarmStartConfig
 
 # Placement settings that moved to the ``resources:`` plan (docs/resource-dispatch.md).
 _MOVED_TO_RESOURCES = {
@@ -172,6 +173,8 @@ class QEBackendConfig(BaseModel):
     # Rerun a spin-polarized SCF that collapsed or did not converge with a more stable mixing,
     # from its saved density, to the same conv_thr (qe_scf_fallback).
     scf_fallback: SCFFallbackConfig = Field(default_factory=SCFFallbackConfig)
+    # Start from the converged state of a neighbouring structure (qe_warm_start).
+    warm_start: QEWarmStartConfig = Field(default_factory=QEWarmStartConfig)
 
     @model_validator(mode="after")
     def _check_hubbard(self) -> QEBackendConfig:

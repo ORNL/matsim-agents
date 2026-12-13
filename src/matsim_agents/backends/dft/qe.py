@@ -40,7 +40,12 @@ from typing import TYPE_CHECKING, Any
 
 from ase.io import read as ase_read
 
-from matsim_agents.backends.dft import qe_checkpoint, qe_fm_collapse, qe_scf_fallback
+from matsim_agents.backends.dft import (
+    qe_checkpoint,
+    qe_fm_collapse,
+    qe_scf_fallback,
+    qe_warm_start,
+)
 from matsim_agents.backends.dft.base import DFTJobSpec, DFTResult
 from matsim_agents.backends.dft.launch_env import LAUNCHER_NPOOL_ENV, dft_timeout_sec, with_npool
 from matsim_agents.backends.dft.process import TIMEOUT_RETURN_CODE
@@ -273,6 +278,24 @@ class QEBackend:
             os.path.join(spec.work_dir, "pwscf.EXIT"),
             os.path.join(spec.work_dir, "tmp", "pwscf.EXIT"),
         ]
+        donor = None
+        if cfg.warm_start.enabled and fallback is None:
+            try:
+                donor = qe_warm_start.claim(
+                    spec.work_dir,
+                    Path(input_path).read_text(),
+                    cfg.warm_start,
+                    ranks=launch.node_count * launch.ranks_per_node,
+                    npool=int(env.get(LAUNCHER_NPOOL_ENV) or 1),
+                )
+            except Exception as exc:  # noqa: BLE001 - no donor: cold start
+                log.warning("%s: warm start skipped: %s", spec.job_id, exc)
+        warm_note = (
+            f"warm start from {donor.work_dir} (RMS displacement {donor.rms_displacement_A:.3f} A)"
+            if donor is not None
+            else None
+        )
+        warm_pending = donor is not None
         result: DFTResult | None = None
         # One launch per checkpoint segment. A segment that stopped at checkpoint.segment_sec is
         # relaunched here, in the same job, from its saved state (qe_checkpoint.relaunch_in_place).
@@ -310,6 +333,15 @@ class QEBackend:
                         notes=f"checkpoint refused: {exc}",
                         scf_fallback=fallback,
                     )
+
+            # Only the first launch starts from the donor; later segments use their own state.
+            warm = warm_pending and (plan is None or not plan.restart)
+            warm_pending = False
+            if warm:
+                text = Path(input_path).read_text()
+                Path(input_path).write_text(
+                    qe_checkpoint.set_keys(text, "electrons", qe_warm_start.warm_keys())
+                )
 
             t0 = time.time()
             timed_out = False
@@ -358,6 +390,24 @@ class QEBackend:
                     result.converged = False
                 note = qe_checkpoint.status_note(plan, status)
                 result.notes = f"{result.notes}; {note}" if result.notes else note
+            if warm:
+                result.notes = f"{result.notes}; {warm_note}" if result.notes else warm_note
+                with open(stdout_path, errors="replace") as f:
+                    stopped = qe_checkpoint.was_stopped(f.read())
+                if rc != 0 and not timed_out and not stopped and collapse is None:
+                    # The donor's state could not be used: start this run cold.
+                    log.warning("%s: warm-started pw.x failed (rc %s); cold start", spec.job_id, rc)
+                    os.replace(stdout_path, f"{stdout_path}.warm")
+                    import shutil
+
+                    shutil.rmtree(
+                        qe_warm_start._save_dir(Path(spec.work_dir), Path(input_path).read_text()),
+                        ignore_errors=True,
+                    )
+                    donor = None
+                    warm_note = None
+                    self._render_input(spec, input_path, fallback=fallback is not None)
+                    continue
             reason = None
             if use_fallback and fallback is None and not result.converged:
                 if collapse is not None:
