@@ -79,11 +79,17 @@ def irreducible_kpoints(
     time_reversal: bool = True,
     symprec: float = 1e-5,
 ) -> KPointCount:
-    """Count the irreducible k-points of a Monkhorst-Pack *mesh* for *atoms*.
+    """Count the irreducible k-points of a Monkhorst-Pack *mesh* for *atoms*, as pw.x does.
 
     *labels* are the per-site species labels of the input (``Cr1``/``Cr2`` for a magnetic
     split), so sites pw.x treats as different are not related by symmetry. ``use_symmetry`` and
     ``time_reversal`` follow pw.x's ``nosym`` and ``noinv``.
+
+    pw.x (``setup.f90``) first reduces the mesh with the rotations of the Bravais lattice
+    (``kpoint_grid``), then ``irreducible_BZ`` unfolds each point's star under those rotations
+    and reduces it with the crystal's own symmetry. When the mesh or its shift lacks the
+    lattice's symmetry, that star holds points off the mesh, so the count is taken over the
+    lattice-rotated mesh, not the mesh alone.
     """
     import spglib
 
@@ -98,17 +104,47 @@ def irreducible_kpoints(
         count = _time_reversal_classes(points) if time_reversal else len(points)
         return KPointCount(count, mesh, 1, spins)  # type: ignore[arg-type]
     types = {label: index for index, label in enumerate(sorted(set(labels)))}
-    cell = (np.asarray(atoms.cell[:]), atoms.get_scaled_positions(), [types[x] for x in labels])
-    mapping, _ = spglib.get_ir_reciprocal_mesh(
-        mesh, cell, is_shift=list(shift), is_time_reversal=time_reversal, symprec=symprec
+    lattice = np.asarray(atoms.cell[:])
+    cell = (lattice, atoms.get_scaled_positions(), [types[x] for x in labels])
+    crystal = (spglib.get_symmetry(cell, symprec=symprec) or {}).get("rotations")
+    bravais = (spglib.get_symmetry((lattice, [[0, 0, 0]], [0]), symprec=symprec) or {}).get(
+        "rotations"
     )
-    symmetry = spglib.get_symmetry(cell, symprec=symprec) or {"rotations": [None]}
+    identity = np.eye(3, dtype=int)[None]
+    crystal = identity if crystal is None else np.asarray(crystal)
+    bravais = identity if bravais is None else np.asarray(bravais)
     return KPointCount(
-        irreducible=len(np.unique(mapping)),
+        irreducible=_star_count(mesh, shift, bravais, crystal, time_reversal),
         mesh=mesh,  # type: ignore[arg-type]
-        symmetry_operations=len(symmetry["rotations"]),
+        symmetry_operations=len(crystal),
         spin_channels=spins,
     )
+
+
+def _star_count(mesh, shift, bravais, crystal, time_reversal: bool) -> int:
+    """Orbits of the crystal group on the mesh closed under the lattice rotations (exact ints)."""
+    # k_i = (2 m_i + s_i) / (2 n_i): integers modulo a common denominator keep the rotations exact.
+    denom = 2 * math.lcm(*mesh)
+    scale = np.array([denom // (2 * n) for n in mesh])
+    grid = np.stack(np.meshgrid(*[np.arange(n) for n in mesh], indexing="ij"), axis=-1).reshape(
+        -1, 3
+    )
+    points = ((2 * grid + np.array(shift)) * scale) % denom
+    # Direct-space rotation R acts on reciprocal crystal coordinates as R^-T; over a group the set
+    # {R^-T} equals {R^T}.
+    signs = (1, -1) if time_reversal else (1,)
+    lattice_ops = [sign * r.T for r in bravais for sign in signs]
+    crystal_ops = [sign * r.T for r in crystal for sign in signs]
+    closure = {tuple(int(v) for v in (op @ k) % denom) for k in points for op in lattice_ops}
+    seen: set[tuple[int, ...]] = set()
+    orbits = 0
+    for k in closure:
+        if k in seen:
+            continue
+        orbits += 1
+        vec = np.array(k)
+        seen.update(tuple(int(v) for v in (op @ vec) % denom) for op in crystal_ops)
+    return orbits
 
 
 class QELayoutSpec(BaseModel):
@@ -384,6 +420,9 @@ def kpoints_of_input(text: str) -> KPointCount:
 
     if flag("noncolin") or flag("lspinorb"):
         raise ValueError("a size-aware layout supports collinear runs only (noncolin is set)")
+    if flag("nosym_evc"):
+        # pw.x then uses the full mesh plus lattice-rotated points; not counted here.
+        raise ValueError("a size-aware layout does not count k-points with nosym_evc set")
     atoms = read(io.StringIO(text), format="espresso-in")
     block = re.split(r"ATOMIC_POSITIONS[^\n]*\n", text, maxsplit=1, flags=re.I)[1]
     labels = [line.split()[0] for line in block.strip().splitlines()[: len(atoms)]]

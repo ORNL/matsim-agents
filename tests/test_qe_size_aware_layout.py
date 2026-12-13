@@ -181,6 +181,28 @@ def test_kpoints_of_input_refuses_what_it_cannot_count():
         kpoints_of_input(text.replace("K_POINTS automatic\n  6 6 6  0 0 0", "K_POINTS gamma"))
     with pytest.raises(ValueError, match="collinear"):
         kpoints_of_input(text.replace("nspin = 2", "noncolin = .true."))
+    with pytest.raises(ValueError, match="nosym_evc"):
+        kpoints_of_input(text.replace("nspin = 2", "nspin = 2\n  nosym_evc = .true."))
+
+
+def test_meshes_without_the_lattice_symmetry_count_the_rotated_points():
+    # pw.x unfolds each mesh point under the cubic lattice rotations before reducing by the
+    # crystal's symmetry. On a cubic cell without crystal symmetry, a mesh or shift that is not
+    # cubic therefore gives more k-points than the mesh reduced by time reversal alone. Counts
+    # printed by pw.x on Lux (QE 7.4.1) for a rattled 16-atom W/Mo cell:
+    rng = np.random.default_rng(0)
+    atoms = bulk("W", "bcc", a=3.17, cubic=True).repeat((2, 2, 2))
+    atoms.set_chemical_symbols(list(rng.choice(["W", "Mo"], size=len(atoms))))
+    atoms.rattle(0.03, seed=1)
+    for mesh, shift, qe_count in [
+        ((4, 4, 4), (0, 0, 0), 36),
+        ((4, 4, 2), (0, 0, 0), 32),  # the mesh alone: 20
+        ((4, 4, 4), (1, 1, 1), 32),
+        ((4, 4, 4), (1, 0, 0), 96),  # 32
+        ((5, 5, 3), (0, 0, 0), 106),  # 38
+        ((3, 4, 5), (0, 1, 0), 174),  # 30
+    ]:
+        assert irreducible_kpoints(atoms, mesh, shift).irreducible == qe_count, (mesh, shift)
 
 
 # -- choosing pools and nodes -------------------------------------------------------------------

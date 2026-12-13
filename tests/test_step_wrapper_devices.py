@@ -94,7 +94,7 @@ def test_whole_node_placement_keeps_slurm_binding(tmp_path, name):
     assert not any(arg.startswith(f"{vendor}_VISIBLE_DEVICES") for arg in args)
 
 
-@pytest.mark.parametrize("name", ["frontier-qe", "lux-qe"])
+@pytest.mark.parametrize("name", ["frontier-qe", "lux-qe", "perlmutter-qe"])
 @pytest.mark.parametrize("npool", ["8", None])
 def test_qe_npool_reaches_pw_only_when_set(tmp_path, monkeypatch, name, npool):
     if npool is None:
@@ -146,6 +146,17 @@ def test_aurora_steps_bind_rank_cores_and_placed_tiles(tmp_path, name):
     assert "--depth=8" in args and "--cpu-bind=depth" in args
     assert "--gpu-bind=list:4:5:4:5" in args
     assert args[-1] == "ZE=unset"  # mpiexec sets each rank's mask from --gpu-bind
+
+
+@pytest.mark.parametrize("npool", ["6", None])
+def test_aurora_qe_npool_reaches_pw_only_when_set(tmp_path, monkeypatch, npool):
+    if npool is None:
+        monkeypatch.delenv("QE_NPOOL", raising=False)
+    else:
+        monkeypatch.setenv("QE_NPOOL", npool)
+    args = _run_aurora(tmp_path, AURORA["aurora-qe"], "0,1", ranks_per_node=2)
+    tail = args[args.index("pw.x") : -1]
+    assert tail == (["pw.x", "-in", "pw.in", "-nk", "6"] if npool else ["pw.x", "-in", "pw.in"])
 
 
 @pytest.mark.parametrize("name", sorted(AURORA))

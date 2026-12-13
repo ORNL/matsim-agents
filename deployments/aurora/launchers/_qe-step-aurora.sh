@@ -26,6 +26,9 @@ GPU_ARGS=(--gpu-bind="list:$(IFS=:; echo "${RANK_TILES[*]}")")
 # mpiexec sets each rank's ZE_AFFINITY_MASK from --gpu-bind (FLAT tile indices).
 unset ZE_AFFINITY_MASK
 export ZE_FLAT_DEVICE_HIERARCHY=FLAT
-echo "[step] cpu_args=${CPU_ARGS[*]} gpu_args=${GPU_ARGS[*]}"
+# QE_NPOOL (optional): k-point pools, passed as pw.x -nk. Unset: QE default (one pool).
+POOL_ARGS=()
+if [[ -n "${QE_NPOOL:-}" ]]; then POOL_ARGS=(-nk "${QE_NPOOL}"); fi
+echo "[step] cpu_args=${CPU_ARGS[*]} gpu_args=${GPU_ARGS[*]} pool_args=${POOL_ARGS[*]}"
 exec mpiexec --hosts "${HOSTS}" -n "${TOTAL_RANKS}" --ppn "${RANKS_PER_NODE}" \
-  "${CPU_ARGS[@]}" "${GPU_ARGS[@]}" "${PW_BIN}" -in "${INPUT}"
+  "${CPU_ARGS[@]}" "${GPU_ARGS[@]}" "${PW_BIN}" -in "${INPUT}" "${POOL_ARGS[@]}"
