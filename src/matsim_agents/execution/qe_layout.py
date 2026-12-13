@@ -43,6 +43,9 @@ class KPointCount:
     mesh: tuple[int, int, int]
     symmetry_operations: int
     spin_channels: int
+    # Plane waves of one k-point x bands: pw.x holds a rank's share as one record whose length
+    # is a 32-bit integer. None when the bands could not be counted before the run.
+    wavefunction_words: int | None = None
 
     @property
     def pool_units(self) -> int:
@@ -233,6 +236,13 @@ class QELayout:
         return asdict(self)
 
 
+# pw.x's buffer record length (nwordwfc = nbnd x npwx) is a default INTEGER; past this it
+# turns negative and open_buffer stops with "cannot open unit".
+MAX_RECORD_WORDS = 2**31 - 1
+# npwx is the largest k-point's plane waves on the busiest rank; the sphere estimate is ~2% low.
+RECORD_MARGIN = 1.10
+
+
 def _divisors(n: int) -> list[int]:
     return sorted({d for i in range(1, math.isqrt(n) + 1) if n % i == 0 for d in (i, n // i)})
 
@@ -260,6 +270,10 @@ def choose(
     memory = spec.memory_for(n_atoms)
     usable = device_memory_gb * spec.memory_margin
     min_width = max(1, math.ceil(memory / usable))
+    record_width = 1
+    if count.wavefunction_words is not None:
+        record_width = math.ceil(count.wavefunction_words * RECORD_MARGIN / MAX_RECORD_WORDS)
+        min_width = max(min_width, record_width)
     max_devices = spec.max_nodes * devices_per_node
     if min_width > max_devices:
         raise LayoutError(
@@ -329,7 +343,9 @@ def choose(
         why += f"; ~{host:.0f} GB host RAM per rank"
     reason = (
         f"{count.irreducible} irreducible k-point(s) x {count.spin_channels} spin = {units} "
-        f"pool unit(s); ~{memory:g} GB per k-point -> >= {min_width} device(s) per pool; "
+        f"pool unit(s); ~{memory:g} GB per k-point"
+        + (f", 32-bit wavefunction record -> >= {record_width} rank(s)" if record_width > 1 else "")
+        + f" -> >= {min_width} device(s) per pool; "
         f"{devices_per_pool} used; "
         f"npool={npool} on {nodes} node(s): {why}"
     )
@@ -371,7 +387,7 @@ def kpoints_of_input(text: str) -> KPointCount:
     atoms = read(io.StringIO(text), format="espresso-in")
     block = re.split(r"ATOMIC_POSITIONS[^\n]*\n", text, maxsplit=1, flags=re.I)[1]
     labels = [line.split()[0] for line in block.strip().splitlines()[: len(atoms)]]
-    return irreducible_kpoints(
+    count = irreducible_kpoints(
         atoms,
         mesh,
         shift,
@@ -380,6 +396,59 @@ def kpoints_of_input(text: str) -> KPointCount:
         use_symmetry=not flag("nosym"),
         time_reversal=not flag("noinv"),
     )
+    words = _wavefunction_words(text, namelists, atoms, labels)
+    if words is None:
+        return count
+    return KPointCount(
+        count.irreducible, count.mesh, count.symmetry_operations, count.spin_channels, words
+    )
+
+
+_BOHR_ANGSTROM = 0.529177210903
+
+
+def _wavefunction_words(text: str, namelists, atoms, labels: list[str]) -> int | None:
+    """Plane waves of one k-point x bands, or ``None`` if the bands cannot be counted."""
+    import re
+    from pathlib import Path
+
+    system = namelists.get("system", {})
+    ecutwfc = system.get("ecutwfc")
+    if ecutwfc is None:
+        return None
+    nbnd = system.get("nbnd")
+    if nbnd is None:
+        species = re.search(r"ATOMIC_SPECIES\s*\n(.*?)(?:\n\s*\n|\n[A-Z_]{4,})", text, re.S)
+        pseudo_dir = Path(str(namelists.get("control", {}).get("pseudo_dir", ".")))
+        if species is None:
+            return None
+        valence = {}
+        for line in species.group(1).splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            upf = pseudo_dir / parts[2]
+            try:
+                head = upf.read_text(errors="replace")[:200_000]
+            except OSError:
+                return None
+            z = re.search(r'z_valence\s*=\s*"\s*([-+0-9.eEdD]+)', head) or re.search(
+                r"([-+0-9.eEdD]+)\s+Z valence", head
+            )
+            if z is None:
+                return None
+            valence[parts[0]] = float(z.group(1).replace("d", "e").replace("D", "e"))
+        try:
+            nelec = sum(valence[label] for label in labels) - float(system.get("tot_charge", 0.0))
+        except KeyError:
+            return None
+        nbnd = math.ceil(nelec / 2)
+        if str(system.get("occupations", "")).lower() in ("smearing", "tetrahedra"):
+            nbnd = max(math.ceil(1.2 * nelec / 2), nbnd + 4)
+    # Plane waves inside |k+G|^2 < ecutwfc (Ry, bohr^-2): V k^3 / (6 pi^2).
+    volume = atoms.get_volume() / _BOHR_ANGSTROM**3
+    plane_waves = volume * float(ecutwfc) ** 1.5 / (6 * math.pi**2)
+    return int(plane_waves * int(nbnd))
 
 
 __all__ = [

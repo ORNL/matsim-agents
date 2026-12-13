@@ -154,6 +154,26 @@ def test_kpoints_of_input_reads_several_assignments_on_one_line():
         kpoints_of_input(text.replace("noinv=.true.", "noinv=.true., noncolin=.true."))
 
 
+def test_kpoints_of_input_estimates_the_wavefunction_record():
+    atoms = bulk("Cr", "bcc", a=2.88, cubic=True)
+    text = _pw_in(atoms, ["Cr1", "Cr2"]).replace("  nspin = 2\n", "  nspin = 2\n  nbnd = 40\n")
+    count = kpoints_of_input(text)
+    volume_bohr = atoms.get_volume() / 0.529177210903**3
+    assert count.wavefunction_words == int(volume_bohr * 180**1.5 / (6 * np.pi**2) * 40)
+    # Without nbnd and without readable pseudopotentials the bands are unknown: no limit.
+    assert kpoints_of_input(_pw_in(atoms, ["Cr1", "Cr2"])).wavefunction_words is None
+
+
+def test_a_pool_has_enough_ranks_for_the_32_bit_wavefunction_record():
+    # 432-atom W alloy: ~6.7e9 words (QE printed 1936943 plane waves x 3557 bands). Three ranks per
+    # pool overflowed pw.x's record length on Lux; the rule asks for four.
+    count = KPointCount(14, (3, 3, 3), 1, 2, wavefunction_words=6_735_000_000)
+    spec = QELayoutSpec(max_nodes=8, memory_gb_per_kpoint={1: 10.0})
+    layout = choose(count, n_atoms=432, spec=spec, devices_per_node=8, device_memory_gb=288)
+    assert layout.devices_per_pool >= 4
+    assert "32-bit wavefunction record" in layout.reason
+
+
 def test_kpoints_of_input_refuses_what_it_cannot_count():
     atoms = bulk("Cr", "bcc", a=2.88, cubic=True)
     text = _pw_in(atoms, ["Cr1", "Cr2"])
