@@ -62,8 +62,27 @@ def test_subset_placement_takes_the_node_and_masks_inside_the_step(tmp_path, nam
     assert "--gpus-per-node=4" in args and "--gpu-bind=none" in args
     # Other pools may hold the node's other GPUs, so the step overlaps them.
     assert "--overlap" in args and "--exclusive" not in args
+    if name == "lux-qe":
+        assert "MATSIM_DEVICE_MASK=1,2,3" in args
+        return
     assert f"{vendor}_VISIBLE_DEVICES=1,2,3" in args
     assert args.index(f"{vendor}_VISIBLE_DEVICES=1,2,3") < len(args) - 1
+
+
+def test_lux_qe_gives_each_rank_its_own_placed_device(tmp_path):
+    args = _run(tmp_path, WRAPPERS["lux-qe"][0], "4,6", "2", node_devices="8")
+    selector = args[args.index("-c", args.index("bash")) + 1]
+    seen = []
+    for local_id in range(4):
+        out = subprocess.run(
+            ["bash", "-c", selector, "_", "bash", "-c", "echo $ROCR_VISIBLE_DEVICES"],
+            env={**os.environ, "MATSIM_DEVICE_MASK": "4,6", "SLURM_LOCALID": str(local_id)},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        seen.append(out.stdout.strip())
+    assert seen == ["4", "6", "4", "6"]
 
 
 @pytest.mark.parametrize("name", sorted(WRAPPERS))
