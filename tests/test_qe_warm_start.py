@@ -266,6 +266,54 @@ def test_a_failed_warm_launch_starts_cold(tmp_path, monkeypatch):
     assert (work / "pw.out.warm").is_file()
 
 
+def test_a_retry_with_checkpoint_history_takes_no_donor(tmp_path, monkeypatch):
+    # An earlier launch was killed before pw.x saved anything: the retry must not take a donor,
+    # whose save dir checkpoint.prepare would then treat as this run's restart state.
+    monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
+    archive = tmp_path / "dft_attempts"
+    donor = _done_run(archive, "a1", _pw_in(x=1.46))
+    seen = []
+
+    def pw(work, input_path):
+        lists = ck._namelists(input_path.read_text())
+        seen.append((lists["control"].get("restart_mode"), lists["electrons"].get("startingwfc")))
+        (work / "pw.out").write_text(CONVERGED)
+        return 0
+
+    backend, atoms = _backend(monkeypatch, pw, checkpoint={"enabled": True, "margin_sec": 60})
+    work = archive / "new" / "job"
+    work.mkdir(parents=True)
+    (work / ck.STATE_FILE).write_text(
+        json.dumps(
+            {
+                "schema": ck.SCHEMA,
+                "input_sha256": "x",
+                "input_file": "pw.in",
+                "stdout": "pw.out",
+                "segments": [{"segment": 1, "status": "running", "restart": False}],
+            }
+        )
+    )
+    backend._write_input = lambda spec, path, fallback: Path(path).write_text(  # type: ignore[method-assign]
+        _pw_in().replace("  max_seconds = 3000\n", "")
+    )
+    import hashlib
+
+    (work / ck.STATE_FILE).write_text(
+        (work / ck.STATE_FILE)
+        .read_text()
+        .replace(
+            '"x"',
+            json.dumps(
+                hashlib.sha256(_pw_in().replace("  max_seconds = 3000\n", "").encode()).hexdigest()
+            ),
+        )
+    )
+    backend.run_one(DFTJobSpec("cr2", atoms, str(work), launch=LAUNCH))
+    assert seen == [(None, None)]  # from scratch: no restart, no donor wavefunctions
+    assert (donor / "tmp" / "pwscf.save" / "data-file-schema.xml").is_file()  # not claimed
+
+
 def test_no_donor_is_a_plain_cold_start(tmp_path, monkeypatch):
     seen = []
 

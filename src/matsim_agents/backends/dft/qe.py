@@ -282,7 +282,10 @@ class QEBackend:
             os.path.join(spec.work_dir, "tmp", "pwscf.EXIT"),
         ]
         donor = None
-        if cfg.warm_start.enabled and fallback is None:
+        # A run with checkpoint history resumes or restarts on its own: a donor's save dir there
+        # would be taken for its restart state (restart_mode='restart' reloads its coordinates).
+        first_launch = not cfg.checkpoint.enabled or qe_checkpoint.load_state(spec.work_dir) is None
+        if cfg.warm_start.enabled and fallback is None and first_launch:
             try:
                 donor = qe_warm_start.claim(
                     spec.work_dir,
