@@ -30,6 +30,7 @@ from matsim_agents.workflows.defect_catalog import CatalogConfig, generate_catal
 from matsim_agents.workflows.neb_mlip import (
     NebMlipConfig,
     NebMlipError,
+    NebSettings,
     build_transitions,
     plan_neb_mlip,
     run_neb_mlip,
@@ -97,13 +98,15 @@ def test_vacant_sites_of_monovacancy(catalog):
         )
 
 
-def stand_in_mlip(monkeypatch):
+def stand_in_mlip(monkeypatch, seen=None):
     """Patch calculator, endpoint relaxation and model id: EMT checks bookkeeping, not physics."""
     import matsim_agents.backends.mlip.calculator as calc
     import matsim_agents.backends.mlip.pool as pool
     import matsim_agents.backends.mlip.relaxation as relaxation
 
     def fake_relax(args, calculators=None):
+        if seen is not None:
+            seen.append(args)
         atoms = read(args.structure_path)
         atoms.calc = EMT()
         target = Path(args.output_dir) / "relaxed.extxyz"
@@ -139,6 +142,25 @@ def test_run_with_stand_in_calculator(catalog, tmp_path, monkeypatch):
     record = json.loads((tmp_path / "out" / item["record"]).read_text())
     assert record["magnetic_verdict"] == "not_assessed"
     assert record["transition"]["calculation"]["method_id"].endswith("stand-in")
+
+
+def test_endpoint_force_growth_threshold_reaches_the_relaxer(catalog, tmp_path, monkeypatch):
+    seen = []
+    stand_in_mlip(monkeypatch, seen)
+    cfg = _config(
+        catalog,
+        [{"label": "v", "hops": {"entry": "V1", "max_hops": 1}}],
+        neb={
+            "n_images": 5,
+            "max_steps": 40,
+            "interpolation": "linear",
+            "fmax_eV_per_A": 0.3,
+            "endpoint_force_growth_threshold": None,
+        },
+    )
+    run_neb_mlip(cfg, tmp_path / "out")
+    assert seen and all(a.relative_increase_threshold is None for a in seen)
+    assert NebSettings().endpoint_force_growth_threshold == 0.2
 
 
 def test_cli_dry_run(catalog, tmp_path):

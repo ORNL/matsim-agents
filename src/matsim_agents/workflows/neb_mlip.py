@@ -135,6 +135,12 @@ class NebSettings(_Model):
     relax_endpoints: bool = True
     endpoint_fmax_eV_per_A: float = Field(0.02, gt=0, allow_inf_nan=False)
     endpoint_max_steps: StrictInt = Field(300, ge=1)
+    endpoint_force_growth_threshold: float | None = Field(
+        0.2,
+        ge=0,
+        allow_inf_nan=False,
+        description="Abort on one-step max-force growth above this fraction; None disables.",
+    )
     min_distance_A: float = Field(0.8, gt=0, allow_inf_nan=False)
     max_step_A: float = Field(1.0, gt=0, allow_inf_nan=False)
 
@@ -606,6 +612,7 @@ def _run_one(
         relax_endpoints=settings.relax_endpoints,
         endpoint_fmax_eV_per_A=settings.endpoint_fmax_eV_per_A,
         endpoint_max_steps=settings.endpoint_max_steps,
+        endpoint_force_growth_threshold=settings.endpoint_force_growth_threshold,
         min_distance_A=settings.min_distance_A,
         max_step_A=settings.max_step_A,
         resume=False,
