@@ -195,6 +195,7 @@ def _backend(monkeypatch, pw, **cfg):
     monkeypatch.setattr(qe_module.subprocess, "run", run)
     monkeypatch.setattr(qe_module, "_parse_site_moments", lambda *a: None)
     monkeypatch.setenv("MATSIM_DFT_NPOOL", "8")
+    cfg = {"warm_start": {"enabled": True}, "scf_fallback": {"enabled": False}, **cfg}
     backend = qe_module.QEBackend(
         QEBackendConfig(
             pw_bin="/x/pw.x",
@@ -202,8 +203,6 @@ def _backend(monkeypatch, pw, **cfg):
             pseudo_dir="/x",
             kpts=(6, 6, 6),
             timeout_sec=3600,
-            warm_start={"enabled": True},
-            scf_fallback={"enabled": False},
             **cfg,
         )
     )
@@ -327,7 +326,10 @@ def test_an_explicit_restart_input_takes_no_donor(tmp_path):
     assert (donor / "tmp" / "pwscf.save" / "data-file-schema.xml").is_file()
 
 
-def test_a_killed_warm_launch_does_not_restart_from_the_donor_state(tmp_path, monkeypatch):
+@pytest.mark.parametrize("warm_on_retry", [True, False])
+def test_a_killed_warm_launch_does_not_restart_from_the_donor_state(
+    tmp_path, monkeypatch, warm_on_retry
+):
     # The first warm launch is killed after checkpoint.prepare recorded it but before pw.x saved:
     # the save dir still holds the donor's state. The retry must start from scratch.
     monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
@@ -350,6 +352,13 @@ def test_a_killed_warm_launch_does_not_restart_from_the_donor_state(tmp_path, mo
         backend.run_one(spec)
     assert calls == [(None, "file")]  # the warm launch
     assert (work / "tmp" / "pwscf.save" / "data-file-schema.xml").is_file()  # donor state left
+    if not warm_on_retry:
+        backend, _ = _backend(
+            monkeypatch,
+            pw,
+            checkpoint={"enabled": True, "margin_sec": 60},
+            warm_start={"enabled": False},
+        )
     result = backend.run_one(spec)
     assert calls[1] == (None, None)  # cold, not restart_mode='restart' on the donor's state
     assert result.converged
