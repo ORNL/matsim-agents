@@ -223,6 +223,9 @@ def test_kpoints_of_input_refuses_what_it_cannot_count():
         kpoints_of_input(text.replace("nspin = 2", "nspin = 2\n  force_symmorphic = .true."))
     with pytest.raises(ValueError, match="nosym_evc"):
         kpoints_of_input(text.replace("nspin = 2", "nspin = 2\n  nosym_evc = .true."))
+    for name in ("lberry", "lelfield", "lorbm"):
+        with pytest.raises(ValueError, match=name):
+            kpoints_of_input(text.replace("&CONTROL", f"&CONTROL\n  {name} = .true.", 1))
 
 
 def test_meshes_without_the_lattice_symmetry_count_the_rotated_points():

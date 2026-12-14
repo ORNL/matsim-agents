@@ -426,6 +426,11 @@ def kpoints_of_input(text: str) -> KPointCount:
     if flag("nosym_evc"):
         # pw.x then uses the full mesh plus lattice-rotated points; not counted here.
         raise ValueError("a size-aware layout does not count k-points with nosym_evc set")
+    control = namelists.get("control", {})
+    berry = [name for name in ("lberry", "lelfield", "lorbm") if control.get(name, False)]
+    if berry:
+        # pw.x (setup.f90) stops these with npool > 1 and builds its own k-point strings.
+        raise ValueError(f"a size-aware layout does not support {', '.join(berry)} (no pools)")
     atoms = read(io.StringIO(text), format="espresso-in")
     block = re.split(r"ATOMIC_POSITIONS[^\n]*\n", text, maxsplit=1, flags=re.I)[1]
     labels = [line.split()[0] for line in block.strip().splitlines()[: len(atoms)]]
