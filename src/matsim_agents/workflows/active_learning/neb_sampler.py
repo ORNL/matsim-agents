@@ -127,6 +127,7 @@ def _relax_endpoints(
             optimizer="FIRE",
             maxiter=config.endpoint_max_steps,
             fmax=config.endpoint_fmax_eV_per_A,
+            relative_increase_threshold=config.endpoint_force_growth_threshold,
         )
         outcome = relax_with_mlip(args, calculators=cache)
         if not outcome.converged:

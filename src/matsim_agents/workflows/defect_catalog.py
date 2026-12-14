@@ -46,6 +46,12 @@ class CatalogRelaxSpec(BaseModel):
     mlip: dict[str, Any]
     fmax_eV_per_A: float = Field(0.05, gt=0, allow_inf_nan=False)
     max_steps: StrictInt = Field(300, ge=1)
+    force_growth_threshold: float | None = Field(
+        0.2,
+        ge=0,
+        allow_inf_nan=False,
+        description="Abort on one-step max-force growth above this fraction; None disables.",
+    )
     chemical_potentials_eV: dict[str, float] = Field(default_factory=dict)
     # "manual": only chemical_potentials_eV (plus the host from the parent). "auto": also
     # compute every other species' potential from a relaxed elemental reference cell.
@@ -241,6 +247,7 @@ def relax_catalog(config: CatalogConfig, out_dir: str | Path, *, calculators: An
             optimizer="FIRE",
             maxiter=spec.max_steps,
             fmax=spec.fmax_eV_per_A,
+            relative_increase_threshold=spec.force_growth_threshold,
         )
         return relax_with_mlip(args, calculators=cache)
 
@@ -303,6 +310,7 @@ def relax_catalog(config: CatalogConfig, out_dir: str | Path, *, calculators: An
         "model_identifier": _model_identifier(spec.mlip),
         "fmax_eV_per_A": spec.fmax_eV_per_A,
         "max_steps": spec.max_steps,
+        "force_growth_threshold": spec.force_growth_threshold,
         "cell": "fixed",
         "chemical_potentials_eV": potentials,
         "references": spec.references,

@@ -142,6 +142,12 @@ class NebSamplingConfig(BaseModel):
     relax_endpoints: bool = False
     endpoint_fmax_eV_per_A: float = Field(0.02, gt=0, allow_inf_nan=False)
     endpoint_max_steps: int = Field(200, ge=1)
+    endpoint_force_growth_threshold: float | None = Field(
+        0.2,
+        ge=0,
+        allow_inf_nan=False,
+        description="Abort on one-step max-force growth above this fraction; None disables.",
+    )
     uncertainty_interval_steps: int = Field(
         0,
         ge=0,
