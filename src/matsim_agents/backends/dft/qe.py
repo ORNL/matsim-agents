@@ -285,6 +285,14 @@ class QEBackend:
         # A run with checkpoint history resumes or restarts on its own: a donor's save dir there
         # would be taken for its restart state (restart_mode='restart' reloads its coordinates).
         first_launch = not cfg.checkpoint.enabled or qe_checkpoint.load_state(spec.work_dir) is None
+        if cfg.warm_start.enabled and not first_launch:
+            try:
+                if qe_warm_start.discard_unused_donor_state(
+                    spec.work_dir, Path(input_path).read_text()
+                ):
+                    log.warning("%s: earlier warm launch saved nothing; cold start", spec.job_id)
+            except Exception as exc:  # noqa: BLE001 - leave the state to checkpoint.prepare
+                log.warning("%s: donor state check skipped: %s", spec.job_id, exc)
         if cfg.warm_start.enabled and fallback is None and first_launch:
             try:
                 donor = qe_warm_start.claim(

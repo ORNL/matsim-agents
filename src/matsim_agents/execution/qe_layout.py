@@ -447,6 +447,15 @@ def kpoints_of_input(text: str) -> KPointCount:
 
 
 _BOHR_ANGSTROM = 0.529177210903
+# QE set_occupations.f90: the modes for which setup.f90 pads the default bands by 20%.
+_METALLIC_OCCUPATIONS = {
+    "smearing",
+    "tetrahedra",
+    "tetrahedra_lin",
+    "tetrahedra-lin",
+    "tetrahedra_opt",
+    "tetrahedra-opt",
+}
 
 
 def _wavefunction_words(text: str, namelists, atoms, labels: list[str]) -> int | None:
@@ -491,7 +500,7 @@ def _wavefunction_words(text: str, namelists, atoms, labels: list[str]) -> int |
             neldw = (nelec - float(magnetization)) / 2
         # QE setup.f90: the larger of nelec/2 and either spin population, +20% with smearing.
         nbnd = max(round(nelec / 2), round(nelup), round(neldw))
-        if str(system.get("occupations", "")).lower() in ("smearing", "tetrahedra"):
+        if str(system.get("occupations", "")).lower() in _METALLIC_OCCUPATIONS:
             nbnd = max(round(1.2 * nelec / 2), round(1.2 * nelup), round(1.2 * neldw), nbnd + 4)
     # Plane waves inside |k+G|^2 < ecutwfc (Ry, bohr^-2): V k^3 / (6 pi^2).
     volume = atoms.get_volume() / _BOHR_ANGSTROM**3

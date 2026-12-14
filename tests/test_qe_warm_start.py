@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 
@@ -312,6 +313,47 @@ def test_a_retry_with_checkpoint_history_takes_no_donor(tmp_path, monkeypatch):
     backend.run_one(DFTJobSpec("cr2", atoms, str(work), launch=LAUNCH))
     assert seen == [(None, None)]  # from scratch: no restart, no donor wavefunctions
     assert (donor / "tmp" / "pwscf.save" / "data-file-schema.xml").is_file()  # not claimed
+
+
+def test_an_explicit_restart_input_takes_no_donor(tmp_path):
+    archive = tmp_path / "dft_attempts"
+    donor = _done_run(archive, "a1", _pw_in(x=1.46))
+    work = archive / "new" / "job"
+    work.mkdir(parents=True)
+    restart = _pw_in().replace(
+        "  calculation = 'scf'\n", "  calculation = 'scf'\n  restart_mode = 'restart'\n"
+    )
+    assert ws.claim(work, restart, CFG, ranks=8, npool=8) is None
+    assert (donor / "tmp" / "pwscf.save" / "data-file-schema.xml").is_file()
+
+
+def test_a_killed_warm_launch_does_not_restart_from_the_donor_state(tmp_path, monkeypatch):
+    # The first warm launch is killed after checkpoint.prepare recorded it but before pw.x saved:
+    # the save dir still holds the donor's state. The retry must start from scratch.
+    monkeypatch.delenv("SLURM_JOB_END_TIME", raising=False)
+    archive = tmp_path / "dft_attempts"
+    _done_run(archive, "a1", _pw_in(x=1.46))
+    calls = []
+
+    def pw(work, input_path):
+        lists = ck._namelists(input_path.read_text())
+        calls.append((lists["control"].get("restart_mode"), lists["electrons"].get("startingwfc")))
+        if len(calls) == 1:
+            raise KeyboardInterrupt  # killed: no pw.out, nothing saved, segment left "running"
+        (work / "pw.out").write_text(CONVERGED)
+        return 0
+
+    backend, atoms = _backend(monkeypatch, pw, checkpoint={"enabled": True, "margin_sec": 60})
+    work = archive / "new" / "job"
+    spec = DFTJobSpec("cr2", atoms, str(work), launch=LAUNCH)
+    with pytest.raises(KeyboardInterrupt):
+        backend.run_one(spec)
+    assert calls == [(None, "file")]  # the warm launch
+    assert (work / "tmp" / "pwscf.save" / "data-file-schema.xml").is_file()  # donor state left
+    result = backend.run_one(spec)
+    assert calls[1] == (None, None)  # cold, not restart_mode='restart' on the donor's state
+    assert result.converged
+    assert json.loads((work / ws.RECEIVED).read_text())["discarded"]
 
 
 def test_no_donor_is_a_plain_cold_start(tmp_path, monkeypatch):

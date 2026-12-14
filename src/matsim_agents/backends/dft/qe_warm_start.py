@@ -199,6 +199,9 @@ def claim(
 ) -> Donor | None:
     """Move the nearest free donor's state into this run, or return None (cold start)."""
     work = Path(work_dir)
+    control = _namelists(input_text).get("control", {})
+    if str(control.get("restart_mode", "from_scratch")).lower() == "restart":
+        return None  # pw.x would reload the donor's coordinates from its save dir
     target = _save_dir(work, input_text)
     if target.exists():
         return None  # this run has state of its own (checkpoint restart)
@@ -209,7 +212,12 @@ def claim(
         except OSError:
             continue  # another run claimed it first, or it is on another file system
         when = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        record = {"donor": str(donor.work_dir), "rms_displacement_A": donor.rms_displacement_A}
+        record = {
+            "donor": str(donor.work_dir),
+            "rms_displacement_A": donor.rms_displacement_A,
+            # pw.x rewrites this file when it saves; while it is unchanged the state is the donor's.
+            "donor_schema_sha256": _sha256(target / "data-file-schema.xml"),
+        }
         atomic_write_text(work / RECEIVED, json.dumps({**record, "claimed": when}, indent=2))
         atomic_write_text(
             donor.work_dir / DONATED,
@@ -219,8 +227,46 @@ def claim(
     return None
 
 
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def discard_unused_donor_state(work_dir: str | os.PathLike, input_text: str) -> bool:
+    """Remove a claimed donor's save dir that this run never overwrote; True if removed.
+
+    A warm launch killed before pw.x saved anything leaves the donor's state in the run's save
+    dir. A retry must not restart from it (``restart_mode='restart'`` reloads the donor's
+    coordinates), so it starts cold instead.
+    """
+    import shutil
+
+    work = Path(work_dir)
+    record_path = work / RECEIVED
+    if not record_path.is_file():
+        return False
+    record = json.loads(record_path.read_text())
+    schema = _save_dir(work, input_text) / "data-file-schema.xml"
+    if record.get("discarded") or not schema.is_file():
+        return False
+    if _sha256(schema) != record.get("donor_schema_sha256"):
+        return False  # pw.x saved this run's own state over it
+    shutil.rmtree(schema.parent)
+    record["discarded"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    atomic_write_text(record_path, json.dumps(record, indent=2))
+    return True
+
+
 def warm_keys() -> dict[str, str]:
     return {"startingpot": "'file'", "startingwfc": "'file'"}
 
 
-__all__ = ["DONATED", "RECEIVED", "Donor", "QEWarmStartConfig", "claim", "find_donor", "signature"]
+__all__ = [
+    "DONATED",
+    "RECEIVED",
+    "Donor",
+    "QEWarmStartConfig",
+    "claim",
+    "discard_unused_donor_state",
+    "find_donor",
+    "signature",
+]

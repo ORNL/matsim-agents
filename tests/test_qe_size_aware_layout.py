@@ -182,6 +182,26 @@ def test_default_bands_follow_the_larger_spin_population(tmp_path):
     assert round(magnetized.wavefunction_words / plane_waves) == 29  # round(1.2 * 24)
 
 
+@pytest.mark.parametrize(
+    "occupations",
+    ["tetrahedra", "tetrahedra_opt", "tetrahedra-opt", "tetrahedra_lin", "tetrahedra-lin"],
+)
+def test_tetrahedra_modes_pad_the_default_bands(tmp_path, occupations):
+    upf = tmp_path / "Cr.UPF"
+    upf.write_text('<PP_HEADER z_valence="1.400000000000E+01" />')
+    atoms = bulk("Cr", "bcc", a=2.88, cubic=True)
+    text = _pw_in(atoms, ["Cr1", "Cr2"]).replace(
+        "&CONTROL\n", f"&CONTROL\n  pseudo_dir = '{tmp_path}'\n"
+    )
+    smearing = kpoints_of_input(
+        text.replace("  nspin = 2\n", "  nspin = 2\n  occupations = 'smearing'\n")
+    )
+    tetra = kpoints_of_input(
+        text.replace("  nspin = 2\n", f"  nspin = 2\n  occupations = '{occupations}'\n")
+    )
+    assert tetra.wavefunction_words == smearing.wavefunction_words  # both padded: 18 bands
+
+
 def test_a_pool_has_enough_ranks_for_the_32_bit_wavefunction_record():
     # 432-atom W alloy: ~6.7e9 words (QE printed 1936943 plane waves x 3557 bands). Three ranks per
     # pool overflowed pw.x's record length on Lux; the rule asks for four.
