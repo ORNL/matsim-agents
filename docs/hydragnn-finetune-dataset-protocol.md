@@ -853,6 +853,7 @@ train / 146 random validation). Start: BEST6 branch-7, node-sum readout, SiLU, u
 | 1-B | Finer binary grid: x = ⅛, ⅜, ⅝, ⅞ | 60 | 6 (2 per temperature) | ~600 | 8,700 |
 | 1-C | Quaternaries, quinaries, senary and campaign composition; half held out | 46 | 6 | ~830 | 14,300 |
 | 1-D | Defects: vacancy, divacancy, ⟨111⟩ crowdion/dumbbell in W, W-rich binaries and the alloy | 30 | relaxed + 2 MD frames | ~240 | 3,900 |
+| 1-D0 | Defects, unrelaxed (built with round 0, `round-0-def`): vacancy, 1NN and 2NN divacancy, ⟨111⟩ and ⟨110⟩ dumbbells in BCC W, the five W40X14 SQS of 0-D and the 54-site campaign alloy | 35 | unrelaxed + 1 rattle (0.05 Å) | 110 | — |
 | | **Round 1 total** | | | **~2,700** | **~41,500 (~5,200 node-h)** |
 
 **Fine-tune 2**, then the held-out higher-order check.
@@ -948,10 +949,15 @@ finite energy and forces and one moment per site. If only one start is usable, i
 | 2-B | Diffusion-path images from HydraGNN NEB: vacancy, solute–vacancy and interstitial paths | ~180 | 2,800 |
 | 2-C | Short-range repulsion pairs at 1.2–2.4 Å, for cascades | ~40 | 560 |
 | 2-D | Re/Os transmutation and H/He complexes, with Cr magnetic states | ~150 | 2,500 |
+| 2-D1 | Re and Os: single substitution in W and the alloy; W–Re, W–Os, W–Re–Os SQS at 1–10 at.%; Re/Os next to a vacancy and a dumbbell | ~60 | — |
+| 2-D2 | H: tetrahedral and octahedral interstitial, H–H pairs at 1.5–2.5 Å, H_n·V with n = 1–6 in W and the alloy; H₂ in a box | ~80 | — |
+| 2-D3 | He: tetrahedral and octahedral interstitial, He–He pairs and small clusters (He_n, n = 2–6), He_n·V_m with n = 1–6, m = 1–2, in W and the alloy; He atom in a box; a few He_n·V_m bubbles in 128-atom cells | ~100 | — |
 | 2-E | Final held-out test: quaternary to senary + campaign composition | ~120 + 4 relaxations | 2,800 |
 | | **Round 2 total** | **~670** | **~19,900 (~2,500 node-h)** |
 
 The 128-atom cells of 2-A also use 4×4×4, about 60 GPU-h per NM frame.
+
+2-D1 to 2-D3 detail 2-D; their counts are estimates, not added to the totals yet. Isotopes (H, D, T; ³He, ⁴He) need no separate DFT labels: in the Born–Oppenheimer approximation the energy, forces and stress do not depend on nuclear mass. The mass enters MD and the zero-point and tunnelling corrections to trapping and migration (harmonic frequencies at minima and saddle points, or path-integral MD).
 
 **Fine-tune 3**, then the full qualification gate:
 - lattice constant a, B and C_ij;
@@ -1295,3 +1301,4 @@ with the head has been trained on Lux yet, and none will be until round-0 labels
 | 2026-12-08 | Fine-tune 1 started on the 1,460 round-0 frames converged so far, without waiting for the rest (user). Magnetic 2 and control, BEST6 branch-7, node-sum, SiLU, unfrozen. Default lr 3e-5 and 150 epochs (1e-4 diverged, #171). Neither variant passes the entry check: `a` and `B` of W, Mo, Ta, V are right, C11 − C12, phonons and QHA are not, and Cr and Hf are unstable (section 5, *Fine-tune 1 on the partial round 0*) |
 | 2026-12-08 | Option 1 of the follow-up (user): re-weight the loss before adding data. Sweep of force weight 1, 3, 10 × stress weight 1, 3, 10 on magnetic 2 (`training/ft1-partial-20261208-weights`, job 470287). The Lux job now gives each variant one GPU and 128 GB (`--gpus-per-node=1 --mem=128G` per step); without it the first step took the whole node and the eight variants ran one by one |
 | 2026-12-08 | Loss-weight sweep result (job 470287): no force × stress weighting passes the entry check. The best (10 × 3) doubles C11 − C12 of W and Mo but stays at 40 % of PBE; four of eight variants, including the baseline settings, diverged at 3e-5. The round-0 shear response is a data gap: next are strain-only QE frames for C11 − C12 and C44 per element and Cr/Hf displacement frames (proposal and cost before submission), and the next fine-tune uses 1e-5 or a longer warmup with a baseline in the same job |
+| 2026-12-14 | Defects, Re/Os and H/He gas (user): 1-D built early as 110 unrelaxed 54-site frames (1-D0, `round-0-def`, round-0 physics); 2-D detailed as 2-D1 (Re/Os), 2-D2 (H) and 2-D3 (He, He_n·V_m bubbles). Isotopes share the DFT labels |
