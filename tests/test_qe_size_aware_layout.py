@@ -164,6 +164,24 @@ def test_kpoints_of_input_estimates_the_wavefunction_record():
     assert kpoints_of_input(_pw_in(atoms, ["Cr1", "Cr2"])).wavefunction_words is None
 
 
+def test_default_bands_follow_the_larger_spin_population(tmp_path):
+    # QE setup.f90: nbnd = max(nelec/2, nelup, neldw), each x1.2 with smearing. One Cr PAW
+    # (14 valence electrons) per site, 2 sites: 28 electrons; magnetization 20 -> nelup 24.
+    upf = tmp_path / "Cr.UPF"
+    upf.write_text('<PP_HEADER z_valence="1.400000000000E+01" />')
+    atoms = bulk("Cr", "bcc", a=2.88, cubic=True)
+    text = _pw_in(atoms, ["Cr1", "Cr2"]).replace(
+        "&CONTROL\n", f"&CONTROL\n  pseudo_dir = '{tmp_path}'\n"
+    )
+    text = text.replace("  nspin = 2\n", "  nspin = 2\n  occupations = 'smearing'\n")
+    words = kpoints_of_input(text).wavefunction_words
+    magnetized = kpoints_of_input(
+        text.replace("  nspin = 2\n", "  nspin = 2\n  tot_magnetization = 20\n")
+    )
+    plane_waves = words / 18  # max(round(1.2 * 14), 14 + 4) = 18 bands
+    assert round(magnetized.wavefunction_words / plane_waves) == 29  # round(1.2 * 24)
+
+
 def test_a_pool_has_enough_ranks_for_the_32_bit_wavefunction_record():
     # 432-atom W alloy: ~6.7e9 words (QE printed 1936943 plane waves x 3557 bands). Three ranks per
     # pool overflowed pw.x's record length on Lux; the rule asks for four.
@@ -181,6 +199,8 @@ def test_kpoints_of_input_refuses_what_it_cannot_count():
         kpoints_of_input(text.replace("K_POINTS automatic\n  6 6 6  0 0 0", "K_POINTS gamma"))
     with pytest.raises(ValueError, match="collinear"):
         kpoints_of_input(text.replace("nspin = 2", "noncolin = .true."))
+    with pytest.raises(ValueError, match="force_symmorphic"):
+        kpoints_of_input(text.replace("nspin = 2", "nspin = 2\n  force_symmorphic = .true."))
     with pytest.raises(ValueError, match="nosym_evc"):
         kpoints_of_input(text.replace("nspin = 2", "nspin = 2\n  nosym_evc = .true."))
 

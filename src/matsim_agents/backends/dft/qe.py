@@ -148,6 +148,9 @@ class QEBackend:
     def _render_input(self, spec: DFTJobSpec, input_path: str, fallback: bool) -> None:
         """Write ``pw.in`` for ``spec`` and the ``workload.json`` sidecar that describes it."""
         self._write_input(spec, input_path, fallback)
+        self._write_workload(spec)
+
+    def _write_workload(self, spec: DFTJobSpec) -> None:
         try:
             write_workload(
                 spec.work_dir, calc_id=spec.job_id, launch=spec.launch, layout=spec.layout
@@ -342,6 +345,7 @@ class QEBackend:
                 Path(input_path).write_text(
                     qe_checkpoint.set_keys(text, "electrons", qe_warm_start.warm_keys())
                 )
+                self._write_workload(spec)  # its input hash must match the pw.in that runs
 
             t0 = time.time()
             timed_out = False

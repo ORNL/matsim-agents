@@ -420,6 +420,9 @@ def kpoints_of_input(text: str) -> KPointCount:
 
     if flag("noncolin") or flag("lspinorb"):
         raise ValueError("a size-aware layout supports collinear runs only (noncolin is set)")
+    if flag("force_symmorphic"):
+        # pw.x then drops the operations with fractional translations; not counted here.
+        raise ValueError("a size-aware layout does not count k-points with force_symmorphic set")
     if flag("nosym_evc"):
         # pw.x then uses the full mesh plus lattice-rotated points; not counted here.
         raise ValueError("a size-aware layout does not count k-points with nosym_evc set")
@@ -481,9 +484,15 @@ def _wavefunction_words(text: str, namelists, atoms, labels: list[str]) -> int |
             nelec = sum(valence[label] for label in labels) - float(system.get("tot_charge", 0.0))
         except KeyError:
             return None
-        nbnd = math.ceil(nelec / 2)
+        nelup = neldw = nelec / 2
+        magnetization = system.get("tot_magnetization")
+        if magnetization is not None and float(magnetization) > -9999:
+            nelup = (nelec + float(magnetization)) / 2
+            neldw = (nelec - float(magnetization)) / 2
+        # QE setup.f90: the larger of nelec/2 and either spin population, +20% with smearing.
+        nbnd = max(round(nelec / 2), round(nelup), round(neldw))
         if str(system.get("occupations", "")).lower() in ("smearing", "tetrahedra"):
-            nbnd = max(math.ceil(1.2 * nelec / 2), nbnd + 4)
+            nbnd = max(round(1.2 * nelec / 2), round(1.2 * nelup), round(1.2 * neldw), nbnd + 4)
     # Plane waves inside |k+G|^2 < ecutwfc (Ry, bohr^-2): V k^3 / (6 pi^2).
     volume = atoms.get_volume() / _BOHR_ANGSTROM**3
     plane_waves = volume * float(ecutwfc) ** 1.5 / (6 * math.pi**2)

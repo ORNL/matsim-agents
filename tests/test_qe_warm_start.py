@@ -139,6 +139,31 @@ def test_no_donor_far_away_or_when_the_run_has_its_own_state(tmp_path):
     assert ws.claim(work, _pw_in(), CFG, ranks=8, npool=8) is None
 
 
+def test_a_donor_with_another_outdir_is_found(tmp_path):
+    archive = tmp_path / "dft_attempts"
+    run = archive / "a1" / "job"
+    save = run / "scratch" / "pwscf.save"
+    save.mkdir(parents=True)
+    (save / "data-file-schema.xml").write_text("<qes/>")
+    (run / "pw.in").write_text(_pw_in(x=1.46).replace("'./tmp'", "'./scratch'"))
+    (run / "pw.out").write_text(CONVERGED)
+    work = archive / "new" / "job"
+    work.mkdir(parents=True)
+    mine = _pw_in().replace("'./tmp'", "'./scratch'")
+    assert ws.claim(work, mine, CFG, ranks=8, npool=8).work_dir == run
+    assert (work / "scratch" / "pwscf.save" / "data-file-schema.xml").is_file()
+
+
+def test_displacement_uses_the_minimum_image_in_a_skewed_cell():
+    from ase.build import bulk
+
+    # Hexagonal cell: rounding fractional coordinates would give 3.0 A here, not ~0.
+    atoms = bulk("Ti", "hcp", a=3.0, c=4.7)
+    moved = atoms.copy()
+    moved.positions += atoms.cell[0] * 0.999 + atoms.cell[1] * 0.999
+    assert ws._rms_displacement(atoms, moved) < 0.01
+
+
 def test_extra_search_dirs_are_used(tmp_path):
     other = tmp_path / "earlier-campaign"
     near = _done_run(other, "a1", _pw_in(x=1.46))
@@ -199,6 +224,24 @@ def test_run_one_starts_from_the_donor(tmp_path, monkeypatch):
     result = backend.run_one(DFTJobSpec("cr2", atoms, str(archive / "new" / "job"), launch=LAUNCH))
     assert seen == ["file"]
     assert result.converged and "warm start from" in result.notes
+
+
+def test_workload_hashes_the_input_that_ran_warm(tmp_path, monkeypatch):
+    import hashlib
+
+    archive = tmp_path / "dft_attempts"
+    _done_run(archive, "a1", _pw_in(x=1.46))
+
+    def pw(work, input_path):
+        (work / "pw.out").write_text(CONVERGED)
+        return 0
+
+    backend, atoms = _backend(monkeypatch, pw)
+    work = archive / "new" / "job"
+    backend.run_one(DFTJobSpec("cr2", atoms, str(work), launch=LAUNCH))
+    ran = hashlib.sha256((work / "pw.in").read_bytes()).hexdigest()
+    assert json.loads((work / "workload.json").read_text())["input"]["sha256"] == ran
+    assert json.loads((work / "outcome.json").read_text())["input_sha256"] == ran
 
 
 def test_a_failed_warm_launch_starts_cold(tmp_path, monkeypatch):

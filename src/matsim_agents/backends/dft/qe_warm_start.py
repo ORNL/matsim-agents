@@ -128,24 +128,31 @@ def _layout_of(pw_out: str) -> tuple[int, int]:
 
 
 def _rms_displacement(a, b) -> float:
-    frac = b.get_scaled_positions(wrap=False) - a.get_scaled_positions(wrap=False)
-    frac -= np.round(frac)
-    cart = frac @ np.asarray(a.cell[:])
-    return float(math.sqrt(np.mean(np.sum(cart**2, axis=1))))
+    from ase.geometry import find_mic
+
+    # Minimum image in Cartesian space: rounding fractional coordinates misses it in skewed cells.
+    vectors, _ = find_mic(b.positions - a.positions, a.cell, pbc=True)
+    return float(math.sqrt(np.mean(np.sum(vectors**2, axis=1))))
 
 
-def _candidates(work_dir: Path, cfg: QEWarmStartConfig, prefix: str) -> list[Path]:
+def _candidates(work_dir: Path, cfg: QEWarmStartConfig) -> list[tuple[Path, Path, str]]:
+    """(run directory, save directory, pw.in text) of runs with saved state, newest first."""
     roots = [work_dir.parent.parent, *cfg.search_dirs]
-    found: dict[Path, float] = {}
+    found: dict[Path, tuple[float, Path, str]] = {}
     for root in roots:
-        for pattern in (f"*/tmp/{prefix}.save", f"*/*/tmp/{prefix}.save"):
-            for save in root.glob(pattern):
-                run = save.parent.parent
-                schema = save / "data-file-schema.xml"
-                if run.resolve() == work_dir.resolve() or not schema.is_file():
-                    continue
-                found[run] = schema.stat().st_mtime
-    return sorted(found, key=found.__getitem__, reverse=True)[: cfg.max_candidates]
+        for pw_in in (*root.glob("*/pw.in"), *root.glob("*/*/pw.in")):
+            run = pw_in.parent
+            if run in found or run.resolve() == work_dir.resolve():
+                continue
+            try:
+                text = pw_in.read_text()
+                save = _save_dir(run, text)  # honours each run's own outdir and prefix
+                mtime = (save / "data-file-schema.xml").stat().st_mtime
+            except Exception:  # noqa: BLE001 - claimed, removed or unreadable meanwhile
+                continue
+            found[run] = (mtime, save, text)
+    newest = sorted(found, key=lambda run: found[run][0], reverse=True)[: cfg.max_candidates]
+    return [(run, found[run][1], found[run][2]) for run in newest]
 
 
 def find_donor(
@@ -161,18 +168,13 @@ def find_donor(
 
     work = Path(work_dir)
     mine = signature(input_text)
-    prefix = str(_namelists(input_text).get("control", {}).get("prefix", "pwscf"))
     atoms = None
     donors = []
-    for run in _candidates(work, cfg, prefix):
-        pw_in, pw_out = run / "pw.in", run / "pw.out"
-        if not (pw_in.is_file() and pw_out.is_file()):
-            continue
+    for run, save, text in _candidates(work, cfg):
         try:
-            text = pw_in.read_text()
             if signature(text) != mine:
                 continue
-            out = pw_out.read_text(errors="replace")
+            out = (run / "pw.out").read_text(errors="replace")
             if "convergence has been achieved" not in out or "JOB DONE." not in out:
                 continue
             if _layout_of(out) != (ranks, npool):
@@ -183,7 +185,7 @@ def find_donor(
         except Exception:  # noqa: BLE001 - an unreadable candidate is skipped
             continue
         if rms <= cfg.max_rms_displacement_A:
-            donors.append(Donor(run, _save_dir(run, text), rms))
+            donors.append(Donor(run, save, rms))
     return sorted(donors, key=lambda d: d.rms_displacement_A)
 
 
