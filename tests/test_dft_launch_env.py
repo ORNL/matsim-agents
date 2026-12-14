@@ -145,6 +145,30 @@ def test_set_values_override_an_inherited_launcher_pool_setting(tmp_path, monkey
     assert seen["env"]["QE_NPOOL"] == "8"
 
 
+def test_a_size_aware_layout_sets_the_pools_and_is_recorded(tmp_path, monkeypatch):
+    from matsim_agents.execution.qe_layout import QELayout
+
+    seen: dict = {}
+    make, atoms = _backend(monkeypatch, seen)
+    monkeypatch.setenv("MATSIM_DFT_NPOOL", "4")  # the layout chosen for this job wins
+    layout = QELayout(
+        nodes=1,
+        ranks_per_node=8,
+        npool=8,
+        devices_per_pool=1,
+        kpoints=112,
+        pool_units=224,
+        memory_gb_per_kpoint=52.0,
+        reason="test layout",
+    )
+    spec = DFTJobSpec("a", atoms, str(tmp_path / "a"), launch=LAUNCH, layout=layout)
+    make().run_one(spec)
+    assert seen["env"]["QE_NPOOL"] == "8"
+    workload = (tmp_path / "a" / "workload.json").read_text()
+    assert workload.count('"npool": 8') == 2 and '"pool_units": 224' in workload
+    assert '"reason": "test layout"' in workload
+
+
 def test_pw_in_is_identical_with_and_without_the_variables(tmp_path, monkeypatch):
     seen: dict = {}
     make, atoms = _backend(monkeypatch, seen)

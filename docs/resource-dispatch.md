@@ -145,13 +145,57 @@ Field reference:
 | `pools.dft.nodes_per_job` | int | Nodes per DFT calculation |
 | `pools.dft.ranks_per_device` | int | Defaults to 1; ranks per node = devices x ranks_per_device |
 | `pools.dft.threads_per_rank` | int | Defaults to cores per node / ranks per node |
+| `pools.dft.qe_layout` | mapping | Size each `pw.x` run from its k-points (section 4.1); excludes `nodes_per_job` and `ranks_per_device` |
 | `pools.training.devices` | int | Built-in HydraGNN fine-tuners require exactly 1 |
 
 `nodes_per_job`, `ranks_per_node`, `threads_per_rank` move out of the
 `dft.vasp` / `dft.qe` blocks; those blocks keep only scientific and executable
 settings. The `mlip` block's `device` selects the device type; the pool assigns the device index.
 
-### 4.1 Examples
+### 4.1 Size-aware QE layout
+
+With `qe_layout`, each `pw.x` run gets its own k-point pool count and node count instead of
+one fixed job shape. Before the run, the engine writes the run's `pw.in`, counts the
+irreducible k-points pw.x will use (spglib on the mesh, the site labels, `nosym`/`noinv`;
+a collinear spin-polarized run counts each spin, as pw.x lists them), and picks:
+
+- the device memory one k-point needs, from `memory_gb_per_kpoint` (cell size in atoms ->
+  GB; the largest entry at or below the cell's atom count applies), and from it the devices
+  per pool;
+- `npool`, a divisor of the k-point sets so every pool holds the same number of k-points,
+  and the whole nodes over which the pools' ranks split evenly. The smallest layout is used:
+  with `target_seconds_per_iteration`, the fewest nodes whose estimated SCF iteration (k-point
+  sets per pool x `seconds_per_unit_iteration` for that exact cell size) meets the target;
+  otherwise, or for a cell size with no timing, the fewest nodes that fit memory. Extra nodes
+  cost node-hours that pools do not fully return, so `max_nodes` is only a cap. If no layout
+  within it meets the target, the fastest one is used and `workload.json` says so.
+- with `host_memory_gb`, `host_wfc_gb_per_kpoint` and `host_base_gb_per_rank`, a rank-per-node
+  cap from host RAM. Every pw.x rank keeps its pool's k-point wavefunctions in a host buffer,
+  so a rank needs `base + wfc / devices_per_pool x (k-points per pool + 1)`; large cells get
+  fewer ranks per node over more nodes.
+
+The job then leases that many whole nodes of the pool; jobs that fit run side by side. A run
+whose single k-point cannot fit within `max_nodes` is refused before launch. `pw.x` gets
+`-nk <npool>` (through `QE_NPOOL`), which overrides `MATSIM_DFT_NPOOL`; `workload.json`
+records the layout and why it was chosen. The inputs (mesh, cutoffs, thresholds) are not
+changed.
+
+```yaml
+resources:
+  preset: lux
+  pools:
+    dft:
+      nodes: all
+      qe_layout:
+        max_nodes: 16
+        # pw.x "Estimated max dynamical RAM per process" at one k-point per rank
+        memory_gb_per_kpoint: {54: 52, 128: 165, 250: 380}
+        # measured: 54 atoms, 120 s/iteration with 28 k-point sets per pool
+        seconds_per_unit_iteration: {54: 4.3}
+        target_seconds_per_iteration: 50   # -> 54 atoms: npool 32 on 4 nodes
+```
+
+### 4.2 Examples
 
 Single Perlmutter node, vLLM on one GPU, three concurrent HydraGNN relaxations:
 

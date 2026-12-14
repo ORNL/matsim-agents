@@ -33,6 +33,7 @@ from typing import Any, Protocol, runtime_checkable
 from ase import Atoms
 
 from matsim_agents.execution.placement import ProcessLaunch
+from matsim_agents.execution.qe_layout import QELayout
 
 # --------------------------------------------------------------------------- #
 # Result + job spec                                                           #
@@ -76,6 +77,7 @@ class DFTJobSpec:
     extra: dict[str, str] | None = None  # backend-specific per-job overrides
     launch: ProcessLaunch | None = None  # hosts, ranks, and devices from the dft pool
     magnetic_config: Any | None = None  # MagneticConfiguration; None keeps the NM/default path
+    layout: QELayout | None = None  # size-aware pools and nodes chosen for this job, if any
 
     def require_launch(self) -> ProcessLaunch:
         if self.launch is None:

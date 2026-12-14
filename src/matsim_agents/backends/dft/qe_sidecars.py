@@ -134,6 +134,19 @@ class IntendedLayout(_Record):
     npool: int | None = None
 
 
+class SizeAwareLayout(_Record):
+    """Pools and nodes chosen for this calculation from its k-points (``qe_layout`` pools)."""
+
+    nodes: int
+    ranks_per_node: int
+    npool: int
+    devices_per_pool: int
+    kpoints: int = Field(description="Irreducible k-points counted before the run.")
+    pool_units: int = Field(description="K-point sets the pools divide (k-points x spins).")
+    memory_gb_per_kpoint: float
+    reason: str
+
+
 class AppliedOverride(_Record):
     """One configuration value a caller changed through the overlay (see ``campaign_overlay``)."""
 
@@ -157,6 +170,9 @@ class WorkloadDescriptor(_Record):
     numerics: Numerics
     pseudopotentials: list[PseudopotentialRef] = Field(default_factory=list)
     intended: IntendedLayout = Field(default_factory=IntendedLayout)
+    layout: SizeAwareLayout | None = Field(
+        None, description="Size-aware layout; ``None`` when the pool uses fixed job shapes."
+    )
     probe_allowed_keys: list[str] = Field(default_factory=lambda: list(PROBE_ALLOWED_KEYS))
     overrides: list[AppliedOverride] | None = Field(
         None,
@@ -443,6 +459,7 @@ def build_workload(
     launch: Any | None = None,
     environ: Mapping[str, str] | None = None,
     overrides: Sequence[Mapping[str, Any] | AppliedOverride] | None = None,
+    layout: Any | None = None,
 ) -> WorkloadDescriptor:
     """Describe the ``pw.in`` at *input_path*; it is read, never modified."""
     path = Path(input_path)
@@ -507,7 +524,12 @@ def build_workload(
         ),
         numerics=numerics,
         pseudopotentials=pseudos,
-        intended=intended_layout(launch, environ),
+        intended=(
+            intended_layout(launch, environ)
+            if layout is None
+            else intended_layout(launch, environ).model_copy(update={"npool": layout.npool})
+        ),
+        layout=None if layout is None else SizeAwareLayout(**layout.as_record()),
         overrides=None
         if overrides is None
         else [AppliedOverride.model_validate(o) for o in overrides],
@@ -530,6 +552,7 @@ def write_workload(
     launch: Any | None = None,
     environ: Mapping[str, str] | None = None,
     overrides: Sequence[Mapping[str, Any] | AppliedOverride] | None = None,
+    layout: Any | None = None,
 ) -> Path | None:
     """Write ``workload.json`` next to ``pw.in``; ``None`` when the directory has no ``pw.in``."""
     directory = Path(calc_dir)
@@ -543,6 +566,7 @@ def write_workload(
         launch=launch,
         environ=environ,
         overrides=overrides,
+        layout=layout,
     )
     return atomic_write_text(directory / WORKLOAD_FILE, descriptor.model_dump_json(indent=2) + "\n")
 

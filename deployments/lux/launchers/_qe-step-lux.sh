@@ -64,7 +64,10 @@ if [[ -n "${MATSIM_DEVICE_MASK:-}" && -n "${MATSIM_NODE_DEVICES:-}" \
   # Other pools may hold the node's remaining GPUs (e.g. a vLLM step); the
   # placement keeps devices disjoint, so overlap instead of waiting for them.
   STEP_SHARE=(--overlap)
-  STEP_ENV=(env -u HIP_VISIBLE_DEVICES "ROCR_VISIBLE_DEVICES=${MATSIM_DEVICE_MASK}")
+  # With the mask alone every rank sees the same devices and pw.x uses the first; give each
+  # rank on a node its own placed device (round-robin when ranks share devices).
+  STEP_ENV=(env -u HIP_VISIBLE_DEVICES "MATSIM_DEVICE_MASK=${MATSIM_DEVICE_MASK}" bash -c \
+    'IFS=, read -ra d <<< "${MATSIM_DEVICE_MASK}"; export ROCR_VISIBLE_DEVICES="${d[SLURM_LOCALID % ${#d[@]}]}"; exec "$@"' _)
 fi
 POOL_ARGS=()
 if [[ -n "${QE_NPOOL:-}" ]]; then POOL_ARGS=(-nk "${QE_NPOOL}"); fi

@@ -101,8 +101,10 @@ if [[ -n "${MATSIM_DEVICE_MASK:-}" && -n "${MATSIM_NODE_DEVICES:-}" \
   STEP_SHARE=(--overlap)
   STEP_ENV=(env "CUDA_VISIBLE_DEVICES=${MATSIM_DEVICE_MASK}")
 fi
+POOL_ARGS=()
+if [[ -n "${QE_NPOOL:-}" ]]; then POOL_ARGS=(-nk "${QE_NPOOL}"); fi
 echo "[qe-step] srun ${STEP_SHARE[*]} -N ${NNODES} -n ${TOTAL_RANKS} -c ${THREADS_PER_RANK}" \
-  "${GPU_ARGS[*]} ${STEP_ENV[*]} ${PW_BIN} -in ${INPUT}"
+  "${GPU_ARGS[*]} ${STEP_ENV[*]} ${PW_BIN} -in ${INPUT} ${POOL_ARGS[*]}"
 echo "[step] gpu_args=${GPU_ARGS[*]} placed_devices=${MATSIM_DEVICE_MASK:-all}"
 RUNNER=(srun \
   "${STEP_SHARE[@]}" \
@@ -112,7 +114,7 @@ RUNNER=(srun \
   -c "${THREADS_PER_RANK}" \
   "${GPU_ARGS[@]}" \
   "${STEP_ENV[@]}" \
-  "${PW_BIN}" -in "${INPUT}")
+  "${PW_BIN}" -in "${INPUT}" "${POOL_ARGS[@]}")
 if [[ -n "${MATSIM_QE_GPU_TELEMETRY_DIR:-}" ]]; then
   source "${REPO}/deployments/common/qe_gpu_telemetry.sh"
   telemetry_log="${MATSIM_QE_GPU_TELEMETRY_DIR}/pw-${SLURM_JOB_ID:-local}-${BASHPID}.log"

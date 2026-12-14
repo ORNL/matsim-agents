@@ -34,6 +34,7 @@ from matsim_agents.execution.presets import (
     Vendor,
     get_preset,
 )
+from matsim_agents.execution.qe_layout import QELayoutSpec
 from matsim_agents.execution.variables import (
     VARIABLE_PATTERN,
     expand_variables,
@@ -163,6 +164,22 @@ class DFTPoolSpec(_PoolSpec):
     ranks_per_device: PositiveInt = 1
     threads_per_rank: PositiveInt | None = None
     max_concurrent: PositiveInt | None = None
+    qe_layout: QELayoutSpec | None = Field(
+        default=None,
+        description=(
+            "Size each pw.x run from its k-points and memory per k-point (npool and nodes); "
+            "jobs then take the nodes they need from the pool instead of nodes_per_job."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _layout_needs_whole_nodes(self) -> DFTPoolSpec:
+        if self.qe_layout is not None and (self.nodes_per_job != 1 or self.ranks_per_device != 1):
+            raise ValueError(
+                "pool 'dft' qe_layout chooses nodes and ranks per run; remove nodes_per_job "
+                "and ranks_per_device"
+            )
+        return self
 
 
 class TrainingPoolSpec(_PoolSpec):
@@ -292,6 +309,42 @@ class PoolPlacement(_StrictModel):
     servers: list[ServerPlacement] = Field(default_factory=list)
     max_concurrent: int | None = None
     launches: list[ProcessLaunch] = Field(default_factory=list)
+    qe_layout: QELayoutSpec | None = None
+    geometry: NodeGeometry | None = Field(
+        None, description="Node geometry, kept for pools that size launches per job."
+    )
+
+    def launch_on(self, hosts: Sequence[str], ranks_per_node: int) -> ProcessLaunch:
+        """A launch on whole *hosts* of this pool, with *ranks_per_node* ranks on each.
+
+        Devices, device mask and per-node cores are those of the pool's own launches; the
+        cores of a node are split over its ranks.
+        """
+        if not self.launches:
+            raise ValueError(f"pool {self.name!r} has no launches to derive one from")
+        template = self.launches[0]
+        unknown = sorted(set(hosts) - set(self.hosts))
+        if unknown:
+            raise ValueError(f"pool {self.name!r} has no host(s) {', '.join(unknown)}")
+        if not 1 <= ranks_per_node <= template.ranks_per_node:
+            raise ValueError(
+                f"pool {self.name!r}: {ranks_per_node} rank(s) per node, at most "
+                f"{template.ranks_per_node}"
+            )
+        cores = template.ranks_per_node * template.threads_per_rank
+        update: dict[str, Any] = {
+            "hosts": tuple(hosts),
+            "ranks_per_node": ranks_per_node,
+            "threads_per_rank": max(1, cores // ranks_per_node),
+        }
+        if template.devices and ranks_per_node < len(template.devices):
+            # One device per rank: the step takes the first devices and the mask hides the rest.
+            if self.geometry is None:
+                raise ValueError(f"pool {self.name!r} has no geometry to mask devices with")
+            devices = template.devices[:ranks_per_node]
+            update["devices"] = devices
+            update["env"] = self.geometry.device_mask_environment(devices)
+        return template.model_copy(update=update)
 
     @property
     def hosts(self) -> list[str]:
@@ -685,6 +738,9 @@ class _Resolver:
                 f"job group(s) of {spec.nodes_per_job} node(s)"
             )
         placement.max_concurrent = spec.max_concurrent or groups
+        if spec.qe_layout is not None:
+            placement.qe_layout = spec.qe_layout
+            placement.geometry = self.geometry
 
     def _finish_training(self, placement: PoolPlacement) -> None:
         devices = self._uniform_devices(placement)
