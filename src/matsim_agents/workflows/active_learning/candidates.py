@@ -50,6 +50,8 @@ class Candidate:
     magnetic_config: MagneticConfiguration | None = None
     provenance: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    predicted_stress_eV_per_A3: list[float] | None = None
+    predicted_magmoms_muB: list | None = None
 
 
 __all__ = ["Candidate"]

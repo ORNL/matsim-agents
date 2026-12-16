@@ -320,6 +320,11 @@ def _run_iterations(
                 )
                 candidates = batch.candidates
                 neb_pathways = batch.neb_pathways
+                state.scientific_output_manifest = (
+                    str(batch.scientific_output_manifest.relative_to(root))
+                    if batch.scientific_output_manifest is not None
+                    else None
+                )
             state.n_candidates = len(candidates)
             state.timings_sec["sampling"] = time.time() - t0
             log.info("Iter %d: produced %d candidates", i, len(candidates))
