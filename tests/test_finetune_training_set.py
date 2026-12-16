@@ -349,3 +349,54 @@ def test_an_older_round_gets_its_physics_fingerprint_from_its_qe_config(tmp_path
                 str(path),
             ]
         )
+
+
+def _upf_cfg(tmp_path, name, upfs, **update):
+    import yaml
+
+    from matsim_agents.backends.dft.qe_fingerprint import qe_physics_fingerprint
+
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir(exist_ok=True)
+    for element, text in upfs.items():
+        (pseudo / f"{element}-{text}.UPF").write_text(text)
+    cfg = _qe_cfg(tmp_path).model_copy(
+        update={"pseudopotentials": {e: f"{e}-{t}.UPF" for e, t in upfs.items()}, **update}
+    )
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(yaml.safe_dump(cfg.model_dump(mode="json")))
+    return path, qe_physics_fingerprint(cfg)
+
+
+def _frame(symbols, sha):
+    atoms = bulk("W", "bcc", a=3.2, cubic=True)
+    atoms.symbols[:] = symbols
+    atoms.info.update(frame_id="-".join(symbols), qe_physics_sha256=sha)
+    return atoms
+
+
+def test_rounds_differing_only_in_upfs_of_absent_elements_are_one_method(tmp_path):
+    base, sha_a = _upf_cfg(tmp_path, "a", {"W": "w", "Cr": "cr"})
+    with_ti, sha_b = _upf_cfg(tmp_path, "b", {"W": "w", "Cr": "cr", "Ti": "ti"})
+    assert sha_a != sha_b
+    frames = [_frame(["W", "Cr"], sha_a), _frame(["W", "Ti"], sha_b)]
+    with pytest.raises(ValueError, match="give each its --qe-config"):
+        fts.method_signature(frames)
+    sig = fts.method_signature(frames, [base, with_ti])
+    assert sig == fts.method_signature(frames[::-1], [with_ti, base])
+    assert sig not in (sha_a, sha_b)
+    # One fingerprint keeps its own value: the per-element signature is only for a mix.
+    assert fts.method_signature(frames[:1], [base, with_ti]) == sha_a
+
+
+def test_per_element_signature_refuses_other_differences(tmp_path):
+    base, sha_a = _upf_cfg(tmp_path, "a", {"W": "w", "Cr": "cr"})
+    cutoff, sha_c = _upf_cfg(tmp_path, "c", {"W": "w", "Cr": "cr", "Ti": "ti"}, ecutwfc_ry=90.0)
+    frames = [_frame(["W", "Cr"], sha_a), _frame(["W", "Ti"], sha_c)]
+    with pytest.raises(ValueError, match="more than the UPFs"):
+        fts.method_signature(frames, [base, cutoff])
+    other_w, sha_w = _upf_cfg(tmp_path, "w", {"W": "w2", "Ti": "ti"})
+    with pytest.raises(ValueError, match=r"\['W'\] use different UPFs"):
+        fts.method_signature(
+            [_frame(["W", "Cr"], sha_a), _frame(["W", "Ti"], sha_w)], [base, other_w]
+        )
