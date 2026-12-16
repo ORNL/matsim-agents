@@ -99,6 +99,7 @@ def summarize_exploration(run_directory: str | Path) -> ExplorationSummary:
 
 
 def _write_ranking(run: ScientificRunDirectory, state: RoundState) -> None:
+    _write_screened_structures(run, state)
     results = [
         attempt.result
         for round_ in state.rounds
@@ -139,6 +140,139 @@ def _write_ranking(run: ScientificRunDirectory, state: RoundState) -> None:
         "or chemical-stability proxy is assessed."
     )
     run.write_json("cumulative-ranking.json", payload)
+
+
+def _write_screened_structures(run: ScientificRunDirectory, state: RoundState) -> None:
+    """Keep generated/final geometries joined to all available round-screening evidence."""
+    import json
+
+    from ase.io import read, write
+
+    from matsim_agents.core.fileio import atomic_write_text
+    from matsim_agents.core.hashing import sha256_file
+
+    for round_index, round_ in enumerate(state.rounds, start=1):
+        if not round_.complete:
+            continue
+        destination = run.path / "scientific-output" / f"round-{round_index:04d}"
+        manifest_path = destination / "manifest.json"
+        if manifest_path.exists():
+            manifest = json.loads(manifest_path.read_text())
+            if sha256_file(destination / manifest["structures"]) != manifest["sha256"]:
+                raise ValueError(f"Screened structure archive checksum mismatch: {destination}")
+            continue
+        destination.mkdir(parents=True, exist_ok=True)
+        eligible = [
+            attempt.result
+            for completed in state.rounds[:round_index]
+            for attempt in completed.attempts
+            if attempt.result is not None
+            and attempt.result.converged
+            and attempt.result.final_max_force_eV_per_A <= state.config.relaxation.fmax
+        ]
+        ranking = (
+            score_stability(
+                state.config.formula,
+                eligible,
+                force_tol_eV_per_A=state.config.relaxation.fmax,
+                candidates=[
+                    candidate
+                    for completed in state.rounds[:round_index]
+                    for candidate in completed.candidates
+                ],
+            )
+            if eligible
+            else None
+        )
+        merits = (
+            {
+                item.optimized_structure_path: item.model_dump(mode="json")
+                for item in ranking.ranking
+            }
+            if ranking is not None
+            else {}
+        )
+        attempts = {attempt.candidate: attempt for attempt in round_.attempts}
+        frames, records = [], []
+        for candidate_index, candidate in enumerate(round_.candidates):
+            attempt = attempts.get(candidate_index)
+            result = None if attempt is None else attempt.result
+            decision = (
+                round_.selection.decisions[candidate_index].model_dump(mode="json")
+                if round_.selection is not None
+                else None
+            )
+            record = {
+                "candidate_id": f"round-{round_index:04d}/candidate-{candidate_index:04d}",
+                "candidate": candidate.model_dump(mode="json"),
+                "selection": decision,
+                "result": result.model_dump(mode="json") if result is not None else None,
+                "figures_of_merit": merits.get(
+                    result.optimized_structure_path,
+                    {
+                        "final_energy_eV": result.final_energy_eV,
+                        "final_max_force_eV_per_A": result.final_max_force_eV_per_A,
+                        "converged": result.converged,
+                        "eligible_for_ranking": False,
+                    },
+                )
+                if result is not None
+                else None,
+                "error": attempt.error if attempt is not None else None,
+                "status": "not_attempted"
+                if attempt is None
+                else "error"
+                if result is None
+                else "converged"
+                if result.converged
+                else "nonconverged",
+                "frames": {},
+            }
+            paths = {"generated": candidate.structure_path}
+            if result is not None:
+                paths["final"] = result.optimized_structure_path
+            for role, path in paths.items():
+                atoms = read(path)
+                atoms.info.update(
+                    screening_candidate_id=record["candidate_id"],
+                    screening_round=round_index,
+                    screening_geometry_role=role,
+                    screening_status=record["status"],
+                    model_id=state.model_identifier,
+                )
+                if role == "final":
+                    atoms.info.update(
+                        screening_energy_eV=result.final_energy_eV,
+                        screening_max_force_eV_per_A=result.final_max_force_eV_per_A,
+                        screening_converged=result.converged,
+                        screening_num_steps=result.num_steps,
+                    )
+                    for name, value in (record["figures_of_merit"] or {}).items():
+                        if isinstance(value, (bool, int, float)):
+                            atoms.info[f"screening_{name}"] = value
+                record["frames"][role] = len(frames)
+                frames.append(atoms)
+            records.append(record)
+        structures = destination / "structures.extxyz"
+        if frames:
+            write(structures, frames, format="extxyz")
+        else:
+            atomic_write_text(structures, "")
+        manifest = {
+            "schema": "matsim-screened-output/1",
+            "round": round_index,
+            "structures": structures.name,
+            "sha256": sha256_file(structures),
+            "model_identifier": state.model_identifier,
+            "model_files": state.model_files,
+            "ranking_mode": str(ranking.ranking_mode) if ranking is not None else None,
+            "limitations": ranking.limitations if ranking is not None else [],
+            "candidate_count": len(records),
+            "frame_count": len(frames),
+            "units": {"energy": "eV/cell", "max_force": "eV/angstrom"},
+            "candidates": records,
+        }
+        atomic_write_text(manifest_path, json.dumps(manifest, indent=2) + "\n")
 
 
 def write_exploration_report(run: ScientificRunDirectory, summary: ExplorationSummary) -> None:
