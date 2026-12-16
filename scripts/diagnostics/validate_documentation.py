@@ -94,8 +94,13 @@ def validate_documented_imports(documents: list[Path]) -> list[str]:
                     continue
                 for alias in node.names:
                     if alias.name != "*" and not hasattr(module, alias.name):
-                        relative = document.relative_to(REPOSITORY_ROOT)
-                        violations.append(f"{relative}: {node.module}.{alias.name} is unavailable")
+                        try:
+                            importlib.import_module(f"{node.module}.{alias.name}")
+                        except ImportError:
+                            relative = document.relative_to(REPOSITORY_ROOT)
+                            violations.append(
+                                f"{relative}: {node.module}.{alias.name} is unavailable"
+                            )
     return violations
 
 
