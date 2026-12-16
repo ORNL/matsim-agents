@@ -533,6 +533,18 @@ class _LossSpec:
     predicted_moments: bool = False
     last_terms: dict = field(default_factory=dict, compare=False)
 
+    def checkpoint_record(self) -> dict:
+        """Every setting of the objective, for the resume key: another objective is another run."""
+        from dataclasses import fields
+
+        return {
+            f.name: str(getattr(self, f.name))
+            if f.name == "autocast_dtype"
+            else getattr(self, f.name)
+            for f in fields(self)
+            if f.compare
+        }
+
     def __call__(self, model, batch):
         self.last_terms.clear()
         return _batch_loss_single_head(
@@ -1379,7 +1391,8 @@ def finetune_hydragnn_newhead(
         "backbone_activation": backbone_activation,
         "weights": [e_w, f_w, s_w, m_w],
         "normalize": normalize,
-        "scales": [f_scale, e_scale, s_scale, sd_scale],
+        "scales": [f_scale, e_scale, s_scale],
+        "loss": loss_spec.checkpoint_record(),
         "grad_clip": grad_clip,
         "warmup_frac": warmup_frac,
         "early_stopping_patience": early_stopping_patience,

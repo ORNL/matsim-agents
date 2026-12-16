@@ -600,3 +600,38 @@ def test_moment_features_have_finite_gradients_at_zero_moment():
     assert torch.isfinite(grad).all() and torch.isfinite(second).all()
     assert float(features[0, 0]) == pytest.approx(0.7 / SPEC["moment_scale"])
     assert float(features[1, 0]) == 0.0
+
+
+def test_predicted_moment_training_backpropagates_finite_gradients_through_zero_moments():
+    pytest.importorskip("torch_geometric")
+    from torch_geometric.data import Batch
+
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import (
+        _batch_loss_single_head_impl,
+    )
+
+    model = _model()
+    # W (site 3) has no direction: its moment is exactly zero in the energy pass.
+    graph = _training_graph([0.9, -0.8, 0.6, 0.0], [0.1, -0.1, 0.1, 0.0])
+    graph.stress = torch.zeros(1, 3, 3, dtype=torch.float64)
+    graph.stress_mask = torch.tensor([True])
+    batch = Batch.from_data_list([graph])
+    loss = _batch_loss_single_head_impl(
+        model, batch, 1.0, 1.0, s_w=1.0, sd_w=1.0, m_w=1.0, predicted_moments=True
+    )
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)
+    assert any(g.abs().sum() > 0 for g in grads)
+
+
+def test_checkpoint_record_changes_with_every_objective_setting():
+    from dataclasses import replace
+
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import _LossSpec
+
+    base = _LossSpec(1.0, 1.0, 0.7, 0.1, None, s_w=1.0, s_scale=0.03, m_w=1.0)
+    record = base.checkpoint_record()
+    assert "last_terms" not in record
+    for change in ({"sd_w": 3.0}, {"sd_scale": 0.004}, {"predicted_moments": True}, {"s_w": 0.0}):
+        assert replace(base, **change).checkpoint_record() != record
