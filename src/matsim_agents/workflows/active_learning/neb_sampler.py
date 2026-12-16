@@ -670,6 +670,16 @@ def sample_neb_candidates(
                 atoms=candidate_atoms,
                 predicted_energy_eV=energy,
                 predicted_forces_eV_per_A=forces.tolist(),
+                predicted_stress_eV_per_A3=(
+                    np.asarray(image.calc.results["stress"]).tolist()
+                    if "stress" in image.calc.results
+                    else None
+                ),
+                predicted_magmoms_muB=(
+                    np.asarray(image.calc.results["magmoms"]).tolist()
+                    if "magmoms" in image.calc.results
+                    else None
+                ),
                 predicted_max_force_eV_per_A=force_max,
                 sampling_method="neb",
                 parent_id=config.initial_path.stem,

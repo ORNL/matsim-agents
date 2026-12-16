@@ -146,6 +146,12 @@ def run_sampling(config: SamplingRunConfig, directory: str | Path) -> dict[str, 
 
     manifest = {
         "state": "complete",
+        "scientific_output_manifests": [
+            str(path.relative_to(root))
+            for path in sorted(
+                (root / "scientific-output").glob("iteration_*/sampling-*/manifest.json")
+            )
+        ],
         "n_candidates": len(batch.candidates),
         "candidate_file": (str(root / "candidates.extxyz") if batch.candidates else None),
         "candidates": [

@@ -37,6 +37,7 @@ def _prior_run_artifacts(root: Path) -> list[str]:
         "seeds",
         "dft_label_cache",
         "dft_attempts",
+        "scientific-output",
     ]
     found = [name for name in names if (root / name).exists()]
     return found + sorted(path.name for path in root.glob("iteration_*"))

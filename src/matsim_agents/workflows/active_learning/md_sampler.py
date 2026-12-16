@@ -199,6 +199,17 @@ def _sample_seed(
                 md_step=step + 1,
                 predicted_energy_eV=energy,
                 predicted_max_force_eV_per_A=fmax,
+                predicted_forces_eV_per_A=forces.tolist(),
+                predicted_stress_eV_per_A3=(
+                    np.asarray(atoms.calc.results["stress"]).tolist()
+                    if "stress" in atoms.calc.results
+                    else None
+                ),
+                predicted_magmoms_muB=(
+                    np.asarray(atoms.calc.results["magmoms"]).tolist()
+                    if "magmoms" in atoms.calc.results
+                    else None
+                ),
                 sampling_method="md",
                 parent_id=seed_stem,
                 sampling_run_id=seed_stem,
@@ -215,7 +226,22 @@ def _sample_seed(
                 },
             )
         )
-        ase_write(str(traj_path), cand_atoms, append=True, format="extxyz")
+        from ase.calculators.singlepoint import SinglePointCalculator
+
+        saved_atoms = cand_atoms.copy()
+        saved_atoms.info["candidate_id"] = candidates[-1].candidate_id
+        if model_id is not None:
+            saved_atoms.info["model_id"] = model_id
+        saved_atoms.info["label_source"] = "mlip_prediction"
+        results = {"forces": forces.copy()}
+        if candidates[-1].predicted_stress_eV_per_A3 is not None:
+            results["stress"] = candidates[-1].predicted_stress_eV_per_A3
+        if candidates[-1].predicted_magmoms_muB is not None:
+            results["magmoms"] = candidates[-1].predicted_magmoms_muB
+        if energy is not None:
+            results["energy"] = energy
+        saved_atoms.calc = SinglePointCalculator(saved_atoms, **results)
+        ase_write(str(traj_path), saved_atoms, append=True, format="extxyz")
 
     log.info(
         "MD seed=%s: accepted=%d, skipped_force=%d, skipped_drift=%d",
@@ -384,9 +410,18 @@ def sample_md_candidates(
 def iter_candidates_from_extxyz(path: str | Path, seed_path: str = "") -> Iterator[Candidate]:
     """Helper: re-load a previously written candidate trajectory."""
     for i, atoms in enumerate(ase_read(str(path), index=":")):
+        results = {} if atoms.calc is None else atoms.calc.results
         yield Candidate(
-            candidate_id=f"{Path(path).stem}_frame{i:06d}",
+            candidate_id=atoms.info.get("candidate_id", f"{Path(path).stem}_frame{i:06d}"),
             atoms=atoms,
             seed_path=seed_path or str(path),
-            md_step=i,
+            md_step=atoms.info.get("md_step", i),
+            sampling_method=atoms.info.get("sampling_method", "md"),
+            model_id=atoms.info.get("model_id"),
+            predicted_energy_eV=results.get("energy"),
+            predicted_stress_eV_per_A3=(
+                results["stress"].tolist() if "stress" in results else None
+            ),
+            predicted_magmoms_muB=(results["magmoms"].tolist() if "magmoms" in results else None),
+            predicted_forces_eV_per_A=(results["forces"].tolist() if "forces" in results else None),
         )

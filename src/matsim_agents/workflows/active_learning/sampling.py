@@ -35,6 +35,89 @@ from matsim_agents.workflows.active_learning.neb_sampler import (
 )
 
 
+def archive_candidates(candidates: Sequence[Candidate], root: Path, iteration: int) -> Path:
+    """Export returned sampling candidates without overwriting any earlier export."""
+    import json
+
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from ase.io import write
+
+    from matsim_agents.core.fileio import atomic_write_text
+    from matsim_agents.core.hashing import sha256_file
+
+    parent = root / "scientific-output" / f"iteration_{iteration:04d}"
+    parent.mkdir(parents=True, exist_ok=True)
+    index = 0
+    while True:
+        destination = parent / f"sampling-{index:04d}"
+        try:
+            destination.mkdir()
+            break
+        except FileExistsError:
+            index += 1
+    frames, records = [], []
+    for frame_index, candidate in enumerate(candidates):
+        atoms = candidate.atoms.copy()
+        atoms.calc = None
+        atoms.info.update(
+            candidate_id=candidate.candidate_id,
+            workflow_iteration=iteration,
+            sampling_method=candidate.sampling_method,
+            label_source="mlip_prediction",
+        )
+        results = {}
+        if candidate.predicted_energy_eV is not None:
+            results["energy"] = candidate.predicted_energy_eV
+        if candidate.predicted_forces_eV_per_A is not None:
+            results["forces"] = candidate.predicted_forces_eV_per_A
+        if candidate.predicted_stress_eV_per_A3 is not None:
+            results["stress"] = candidate.predicted_stress_eV_per_A3
+        if candidate.predicted_magmoms_muB is not None:
+            results["magmoms"] = candidate.predicted_magmoms_muB
+        if candidate.model_id is not None:
+            atoms.info["model_id"] = candidate.model_id
+        if results:
+            atoms.calc = SinglePointCalculator(atoms, **results)
+        frames.append(atoms)
+        records.append(
+            {
+                "frame_index": frame_index,
+                "candidate_id": candidate.candidate_id,
+                "model_id": candidate.model_id,
+                "seed_path": candidate.seed_path,
+                "md_step": candidate.md_step,
+                "sampling_run_id": candidate.sampling_run_id,
+                "geometry_fingerprint": candidate.geometry_fingerprint,
+                "properties": sorted(results),
+                "provenance": candidate.provenance,
+                "metadata": candidate.metadata,
+            }
+        )
+    structure_path = destination / "structures.extxyz"
+    if frames:
+        write(structure_path, frames, format="extxyz")
+    else:
+        atomic_write_text(structure_path, "")
+    manifest = {
+        "schema": "matsim-sampling-output/1",
+        "iteration": iteration,
+        "structures": structure_path.name,
+        "sha256": sha256_file(structure_path),
+        "frame_count": len(frames),
+        "label_source": "mlip_prediction",
+        "units": {
+            "positions": "angstrom",
+            "energy": "eV",
+            "forces": "eV/angstrom",
+            "stress": "eV/angstrom^3 (ASE: positive tension)",
+            "magmoms": "muB",
+        },
+        "frames": records,
+    }
+    atomic_write_text(destination / "manifest.json", json.dumps(manifest, indent=2) + "\n")
+    return destination
+
+
 @dataclass(frozen=True)
 class SampledNebPathway:
     strategy_index: int
@@ -47,6 +130,7 @@ class SampledNebPathway:
 class SamplingBatch:
     candidates: list[Candidate]
     neb_pathways: list[SampledNebPathway]
+    scientific_output_manifest: Path | None = None
 
 
 def sample_strategies(
@@ -202,7 +286,13 @@ def sample_strategies(
     pathways = [
         pathways_by_strategy[strategy_index] for strategy_index in sorted(pathways_by_strategy)
     ]
-    return SamplingBatch(candidates=candidates, neb_pathways=pathways)
+    archive_root = root.parent if root.name == f"iteration_{iteration:04d}" else root
+    archive = archive_candidates(candidates, archive_root, iteration)
+    return SamplingBatch(
+        candidates=candidates,
+        neb_pathways=pathways,
+        scientific_output_manifest=archive / "manifest.json",
+    )
 
 
 __all__ = ["SampledNebPathway", "SamplingBatch", "sample_strategies"]

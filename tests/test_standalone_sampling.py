@@ -139,6 +139,14 @@ def test_standalone_md_sampling_runs_without_active_learning(tmp_path, monkeypat
     assert result["n_candidates"] > 0
     assert (tmp_path / "md-run" / "candidates.extxyz").is_file()
     assert saved["candidates"][0]["sampling_method"] == "md"
+    archive_manifest = tmp_path / "md-run" / saved["scientific_output_manifests"][0]
+    archive = json.loads(archive_manifest.read_text())
+    assert archive["frame_count"] == result["n_candidates"]
+    from ase.io import read
+
+    archived = read(archive_manifest.parent / archive["structures"], index=":")
+    assert len(archived) == result["n_candidates"]
+    assert all("forces" in atoms.calc.results for atoms in archived)
 
 
 def test_standalone_md_candidates_receive_ensemble_uncertainty():

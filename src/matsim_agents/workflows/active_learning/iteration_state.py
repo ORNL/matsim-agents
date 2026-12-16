@@ -44,6 +44,7 @@ class IterationState:
     dft_force_errors_eV_per_A: dict[str, float] = field(default_factory=dict)
     accuracy_triggered: bool | None = None
     dataset_path: str | None = None
+    scientific_output_manifest: str | None = None
     validation_dataset_path: str | None = None
     n_training_frames: int = 0
     n_validation_frames: int = 0
