@@ -582,3 +582,21 @@ def test_loss_can_train_the_energy_at_the_predicted_moments():
     energy_pred = float(model(inferred)[0].sum())
     energy_dft = float(model(batch.clone())[0].sum())
     assert energy_pred != pytest.approx(energy_dft)
+
+
+def test_moment_features_have_finite_gradients_at_zero_moment():
+    from matsim_agents.backends.mlip.hydragnn_magnetic import invariant_features
+
+    atoms = _crystal()
+    edge_index, edge_shifts = _edges(atoms)
+    pos = torch.tensor(atoms.positions, dtype=torch.float64)
+    magmom = torch.zeros(len(atoms), 3, dtype=torch.float64)
+    magmom[0, 2] = 0.7
+    magmom.requires_grad_(True)
+    features = invariant_features(magmom, pos, edge_index, edge_shifts, SPEC)
+    (grad,) = torch.autograd.grad(features[:, 0].sum(), magmom, create_graph=True)
+    # Training differentiates the forces again (double backward); |m| at m = 0 must stay finite.
+    (second,) = torch.autograd.grad(grad.sum(), magmom)
+    assert torch.isfinite(grad).all() and torch.isfinite(second).all()
+    assert float(features[0, 0]) == pytest.approx(0.7 / SPEC["moment_scale"])
+    assert float(features[1, 0]) == 0.0

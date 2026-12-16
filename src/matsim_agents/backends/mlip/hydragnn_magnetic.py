@@ -503,7 +503,11 @@ def invariant_features(magmom, pos, edge_index, edge_shifts, spec: dict, basis=N
     pair = (m[receiver] * m[sender]).sum(-1)
     channels = torch.zeros(m.shape[0], spec["num_radial"], dtype=pos.dtype, device=pos.device)
     channels = channels.index_add(0, receiver, phi * pair.unsqueeze(-1))
-    return torch.cat([torch.linalg.norm(m, dim=-1, keepdim=True), channels], dim=-1)
+    # |m| with a finite gradient at m = 0: training through predicted moments differentiates it.
+    squared = (m * m).sum(-1, keepdim=True)
+    safe = torch.where(squared > 0, squared, torch.ones_like(squared))
+    size = torch.where(squared > 0, safe.sqrt(), torch.zeros_like(squared))
+    return torch.cat([size, channels], dim=-1)
 
 
 def _decoder_target(model):
