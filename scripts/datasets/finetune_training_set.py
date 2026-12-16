@@ -127,6 +127,7 @@ def method_signature(frames, qe_configs=()) -> str:
     """
     from matsim_agents.backends.dft.config import QEBackendConfig
     from matsim_agents.backends.dft.qe_fingerprint import (
+        legacy_label_fingerprints,
         qe_physics_components,
         qe_physics_fingerprint,
         qe_settings_fingerprint,
@@ -136,13 +137,17 @@ def method_signature(frames, qe_configs=()) -> str:
     if not qe_configs and not any(a.info.get("qe_physics_sha256") for a in frames):
         return _single_settings_signature(frames)
     bridge, components = {}, {}
+    legacy = {}
     for path in qe_configs:
         cfg = QEBackendConfig(**load_yaml_mapping(path))
         bridge[qe_settings_fingerprint(cfg)] = qe_physics_fingerprint(cfg)
         components[qe_physics_fingerprint(cfg)] = qe_physics_components(cfg)
+        legacy.update(legacy_label_fingerprints(cfg))
+    bridge.update(legacy)
     physics, unresolved = defaultdict(set), []
     for a in frames:
         sha = a.info.get("qe_physics_sha256") or bridge.get(a.info.get("qe_settings_sha256"))
+        sha = legacy.get(sha, sha)
         if sha:
             physics[sha].update(a.get_chemical_symbols())
         else:

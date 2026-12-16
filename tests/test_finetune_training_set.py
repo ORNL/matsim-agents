@@ -400,3 +400,30 @@ def test_per_element_signature_refuses_other_differences(tmp_path):
         fts.method_signature(
             [_frame(["W", "Cr"], sha_a), _frame(["W", "Ti"], sha_w)], [base, other_w]
         )
+
+
+def test_labels_written_with_warm_start_in_the_fingerprint_join_current_ones(tmp_path):
+    import yaml
+
+    from matsim_agents.backends.dft.qe_fingerprint import (
+        legacy_label_fingerprints,
+        qe_physics_fingerprint,
+    )
+
+    cfg = _qe_cfg(tmp_path)
+    current = qe_physics_fingerprint(cfg)
+    legacy = legacy_label_fingerprints(cfg)
+    assert set(legacy.values()) == {current} and current not in legacy
+    old_physics = next(iter(legacy))
+    path = tmp_path / "qe.yaml"
+    path.write_text(yaml.safe_dump(cfg.model_dump(mode="json")))
+    frames = [_frame(["W", "W"], current)]
+    for old in legacy:
+        frames.append(_frame(["W", "W"], old))
+        assert fts.method_signature(frames, [path]) == current
+    with pytest.raises(ValueError, match="2 QE physics fingerprints"):
+        fts.method_signature([_frame(["W", "W"], current), _frame(["W", "W"], old_physics)])
+    warm = cfg.model_copy(
+        update={"warm_start": cfg.warm_start.model_copy(update={"enabled": True})}
+    )
+    assert legacy_label_fingerprints(warm) == {}
