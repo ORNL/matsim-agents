@@ -552,3 +552,33 @@ def test_config_passes_the_head_options():
     assert args[args.index("--magnetic-sign-threshold") + 1] == "0.2"
     plain = HydraGNNMagneticFineTune(cutoff=4.5, magnetizable_elements=["Cr"]).fine_tune_args()
     assert "--magnetic-moment-head" not in plain
+
+
+def test_loss_can_train_the_energy_at_the_predicted_moments():
+    pytest.importorskip("torch_geometric")
+    from torch_geometric.data import Batch
+
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import (
+        _batch_loss_single_head_impl,
+    )
+
+    model = _model()
+    batch = Batch.from_data_list([_training_graph([0.9, -0.8, 0.6, 0.0], [0.1, -0.1, 0.1, 0.0])])
+    probe = batch.clone()
+    probe.magmom = probe.moment_direction
+    sizes = predict_moment_sizes(model, probe).detach()
+    at_dft = float(_batch_loss_single_head_impl(model, batch.clone(), 1.0, 0.0, m_w=1.0).detach())
+    at_predicted = float(
+        _batch_loss_single_head_impl(
+            model, batch.clone(), 1.0, 0.0, m_w=1.0, predicted_moments=True
+        ).detach()
+    )
+    # Same size loss in both; only the energy pass moves, so the losses differ unless the
+    # predicted sizes already equal the DFT ones.
+    assert not torch.allclose(sizes[:3], batch.moment_size[:3])
+    assert at_predicted != pytest.approx(at_dft)
+    inferred = batch.clone()
+    inferred.magmom = sizes.unsqueeze(-1) * batch.moment_direction
+    energy_pred = float(model(inferred)[0].sum())
+    energy_dft = float(model(batch.clone())[0].sum())
+    assert energy_pred != pytest.approx(energy_dft)

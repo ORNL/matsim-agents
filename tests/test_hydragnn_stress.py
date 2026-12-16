@@ -243,3 +243,43 @@ def test_stress_loss_is_zero_at_the_true_stress_and_masks_unlabelled_frames():
     assert loss([_labelled(a, true_a), _labelled(b, None)]) == pytest.approx(0.0, abs=1e-12)
     off = true_a + np.eye(3) * 0.01
     assert loss([_labelled(a, off), _labelled(b, None)]) == pytest.approx(3 * 0.01**2 / 9, rel=1e-6)
+
+
+def test_shear_stress_loss_ignores_pressure_and_sees_deviatoric_errors():
+    from torch_geometric.loader import DataLoader
+
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import (
+        _batch_loss_single_head_impl,
+        _deviatoric,
+        _shear_stress_scale,
+    )
+
+    model = _NodePairModel()
+    a, _ = _two_crystals()
+
+    def single_energy(atoms):
+        return float(model(_labelled(atoms, None))[0].sum())
+
+    true_a = _fd_stress(a, single_energy)
+
+    def loss(target):
+        return float(
+            _batch_loss_single_head_impl(
+                model,
+                next(iter(DataLoader([_labelled(a, target)], batch_size=1))),
+                0.0,
+                0.0,
+                sd_w=1.0,
+                readout="node_sum",
+            ).detach()
+        )
+
+    # A pressure-only offset leaves the shear term at zero.
+    assert loss(true_a + np.eye(3) * 0.05) == pytest.approx(0.0, abs=1e-12)
+    shear = np.zeros((3, 3))
+    shear[0, 1] = shear[1, 0] = 0.01
+    assert loss(true_a + shear) == pytest.approx(2 * 0.01**2 / 9, rel=1e-6)
+    stress = torch.tensor(np.diag([3.0, 1.0, 2.0]))
+    assert torch.allclose(_deviatoric(stress), torch.tensor(np.diag([1.0, -1.0, 0.0])))
+    graphs = [_labelled(a, np.diag([0.004, 0.002, 0.003]))]
+    assert _shear_stress_scale(graphs) == pytest.approx(1e-3)
