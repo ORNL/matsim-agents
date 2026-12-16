@@ -310,6 +310,30 @@ def _stress_scale(train_graphs) -> float | None:
     return max(rms, 1e-3)
 
 
+def _deviatoric(stress):
+    """Traceless part of ``(..., 3, 3)`` stress tensors: the shear the pressure hides."""
+    import torch
+
+    trace = stress.diagonal(dim1=-2, dim2=-1).sum(-1)[..., None, None] / 3.0
+    return stress - trace * torch.eye(3, dtype=stress.dtype, device=stress.device)
+
+
+def _shear_stress_scale(train_graphs) -> float | None:
+    """RMS of the deviatoric stress labels (eV/A^3) over the train split; ``None`` without any.
+
+    The full stress RMS is set by the pressure (an order of magnitude larger in these datasets),
+    so a separately scaled shear term keeps C' and C44 errors visible to the optimizer.
+    Floored like :func:`_stress_scale`.
+    """
+    import torch
+
+    labelled = [g.stress for g in train_graphs if bool(g.stress_mask.item())]
+    if not labelled:
+        return None
+    rms = float(_deviatoric(torch.cat(labelled).double()).pow(2).mean().sqrt())
+    return max(rms, 1e-3)
+
+
 def _apply_batched_virtual_strain(batch):
     """Per-graph zero strain leaf ``(B, 3, 3)`` applied to positions and edge shifts.
 
@@ -344,6 +368,9 @@ def _batch_loss_single_head(
     readout=GRAPH_READOUT,
     m_w=0.0,
     terms=None,
+    sd_w=0.0,
+    sd_scale=1.0,
+    predicted_moments=False,
 ):
     from matsim_agents.backends.mlip.hydragnn_precision import hydragnn_autocast
 
@@ -360,6 +387,9 @@ def _batch_loss_single_head(
             readout=readout,
             m_w=m_w,
             terms=terms,
+            sd_w=sd_w,
+            sd_scale=sd_scale,
+            predicted_moments=predicted_moments,
         )
 
 
@@ -376,6 +406,9 @@ def _batch_loss_single_head_impl(
     readout=GRAPH_READOUT,
     m_w=0.0,
     terms=None,
+    sd_w=0.0,
+    sd_scale=1.0,
+    predicted_moments=False,
 ):
     """Energy (per-atom) + force MSE, plus stress MSE when ``s_w > 0``, for the ``branch-0`` head.
 
@@ -389,7 +422,10 @@ def _batch_loss_single_head_impl(
     is well-conditioned and balanced (see :func:`_target_scales`); with the
     scales at ``1.0`` this reduces to the raw eV / eV-per-atom loss. The stress is
     ``(1/V) dE/d eps`` of a per-graph virtual strain (the calculator's definition), taken
-    only over graphs whose ``stress_mask`` is set.
+    only over graphs whose ``stress_mask`` is set. ``sd_w > 0`` adds the MSE of its deviatoric
+    (traceless) part, scaled by ``sd_scale``: the shear that sets C' and C44.
+    ``predicted_moments`` runs the energy pass at the predicted moments (size times direction, plus
+    the induced moments) instead of the DFT ones, as inference does; the moment loss is unchanged.
 
     ``terms`` (a dict) receives each term as ``(sum, count)`` of its normalised squared errors
     over the values it averages: ``energy`` per graph, ``forces`` and ``stress`` per labelled
@@ -401,7 +437,7 @@ def _batch_loss_single_head_impl(
     num_graphs = int(batch.num_graphs)
     batch.pos.requires_grad_(True)
     node_counts = torch.bincount(batch.batch, minlength=num_graphs)
-    use_stress = s_w > 0 and bool(batch.stress_mask.any())
+    use_stress = (s_w > 0 or sd_w > 0) and bool(batch.stress_mask.any())
     if use_stress:
         pos, strain = _apply_batched_virtual_strain(batch)
         inputs = (pos, strain)
@@ -424,6 +460,12 @@ def _batch_loss_single_head_impl(
         errors = torch.cat(errors)
         if errors.numel():
             m_loss = errors.mean()
+        if predicted_moments:
+            batch.magmom = (
+                sizes.unsqueeze(-1).to(batch.moment_direction.dtype) * batch.moment_direction
+            )
+            if induced is not None:
+                batch.magmom = batch.magmom + induced.to(batch.magmom.dtype)
 
     pred = model(batch)
     energy = structure_energies(pred, batch.batch, num_graphs, readout)
@@ -453,11 +495,19 @@ def _batch_loss_single_head_impl(
         volume = torch.where(mask.view(-1, 1, 1), volume, torch.ones_like(volume))
         stress_pred = grads[1] / volume
         target = batch.stress.view(num_graphs, 3, 3)
-        s_loss = F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
-        loss = loss + s_w * s_loss
-        if terms is not None:
-            n = stress_pred[mask].numel()
-            terms["stress"] = (float(s_loss.detach()) * n, n)
+        n = stress_pred[mask].numel()
+        if s_w > 0:
+            s_loss = F.mse_loss(stress_pred[mask] / s_scale, target[mask] / s_scale)
+            loss = loss + s_w * s_loss
+            if terms is not None:
+                terms["stress"] = (float(s_loss.detach()) * n, n)
+        if sd_w > 0:
+            sd_loss = F.mse_loss(
+                _deviatoric(stress_pred[mask]) / sd_scale, _deviatoric(target[mask]) / sd_scale
+            )
+            loss = loss + sd_w * sd_loss
+            if terms is not None:
+                terms["shear_stress"] = (float(sd_loss.detach()) * n, n)
     if m_loss is not None:
         loss = loss + m_w * m_loss
         if terms is not None:
@@ -478,7 +528,22 @@ class _LossSpec:
     s_w: float = 0.0
     s_scale: float = 1.0
     m_w: float = 0.0
+    sd_w: float = 0.0
+    sd_scale: float = 1.0
+    predicted_moments: bool = False
     last_terms: dict = field(default_factory=dict, compare=False)
+
+    def checkpoint_record(self) -> dict:
+        """Every setting of the objective, for the resume key: another objective is another run."""
+        from dataclasses import fields
+
+        return {
+            f.name: str(getattr(self, f.name))
+            if f.name == "autocast_dtype"
+            else getattr(self, f.name)
+            for f in fields(self)
+            if f.compare
+        }
 
     def __call__(self, model, batch):
         self.last_terms.clear()
@@ -495,6 +560,9 @@ class _LossSpec:
             readout=self.readout,
             m_w=self.m_w,
             terms=self.last_terms,
+            sd_w=self.sd_w,
+            sd_scale=self.sd_scale,
+            predicted_moments=self.predicted_moments,
         )
 
     def describe_terms(self, sums: dict) -> str:
@@ -505,6 +573,7 @@ class _LossSpec:
             "energy": (self.e_scale * 1e3, "meV/atom"),
             "forces": (self.f_scale, "eV/A"),
             "stress": (self.s_scale / GPa, "GPa"),
+            "shear_stress": (self.sd_scale / GPa, "GPa"),
             "moments": (1.0, "muB"),
         }
         parts = []
@@ -799,6 +868,7 @@ def finetune_hydragnn_newhead(
     energy_weight: float | None = None,
     force_weight: float | None = None,
     stress_weight: float = 0.0,
+    shear_stress_weight: float = 0.0,
     normalize: bool = True,
     grad_clip: float = 10.0,
     warmup_frac: float = 0.05,
@@ -820,6 +890,7 @@ def finetune_hydragnn_newhead(
     magnetic_features: dict | None = None,
     magnetic_induced_tolerance: float = DEFAULT_INDUCED_TOLERANCE,
     moment_size_weight: float = 1.0,
+    train_at_predicted_moments: bool = False,
     supplement_datasets: list[str | Path] | None = None,
     supplement_offsets: str | Path | None = None,
     supplement_repeat: int = 1,
@@ -1149,20 +1220,28 @@ def finetune_hydragnn_newhead(
         f_scale, e_scale = 1.0, 1.0
     s_w = float(stress_weight)
     m_w = float(moment_size_weight) if moment_spec is not None else 0.0
+    sd_w = float(shear_stress_weight)
     if s_w < 0:
         raise ValueError(f"stress_weight must be >= 0; got {s_w}")
-    s_scale = 1.0
+    if sd_w < 0:
+        raise ValueError(f"shear_stress_weight must be >= 0; got {sd_w}")
+    s_scale = sd_scale = 1.0
     n_stress = sum(bool(g.stress_mask.item()) for g in train_graphs)
-    if s_w > 0:
+    if s_w > 0 or sd_w > 0:
         if n_stress == 0:
-            raise ValueError("stress_weight > 0 but no training frame carries a stress label")
-        s_scale = _stress_scale(train_graphs) if normalize else 1.0
+            raise ValueError("a stress weight > 0 but no training frame carries a stress label")
+        if normalize:
+            s_scale = _stress_scale(train_graphs)
+            sd_scale = _shear_stress_scale(train_graphs)
     log.info(
-        "Stress: %d/%d train frames labelled; s_w=%.3f s_scale=%.5f eV/A^3",
+        "Stress: %d/%d train frames labelled; s_w=%.3f s_scale=%.5f eV/A^3 "
+        "sd_w=%.3f sd_scale=%.5f eV/A^3",
         n_stress,
         len(train_graphs),
         s_w,
         s_scale,
+        sd_w,
+        sd_scale,
     )
     log.info(
         "Loss normalisation: normalize=%s f_scale=%.4f eV/A e_scale=%.4f eV/atom "
@@ -1202,6 +1281,9 @@ def finetune_hydragnn_newhead(
             "e_scale": e_scale,
             "stress_weight": s_w,
             "s_scale": s_scale,
+            "shear_stress_weight": sd_w,
+            "sd_scale": sd_scale,
+            "train_at_predicted_moments": bool(train_at_predicted_moments),
             "moment_size_weight": m_w,
             "n_train_stress_frames": n_stress,
             "supplement": supplement_record,
@@ -1215,7 +1297,24 @@ def finetune_hydragnn_newhead(
         },
     )
 
-    loss_spec = _LossSpec(e_w, f_w, f_scale, e_scale, autocast_dtype, readout, s_w, s_scale, m_w)
+    if train_at_predicted_moments and m_w <= 0:
+        raise ValueError(
+            "train_at_predicted_moments needs a moment-size head (moment_size_weight > 0)"
+        )
+    loss_spec = _LossSpec(
+        e_w,
+        f_w,
+        f_scale,
+        e_scale,
+        autocast_dtype,
+        readout,
+        s_w,
+        s_scale,
+        m_w,
+        sd_w,
+        sd_scale,
+        bool(train_at_predicted_moments),
+    )
     if not run:
         loader = DataLoader(train_graphs, batch_size=min(batch_size, len(train_graphs)))
         batch = next(iter(loader)).to(dev)
@@ -1293,6 +1392,7 @@ def finetune_hydragnn_newhead(
         "weights": [e_w, f_w, s_w, m_w],
         "normalize": normalize,
         "scales": [f_scale, e_scale, s_scale],
+        "loss": loss_spec.checkpoint_record(),
         "grad_clip": grad_clip,
         "warmup_frac": warmup_frac,
         "early_stopping_patience": early_stopping_patience,
@@ -1364,6 +1464,9 @@ def finetune_hydragnn_newhead(
             "e_scale": e_scale,
             "stress_weight": s_w,
             "s_scale": s_scale,
+            "shear_stress_weight": sd_w,
+            "sd_scale": sd_scale,
+            "train_at_predicted_moments": bool(train_at_predicted_moments),
             "moment_size_weight": m_w,
             "energy_convention": (
                 HYDRAGNN_PRETRAINING_LABEL
@@ -1477,6 +1580,12 @@ def main(argv: list[str] | None = None) -> int:
         "without a direction (all elements), trained on their DFT moments.",
     )
     parser.add_argument(
+        "--train-at-predicted-moments",
+        action="store_true",
+        help="Run the energy/force/stress pass at the predicted moments (the inference path) "
+        "instead of the DFT moments; needs --magnetic-moment-head.",
+    )
+    parser.add_argument(
         "--moment-size-weight",
         type=float,
         default=1.0,
@@ -1523,6 +1632,13 @@ def main(argv: list[str] | None = None) -> int:
         default=0.0,
         help="Weight of the stress MSE (frames with a stress label in info['stress'] or their "
         "calculator results); 0 disables it.",
+    )
+    parser.add_argument(
+        "--shear-stress-weight",
+        type=float,
+        default=0.0,
+        help="Weight of the MSE of the deviatoric (traceless) stress, scaled by its own RMS so the "
+        "shear (C', C44) is not drowned by the pressure; 0 disables it.",
     )
     parser.add_argument(
         "--supplement-dataset",
@@ -1580,6 +1696,7 @@ def main(argv: list[str] | None = None) -> int:
         energy_weight=args.energy_weight,
         force_weight=args.force_weight,
         stress_weight=args.stress_weight,
+        shear_stress_weight=args.shear_stress_weight,
         supplement_datasets=args.supplement_dataset,
         supplement_offsets=args.supplement_offsets,
         supplement_repeat=args.supplement_repeat,
@@ -1626,6 +1743,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
         magnetic_induced_tolerance=args.magnetic_induced_tolerance,
         moment_size_weight=args.moment_size_weight,
+        train_at_predicted_moments=args.train_at_predicted_moments,
     )
     return 0
 

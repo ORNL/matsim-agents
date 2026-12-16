@@ -281,3 +281,26 @@ def test_frames_with_moments_but_no_directed_site_are_refused():
     # Below the tolerance, or with a directed Cr site, the frame is accepted.
     check_induced_sources([frame([0, 0, 0, 0.05], [0, 0, 0, 0])], SPEC, 0.1)
     check_induced_sources([frame([0.9, 0, 0, 0.4], [1, 0, 0, 0])], SPEC, 0.1)
+
+
+def test_predicted_moment_training_with_induced_moments_has_finite_gradients():
+    pytest.importorskip("torch_geometric")
+    from torch_geometric.data import Batch
+
+    from matsim_agents.backends.mlip.training.finetune_hydragnn_newhead import (
+        _batch_loss_single_head_impl,
+    )
+
+    model = _model()
+    # Sites 2 and 3 have no direction: their energy-pass moments are the predicted induced ones.
+    graph = _training_graph([0.9, -0.8, 0.0, 0.0], [0.1, -0.1, 0.0, 0.0])
+    graph.stress = torch.zeros(1, 3, 3, dtype=torch.float64)
+    graph.stress_mask = torch.tensor([True])
+    batch = Batch.from_data_list([graph])
+    loss = _batch_loss_single_head_impl(
+        model, batch, 1.0, 1.0, s_w=1.0, sd_w=1.0, m_w=1.0, predicted_moments=True
+    )
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)
+    assert any(g.abs().sum() > 0 for g in model.magnetic_conditioning.parameters() if g is not None)
