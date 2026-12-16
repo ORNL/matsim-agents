@@ -22,6 +22,56 @@ enforce. Command options are listed in the [command-line guide](cli.md).
 | Standalone active-learning loop (MD -> UQ -> DFT -> retrain/frozen) | `matsim-agents al run <config.yaml>` | AL YAML config (`mlip`, `md`, `acquisition`, `dft`, `trainer`, `loop`) + optional `--mlip-config` replacing its `mlip` block | iteration state dirs, dataset, optional retrained model logdirs |
 | Config-only validation (no execution) | `matsim-agents al validate-config <config.yaml>` | AL YAML config + env vars used in `${VAR}` placeholders | resolved/validated JSON config dump |
 
+## Screened structures and figures of merit
+
+Completed `explore` rounds retain every generated candidate, including candidates
+not selected for relaxation, backend errors and nonconverged attempts, under:
+
+```text
+<run-root>/scientific-output/round-0001/
+  structures.extxyz
+  manifest.json
+```
+
+The extended XYZ contains generated geometries and, where available, final
+geometries. Each frame has a `screening_candidate_id`, round, geometry role,
+status and model identifier. Available scalar figures of merit are attached to
+the final frame with `screening_` prefixes: cell energy (eV), energy per atom,
+energy difference above the lowest eligible candidate (eV/atom), maximum force
+(eV/Angstrom), convergence flags and optimization-step count. Scores are never
+attached to an initial geometry as if they had been measured there.
+
+The JSON manifest joins each candidate to its generated/final frame indices,
+complete candidate metadata, selection decision, relaxation result, error,
+available figures of merit, model-file hashes, units and structure-file SHA-256.
+An absent score is JSON `null`, not zero. Ranking values are snapshots using the
+eligible cumulative evidence available at the end of that round; later rounds
+do not overwrite these snapshots. Existing archives are checksum-verified.
+
+```python
+import json
+from pathlib import Path
+from ase.io import read
+
+bundle = Path("run/scientific-output/round-0001")
+manifest = json.loads((bundle / "manifest.json").read_text())
+frames = read(bundle / manifest["structures"], index=":")
+for record in manifest["candidates"]:
+  generated = frames[record["frames"]["generated"]]
+  merits = record["figures_of_merit"]
+  if "final" in record["frames"]:
+    final = frames[record["frames"]["final"]]
+```
+
+These are MLIP exploration results, not independently validated DFT properties.
+The force-based `dynamically_stable_proxy` is not a phonon-stability result.
+Relative energy above the observed minimum is not energy above a convex hull.
+Properties not computed by this screening workflow (for example elastic or
+transport properties) remain absent rather than being inferred. Keep the whole
+run directory and model artifacts for provenance; the export is not an external
+backup. This round export is specific to `explore`; active-learning MD/NEB
+sampling has its separate documented archive contract.
+
 ## Minimum viable commands
 
 Use these as starter templates; replace paths with your environment.

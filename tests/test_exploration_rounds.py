@@ -106,6 +106,51 @@ def test_three_rounds_reuse_one_model_and_rank_cumulatively(setup):
     assert calls["loads"] == 1
 
 
+def test_screened_round_outputs_join_all_candidates_to_geometry_and_merits(setup):
+    from ase.io import read
+
+    from matsim_agents.core.hashing import sha256_file
+
+    cfg, _, _ = setup
+    summary = run_exploration(cfg)
+    root = Path(summary.run_directory)
+    for number in range(1, 4):
+        bundle = root / "scientific-output" / f"round-{number:04d}"
+        manifest = json.loads((bundle / "manifest.json").read_text())
+        frames = read(bundle / manifest["structures"], index=":")
+        assert manifest["candidate_count"] == 2
+        assert manifest["sha256"] == sha256_file(bundle / manifest["structures"])
+        for record in manifest["candidates"]:
+            assert record["status"] == "converged"
+            final = frames[record["frames"]["final"]]
+            generated = frames[record["frames"]["generated"]]
+            assert final.info["screening_candidate_id"] == record["candidate_id"]
+            assert generated.info["screening_geometry_role"] == "generated"
+            assert final.info["screening_energy_per_atom_eV"] == pytest.approx(
+                record["figures_of_merit"]["energy_per_atom_eV"]
+            )
+    before = (bundle / "manifest.json").read_bytes()
+    resume_exploration(root)
+    assert (bundle / "manifest.json").read_bytes() == before
+
+
+def test_screened_archive_keeps_unattempted_and_errored_candidates(setup, monkeypatch):
+    cfg, _, workflow = setup
+    cfg.max_relaxations = 1
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("screening backend failed")
+
+    monkeypatch.setattr(workflow, "relax_with_mlip", fail)
+    summary = run_exploration(cfg)
+    bundle = Path(summary.run_directory) / "scientific-output" / "round-0001"
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    assert [record["status"] for record in manifest["candidates"]] == ["error", "not_attempted"]
+    assert all(record["figures_of_merit"] is None for record in manifest["candidates"])
+    assert all(set(record["frames"]) == {"generated"} for record in manifest["candidates"])
+    assert "screening backend failed" in manifest["candidates"][0]["error"]
+
+
 def test_interrupt_resume_reuses_completed_attempts_and_generation(setup, monkeypatch):
     cfg, calls, workflow = setup
     original = workflow.relax_with_mlip
