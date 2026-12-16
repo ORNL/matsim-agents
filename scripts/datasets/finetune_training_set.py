@@ -38,6 +38,9 @@ Frames:
   differing only in the SCF path, i.e. mixing or the iteration cap, are one method). That
   fingerprint is the method signature of the data and of the references, so one
   ``finetune_hydragnn_newhead --energy-labels formation`` run cannot mix QE protocols.
+  Rounds whose configs differ only in the UPFs listed for elements a frame lacks (e.g. one adds
+  Ti) are one method when each fingerprint has its ``--qe-config``: every element must then use
+  the same UPF wherever it appears.
 - Frames with a k-point correction are refused: the protocol labels are used as computed.
 - Exact duplicate labels are dropped (``data.governance.label_identity``). For example, an AFM
   start that converged to zero moments duplicates the NM label of the same geometry. With
@@ -116,12 +119,16 @@ def load_rounds(rounds) -> list:
 def method_signature(frames, qe_configs=()) -> str:
     """The single QE method fingerprint shared by all frames.
 
-    Frames carrying ``qe_physics_sha256`` (collect, the AL loop) are compared on it; frames with only the older
-    ``qe_settings_sha256`` get their physics fingerprint from the ``qe_configs`` they were labelled with. Settings
-    that differ only in the SCF path (mixing, iteration cap) are one method; any other difference is refused.
+    Frames carrying ``qe_physics_sha256`` (collect, the AL loop) are compared on it; frames with
+    only the older ``qe_settings_sha256`` get their physics fingerprint from the ``qe_configs``
+    they were labelled with. Settings that differ only in the SCF path (mixing, iteration cap) are
+    one method, and so are configs that differ only in the UPFs of elements a frame lacks (see
+    ``_per_element_signature``); any other difference is refused.
     """
     from matsim_agents.backends.dft.config import QEBackendConfig
     from matsim_agents.backends.dft.qe_fingerprint import (
+        legacy_label_fingerprints,
+        qe_physics_components,
         qe_physics_fingerprint,
         qe_settings_fingerprint,
     )
@@ -129,15 +136,20 @@ def method_signature(frames, qe_configs=()) -> str:
 
     if not qe_configs and not any(a.info.get("qe_physics_sha256") for a in frames):
         return _single_settings_signature(frames)
-    bridge = {}
+    bridge, components = {}, {}
+    legacy = {}
     for path in qe_configs:
         cfg = QEBackendConfig(**load_yaml_mapping(path))
         bridge[qe_settings_fingerprint(cfg)] = qe_physics_fingerprint(cfg)
-    physics, unresolved = set(), []
+        components[qe_physics_fingerprint(cfg)] = qe_physics_components(cfg)
+        legacy.update(legacy_label_fingerprints(cfg))
+    bridge.update(legacy)
+    physics, unresolved = defaultdict(set), []
     for a in frames:
         sha = a.info.get("qe_physics_sha256") or bridge.get(a.info.get("qe_settings_sha256"))
+        sha = legacy.get(sha, sha)
         if sha:
-            physics.add(sha)
+            physics[sha].update(a.get_chemical_symbols())
         else:
             unresolved.append(a.info.get("frame_id"))
     if unresolved:
@@ -145,9 +157,41 @@ def method_signature(frames, qe_configs=()) -> str:
             f"{len(unresolved)} frames have no qe_physics_sha256 and their qe_settings_sha256 is in no "
             f"--qe-config, e.g. {unresolved[:3]}"
         )
-    if len(physics) != 1:
-        raise ValueError(f"frames use {len(physics)} QE physics fingerprints: {sorted(physics)}")
-    return physics.pop()
+    if len(physics) == 1:
+        return next(iter(physics))
+    return _per_element_signature(physics, components)
+
+
+def _per_element_signature(physics: dict[str, set[str]], components: dict) -> str:
+    """One signature for rounds whose QE configs differ only in UPFs of elements they lack.
+
+    Each fingerprint needs a ``--qe-config`` with an explicit ``pseudopotentials`` mapping. The
+    settings and files other than the UPFs must agree, and every element must use one UPF in all
+    rounds whose frames contain it.
+    """
+    from matsim_agents.core.hashing import sha256_json
+
+    refused = f"frames use {len(physics)} QE physics fingerprints: {sorted(physics)}"
+    if any(components.get(sha) is None for sha in physics):
+        raise ValueError(
+            f"{refused}; give each its --qe-config, with a pseudopotentials mapping, to compare "
+            "them per element"
+        )
+    bases = {components[sha][0] for sha in physics}
+    if len(bases) != 1:
+        raise ValueError(f"{refused}; they differ in more than the UPFs")
+    upfs: dict[str, set[str]] = defaultdict(set)
+    for sha, elements in physics.items():
+        for element in elements:
+            if element not in components[sha][1]:
+                raise ValueError(f"{refused}; {sha} has no UPF for {element}")
+            upfs[element].add(components[sha][1][element])
+    clash = sorted(e for e, shas in upfs.items() if len(shas) > 1)
+    if clash:
+        raise ValueError(f"{refused}; {clash} use different UPFs across rounds")
+    return sha256_json(
+        {"base": bases.pop(), "upf_sha256": {e: shas.pop() for e, shas in sorted(upfs.items())}}
+    )
 
 
 def _single_settings_signature(frames) -> str:
