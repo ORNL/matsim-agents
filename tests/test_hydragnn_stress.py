@@ -283,3 +283,19 @@ def test_shear_stress_loss_ignores_pressure_and_sees_deviatoric_errors():
     assert torch.allclose(_deviatoric(stress), torch.tensor(np.diag([1.0, -1.0, 0.0])))
     graphs = [_labelled(a, np.diag([0.004, 0.002, 0.003]))]
     assert _shear_stress_scale(graphs) == pytest.approx(1e-3)
+
+
+def test_an_energy_only_call_does_not_keep_the_stress_of_another_cell(calc):
+    from ase.calculators.calculator import all_changes
+
+    a = _sheared_crystal()
+    calc.calculate(a, properties=["energy", "forces", "stress"], system_changes=all_changes)
+    b = _strain(a, np.eye(3) * 0.01)
+    calc.calculate(b, properties=["energy", "forces"], system_changes=all_changes)
+    assert "stress" not in calc.results
+    b.calc = calc
+    fresh = b.get_stress()
+    e = np.zeros((3, 3))
+    e[0, 0] = 1e-5
+    fd = (_energy(calc, _strain(b, e)) - _energy(calc, _strain(b, -e))) / (2e-5 * b.get_volume())
+    assert fresh[0] == pytest.approx(fd, rel=1e-6, abs=1e-9)
