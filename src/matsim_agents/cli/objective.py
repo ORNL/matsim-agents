@@ -79,6 +79,11 @@ def _build_run_config(
     }
     if mcp_client is not None:
         config["configurable"]["mcp_client"] = mcp_client
+    from matsim_agents.agents.monitor_callback import monitor_callbacks
+
+    callbacks = monitor_callbacks()
+    if callbacks:
+        config["callbacks"] = callbacks
     return config
 
 
