@@ -13,10 +13,11 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from matsim_agents.backends.dft.qe_checkpoint import QECheckpointConfig
 from matsim_agents.backends.dft.qe_fm_collapse import FMCollapseConfig
@@ -104,6 +105,9 @@ class VASPConfig(BaseModel):
         return reject_moved_placement_fields(data, "dft.vasp")
 
 
+_SCI_FLOAT = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)[eE][+-]?\d+")
+
+
 class QEBackendConfig(BaseModel):
     """How to run Quantum ESPRESSO ``pw.x`` single-point SCF calculations.
 
@@ -175,6 +179,13 @@ class QEBackendConfig(BaseModel):
     scf_fallback: SCFFallbackConfig = Field(default_factory=SCFFallbackConfig)
     # Start from the converged state of a neighbouring structure (qe_warm_start).
     warm_start: QEWarmStartConfig = Field(default_factory=QEWarmStartConfig)
+
+    @field_validator("extra_control", "extra_system", "extra_electrons")
+    @classmethod
+    def _float_strings(cls, value: dict[str, Any]) -> dict[str, Any]:
+        # YAML 1.1 reads 1e-9 (no decimal point) as a string; pw.x rejects a quoted number.
+        return {k: float(v) if isinstance(v, str) and _SCI_FLOAT.fullmatch(v) else v
+                for k, v in value.items()}  # fmt: skip
 
     @model_validator(mode="after")
     def _check_hubbard(self) -> QEBackendConfig:
