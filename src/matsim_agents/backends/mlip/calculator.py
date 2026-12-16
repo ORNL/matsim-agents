@@ -162,6 +162,8 @@ def _build_single_head_calculator(
 
         def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
             super().calculate(atoms, properties, system_changes)
+            # Results are rebuilt per call: an energy-only call must not keep another cell's stress.
+            self.results = {}
             magmom = self.starting_moments(atoms)
             if predicts_sizes:
                 magmom = moment_directions(magmom)
