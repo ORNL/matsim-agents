@@ -106,6 +106,13 @@ class VASPConfig(BaseModel):
 
 
 _SCI_FLOAT = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)[eE][+-]?\d+")
+# Real-valued pw.x keys, with an optional "(i)" index; character keys keep their strings.
+_REAL_KEY = re.compile(
+    r"(.*_thr(_init)?|mixing_beta|degauss|ecutwfc|ecutrho|ecfixed|qcutz|q2sigma|ecutfock|"
+    r"tot_charge|tot_magnetization|starting_magnetization|press|upscale|wmass|dt|"
+    r"emaxpos|eopreg|eamp)(\(\d+\))?",
+    re.IGNORECASE,
+)
 
 
 class QEBackendConfig(BaseModel):
@@ -184,8 +191,8 @@ class QEBackendConfig(BaseModel):
     @classmethod
     def _float_strings(cls, value: dict[str, Any]) -> dict[str, Any]:
         # YAML 1.1 reads 1e-9 (no decimal point) as a string; pw.x rejects a quoted number.
-        return {k: float(v) if isinstance(v, str) and _SCI_FLOAT.fullmatch(v) else v
-                for k, v in value.items()}  # fmt: skip
+        return {k: float(v) if isinstance(v, str) and _REAL_KEY.fullmatch(k)
+                and _SCI_FLOAT.fullmatch(v) else v for k, v in value.items()}  # fmt: skip
 
     @model_validator(mode="after")
     def _check_hubbard(self) -> QEBackendConfig:
