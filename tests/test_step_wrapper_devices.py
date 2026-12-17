@@ -41,7 +41,7 @@ def _run(tmp_path, script, mask, devices_per_node, node_devices="4"):
     prelude = (
         "set -euo pipefail\n"
         "NODE_ARGS=(); NNODES=1; TOTAL_RANKS=3; THREADS_PER_RANK=16\n"
-        f"GPUS_PER_NODE={devices_per_node}; PW_BIN=pw.x; INPUT=pw.in; VASP_BIN=vasp_std\n"
+        f"GPUS_PER_NODE={devices_per_node}; PW_BIN=pw.x; INPUT=pw.in; INPUT_NAME=pw.in; VASP_BIN=vasp_std\n"
     )
     stub = tmp_path / "wrapper-tail.sh"
     stub.write_text(prelude + tail)
@@ -104,6 +104,14 @@ def test_qe_npool_reaches_pw_only_when_set(tmp_path, monkeypatch, name, npool):
     args = _run(tmp_path, WRAPPERS[name][0], "0,1,2,3", "4")
     tail = args[args.index("pw.x") :]
     assert tail == (["pw.x", "-in", "pw.in", "-nk", "8"] if npool else ["pw.x", "-in", "pw.in"])
+
+
+@pytest.mark.parametrize("name", ["lux-qe"])
+def test_lux_qe_wrapper_uses_input_basename(name):
+    script, _ = WRAPPERS[name]
+    text = (ROOT / script).read_text()
+    assert 'INPUT_NAME="$(basename "${INPUT}")"' in text
+    assert '"${PW_BIN}" -in "${INPUT_NAME}"' in text
 
 
 AURORA = {

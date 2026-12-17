@@ -50,6 +50,7 @@ if [[ -n "${MATSIM_ASSIGNED_NODES:-}" ]]; then
   NODE_ARGS=(--nodelist "${MATSIM_ASSIGNED_NODES}")
 fi
 echo "[qe-step] assigned_nodes=${MATSIM_ASSIGNED_NODES:-scheduler-selected}"
+INPUT_NAME="$(basename "${INPUT}")"
 
 # Slurm picks which GPUs a step receives, so a GPU count alone cannot honour the
 # placement's device indices. When the placement uses only some of the node's
@@ -72,7 +73,7 @@ fi
 POOL_ARGS=()
 if [[ -n "${QE_NPOOL:-}" ]]; then POOL_ARGS=(-nk "${QE_NPOOL}"); fi
 echo "[qe-step] srun ${STEP_SHARE[*]} -N ${NNODES} -n ${TOTAL_RANKS} -c ${THREADS_PER_RANK}" \
-  "${GPU_ARGS[*]} ${STEP_ENV[*]} ${PW_BIN} -in ${INPUT} ${POOL_ARGS[*]}"
+  "${GPU_ARGS[*]} ${STEP_ENV[*]} ${PW_BIN} -in ${INPUT_NAME} ${POOL_ARGS[*]}"
 echo "[step] gpu_args=${GPU_ARGS[*]} placed_devices=${MATSIM_DEVICE_MASK:-all}"
 RUNNER=(srun \
   "${STEP_SHARE[@]}" \
@@ -82,7 +83,7 @@ RUNNER=(srun \
   -c "${THREADS_PER_RANK}" \
   "${GPU_ARGS[@]}" \
   "${STEP_ENV[@]}" \
-  "${PW_BIN}" -in "${INPUT}" "${POOL_ARGS[@]}")
+  "${PW_BIN}" -in "${INPUT_NAME}" "${POOL_ARGS[@]}")
 if [[ -n "${MATSIM_QE_GPU_TELEMETRY_DIR:-}" ]]; then
   source "${REPO}/deployments/common/qe_gpu_telemetry.sh"
   telemetry_log="${MATSIM_QE_GPU_TELEMETRY_DIR}/pw-${SLURM_JOB_ID:-local}-${BASHPID}.log"
