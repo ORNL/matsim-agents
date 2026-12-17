@@ -78,10 +78,13 @@ from matsim_agents.workflows.active_learning.iteration_state import (
 )
 from matsim_agents.workflows.active_learning.labelling import (
     CandidateSelector,
+    DFTDeferred,
     _audit_force_errors,
     _completed_dft_count,
     _label_with_dft,
+    _load_pending_selection,
     _sampling_strategies,
+    _save_pending_selection,
     _select_for_labelling,
 )
 from matsim_agents.workflows.active_learning.magnetic_states import (
@@ -280,6 +283,8 @@ def _run_iterations(
         it_dir = _iter_dir(root, i)
         it_dir.mkdir(parents=True, exist_ok=True)
         state = IterationState(iteration=i)
+        pending_path = it_dir / "pending-selection.json"
+        pending_selection = _load_pending_selection(pending_path) if pending_path.exists() else None
         phases = monitor.PhaseSequence(iteration=i)
         t_iter0 = time.time()
 
@@ -294,7 +299,9 @@ def _run_iterations(
             # --- 2. Generate candidates with the configured numerical methods -
             t0 = time.time()
             neb_pathways: list = []
-            if candidate_sampler is not None:
+            if pending_selection is not None:
+                candidates = pending_selection
+            elif candidate_sampler is not None:
                 candidates = candidate_sampler(cfg, i, it_dir, primary_calc)
                 candidate_elements = {
                     symbol
@@ -342,19 +349,23 @@ def _run_iterations(
 
             # --- 3. Score & select --------------------------------------------
             phases.enter("acquisition")
-            selected = _select_for_labelling(
-                cfg,
-                candidates,
-                primary_calc,
-                ensemble_calcs,
-                i,
-                completed_dft,
-                state,
-                selector=candidate_selector,
+            selected = (
+                pending_selection
+                if pending_selection is not None
+                else _select_for_labelling(
+                    cfg,
+                    candidates,
+                    primary_calc,
+                    ensemble_calcs,
+                    i,
+                    completed_dft,
+                    state,
+                    selector=candidate_selector,
+                )
             )
-            if candidate_expander is not None:
+            if candidate_expander is not None and pending_selection is None:
                 selected = candidate_expander(selected)
-            if cfg.magnetism is not None:
+            if cfg.magnetism is not None and pending_selection is None:
                 remaining = (
                     None
                     if cfg.loop.max_dft_calculations is None
@@ -392,6 +403,9 @@ def _run_iterations(
                     for candidate in selected
                     if candidate.uncertainty is not None
                 }
+            _save_pending_selection(pending_path, selected)
+            state.n_selected = len(selected)
+            state.selected_candidate_ids = [candidate.candidate_id for candidate in selected]
             predicted_forces = {}
             if cfg.trainer.force_error_trigger_eV_per_A is not None:
                 for candidate in selected:
@@ -494,6 +508,11 @@ def _run_iterations(
             _score_benchmarks(cfg, state, models, dataset_path, validation_dataset_path)
 
             state.status = "complete"
+        except DFTDeferred as exc:
+            state.status = "deferred"
+            state.notes = str(exc)
+            log.info("Iteration %d deferred: %s", i, exc)
+            break
         except Exception as exc:  # noqa: BLE001
             state.status = "failed"
             if state.training_status == "running":

@@ -64,6 +64,48 @@ log = logging.getLogger(__name__)
 CandidateSelector = Callable[[list[Candidate], np.ndarray, int], list[Candidate]]
 
 
+class DFTDeferred(RuntimeError):
+    """Labels remain pending for a fresh scheduler allocation."""
+
+
+def _save_pending_selection(path: Path, candidates: list[Candidate]) -> None:
+    from ase.io.jsonio import encode
+
+    records = []
+    for candidate in candidates:
+        record = dict(vars(candidate))
+        record["magnetic_config"] = (
+            candidate.magnetic_config.model_dump(mode="json")
+            if candidate.magnetic_config is not None
+            else None
+        )
+        records.append(record)
+    atomic_write_text(path, encode(records))
+
+
+def _load_pending_selection(path: Path) -> list[Candidate]:
+    from ase.io.jsonio import decode
+
+    from matsim_agents.science.magnetism.config import MagneticConfiguration
+
+    records = decode(path.read_text())
+    for record in records:
+        if record["magnetic_config"] is not None:
+            record["magnetic_config"] = MagneticConfiguration.model_validate(
+                record["magnetic_config"]
+            )
+    return [Candidate(**record) for record in records]
+
+
+def _time_deferred(result: Any) -> bool:
+    if result.converged:
+        return False
+    notes = result.notes or ""
+    return ("checkpoint refused:" in notes and "s left for a segment" in notes) or (
+        result.return_code == 0 and "checkpoint segment" in notes and "): stopped" in notes
+    )
+
+
 class TerminalNoLabelOutcome:
     """Marker for a terminal no-label outcome (e.g., FM collapse) that should not be rerun."""
 
@@ -220,7 +262,10 @@ def _label_with_dft(
             continue
         reused[spec.job_id] = result
     if attempt_budget is not None:
-        spent = len(read_attempts(it_dir.parent, kind="single_point"))
+        spent = sum(
+            record.get("status") not in {"deferred", "running"}
+            for record in read_attempts(it_dir.parent, kind="single_point")
+        )
         if spent + len(pending) > attempt_budget:
             raise ValueError(
                 f"DFT attempt budget exhausted: {spent} spent, {len(pending)} needed, "
@@ -229,12 +274,29 @@ def _label_with_dft(
     for spec in pending:
         from ase.io.jsonio import encode
 
-        attempt = create_attempt(
-            it_dir.parent, iteration=i, kind="single_point", identity=spec.job_id
+        matching = [
+            record
+            for record in read_attempts(it_dir.parent, kind="single_point")
+            if record.get("status") in {"deferred", "running"}
+            and record.get("iteration") == i
+            and record.get("identity") == spec.job_id
+            and record.get("structure_identity") == structure_identity(spec.atoms)
+            and record.get("method_signature")
+            == _dft_method_signature(cfg, set(spec.atoms.get_chemical_symbols()))
+            and record.get("magnetic_fingerprint")
+            == (spec.magnetic_config.fingerprint() if spec.magnetic_config is not None else None)
+        ]
+        attempt = (
+            it_dir.parent / ATTEMPTS_DIR / matching[-1]["attempt_id"]
+            if matching
+            else create_attempt(
+                it_dir.parent, iteration=i, kind="single_point", identity=spec.job_id
+            )
         )
         atomic_write_text(attempt / "structure.json", encode(spec.atoms))
         update_attempt(
             attempt,
+            status="running",
             backend=backend.name,
             structure_identity=structure_identity(spec.atoms),
             method_signature=_dft_method_signature(cfg, set(spec.atoms.get_chemical_symbols())),
@@ -267,7 +329,9 @@ def _label_with_dft(
 
         # FM collapse is a terminal no-label outcome: stopped by the watcher, will be rerun
         # with SCF fallback mixing in a later iteration. Mark it so it is not rerun on resume.
-        status = "converged" if result.converged else "failed"
+        status = (
+            "converged" if result.converged else "deferred" if _time_deferred(result) else "failed"
+        )
         attempt_fields = {
             "status": status,
             "return_code": result.return_code,
@@ -286,7 +350,8 @@ def _label_with_dft(
     n_ok = sum(1 for r in results if r.converged)
     n_terminal = sum(1 for r in results if isinstance(r, TerminalNoLabelOutcome))
     state.n_dft_converged = n_ok
-    state.n_dft_failed = len(results) - n_ok - n_terminal
+    state.n_dft_deferred = sum(_time_deferred(result) for result in results)
+    state.n_dft_failed = len(results) - n_ok - n_terminal - state.n_dft_deferred
     state.timings_sec["dft"] = time.time() - t0
     log.info(
         "Iter %d: %s converged=%d failed=%d terminal=%d",
@@ -297,6 +362,8 @@ def _label_with_dft(
         n_terminal,
     )
 
+    if state.n_dft_deferred:
+        raise DFTDeferred(f"{state.n_dft_deferred} DFT labels deferred until a fresh allocation")
     if cfg.loop.fail_fast and state.n_dft_failed:
         raise RuntimeError(f"{state.n_dft_failed} {backend.name} jobs failed and fail_fast=True")
     return results, backend
