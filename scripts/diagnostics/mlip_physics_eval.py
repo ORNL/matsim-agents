@@ -424,13 +424,91 @@ def _evaluation_evidence(args, report, cfg):
         atomic_write_text(directory / "manifest.json", json.dumps(manifest, indent=2) + "\n")
 
 
-def evaluate(calc, spec: str, args, workdir) -> dict:
+def _recording_calculator(calc, workdir, model_identifier=None):
+    from copy import deepcopy
+
+    from ase.calculators.calculator import Calculator, PropertyNotImplementedError, all_changes
+
+    from matsim_agents.core.fileio import append_line
+
+    class MagneticEvidenceCalculator(Calculator):
+        implemented_properties = list(calc.implemented_properties)
+
+        def __init__(self):
+            super().__init__()
+            self.evaluation_count = 0
+            self.magnetic_prediction = None
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            self.results = {}
+            for name in properties:
+                calc.get_property(name, atoms)
+            self.results = deepcopy(calc.results)
+            prediction = {
+                "units": "muB",
+                "label_source": "mlip_prediction",
+                "model_identifier": model_identifier,
+                "atom_indices": list(range(len(atoms))),
+                "symbols": atoms.get_chemical_symbols(),
+                "status": "unavailable",
+                "convention": None,
+                "values": None,
+            }
+            if "magmoms" in self.implemented_properties:
+                try:
+                    moments = calc.get_property("magmoms", atoms)
+                except PropertyNotImplementedError:
+                    moments = None
+                values = np.asarray(moments, dtype=float)
+                if moments is None:
+                    prediction["reason"] = "calculator returned no per-atom magmoms"
+                elif values.shape in {(len(atoms),), (len(atoms), 3)} and np.isfinite(values).all():
+                    prediction.update(
+                        status="available",
+                        convention="signed_collinear" if values.ndim == 1 else "cartesian_vector",
+                        values=values.tolist(),
+                    )
+                else:
+                    prediction.update(
+                        status="invalid", reason="nonfinite values or wrong per-atom shape"
+                    )
+            else:
+                prediction["reason"] = "calculator does not implement per-atom magmoms"
+            if prediction["status"] == "available":
+                self.results["magmoms"] = values.copy()
+            else:
+                self.results.pop("magmoms", None)
+            self.magnetic_prediction = prediction
+            append_line(
+                Path(workdir) / "magnetic-predictions.jsonl",
+                json.dumps(
+                    {
+                        "schema": "matsim-diagnostic-moments/1",
+                        "evaluation_index": self.evaluation_count,
+                        "positions_A": atoms.positions.tolist(),
+                        "cell_A": atoms.cell.array.tolist(),
+                        "pbc": atoms.pbc.tolist(),
+                        "requested_properties": list(properties),
+                        "initial_magmoms_muB": atoms.get_initial_magnetic_moments().tolist(),
+                        "predicted_magnetic_moments": prediction,
+                    },
+                    allow_nan=False,
+                ),
+            )
+            self.evaluation_count += 1
+
+    return MagneticEvidenceCalculator()
+
+
+def evaluate(calc, spec: str, args, workdir, model_identifier=None) -> dict:
     from ase.io import write
 
     from matsim_agents.core.fileio import atomic_write_text
 
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
+    calc = _recording_calculator(calc, workdir, model_identifier)
     symbol, lattice = spec.split(":")[:2]
     atoms, ok = _relax_cell(_crystal(spec), calc, args.fmax, args.relax_steps)
     stress = atoms.get_stress() * GPA_PER_EV_A3
@@ -442,6 +520,14 @@ def evaluate(calc, spec: str, args, workdir) -> dict:
             **_lattice_summary(atoms, lattice),
             "relax_converged": ok,
             "residual_stress_GPa": stress.tolist(),
+            "predicted_magnetic_moments": calc.magnetic_prediction,
+        },
+        "magnetic_prediction_evidence": {
+            "path": str(workdir / "magnetic-predictions.jsonl"),
+            "units": "muB",
+            "scope": (
+                "Every calculator evaluation, including relaxation and phonon/QHA displacements"
+            ),
         },
     }
     write(workdir / "relaxed.extxyz", atoms)
@@ -533,7 +619,9 @@ def main(argv=None) -> int:
     with _evaluation_evidence(args, report, cfg) as workdir:
         for index, spec in enumerate(args.crystal):
             symbol = spec.split(":")[0]
-            res = evaluate(calc, spec, args, workdir / f"crystal-{index:03d}-{symbol}")
+            res = evaluate(
+                calc, spec, args, workdir / f"crystal-{index:03d}-{symbol}", cfg.model_identifier()
+            )
             for i, (path, refs) in enumerate(references.items()):
                 if symbol not in refs:
                     continue

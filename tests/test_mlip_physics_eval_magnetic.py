@@ -131,6 +131,52 @@ def test_completed_diagnostics_survive_later_failure(tmp_path, monkeypatch, stag
         assert properties["eos"]["B_EOS_GPa"] == 123.0
 
 
+@pytest.mark.parametrize("kind", ["scalar", "vector", "missing", "invalid"])
+def test_per_atom_prediction_records_are_explicit(tmp_path, kind):
+    import json
+
+    from ase.calculators.calculator import Calculator, all_changes
+
+    class MomentCalculator(Calculator):
+        implemented_properties = ["energy"] + ([] if kind == "missing" else ["magmoms"])
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            self.results = {"energy": 0.0}
+            if kind != "missing":
+                self.results["magmoms"] = {
+                    "scalar": np.array([1.2, -1.1]),
+                    "vector": np.array([[0.1, 0.2, 1.2], [0.0, 0.0, -1.1]]),
+                    "invalid": np.array([np.nan, 0.0]),
+                }[kind]
+
+    atoms = ev._crystal("Cu:bcc:2.88:afm=2.0")
+    atoms.calc = ev._recording_calculator(MomentCalculator(), tmp_path, "test-model")
+    atoms.get_potential_energy()
+    atoms.positions[0, 0] += 0.01
+    atoms.get_potential_energy()
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "magnetic-predictions.jsonl").read_text().splitlines()
+    ]
+    assert [row["evaluation_index"] for row in rows] == [0, 1]
+    assert rows[0]["positions_A"] != rows[1]["positions_A"]
+    prediction = rows[0]["predicted_magnetic_moments"]
+    assert prediction["atom_indices"] == [0, 1]
+    assert prediction["symbols"] == ["Cu", "Cu"]
+    assert prediction["units"] == "muB"
+    assert prediction["model_identifier"] == "test-model"
+    if kind in {"scalar", "vector"}:
+        assert prediction["status"] == "available"
+        assert prediction["values"] != rows[0]["initial_magmoms_muB"]
+        assert prediction["convention"] == (
+            "signed_collinear" if kind == "scalar" else "cartesian_vector"
+        )
+    else:
+        assert prediction["status"] == ("unavailable" if kind == "missing" else "invalid")
+        assert prediction["values"] is None
+
+
 class RecordingEMT(EMT):
     """EMT that records the moment pattern of every structure it is asked about."""
 
@@ -213,3 +259,12 @@ def test_afm_state_reaches_relax_eos_elastic_and_phonon_supercells(tmp_path):
     assert sizes == {2, 16}  # the two-site cell and its 2x2x2 phonon supercell
     for n, m in calc.seen:
         assert m == (1.1, -1.1) * (n // 2)
+    import json
+
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "magnetic-predictions.jsonl").read_text().splitlines()
+    ]
+    assert {len(row["positions_A"]) for row in rows} == {2, 16}
+    assert res["equilibrium"]["predicted_magnetic_moments"]["status"] == "unavailable"
+    assert res["magnetic_prediction_evidence"]["units"] == "muB"

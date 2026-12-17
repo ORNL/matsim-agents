@@ -72,16 +72,40 @@ def _forces_from(calc, atoms: Atoms) -> np.ndarray:
     return np.asarray(a.get_forces(), dtype=np.float64)
 
 
+def ensemble_force_statistics(forces: np.ndarray) -> dict:
+    """Population spread across members; local summaries do not replace the RMS gate."""
+    forces = np.asarray(forces, dtype=np.float64)
+    if forces.ndim != 3 or forces.shape[0] < 2 or forces.shape[1] < 1 or forces.shape[2] != 3:
+        raise ValueError("ensemble forces must have shape (members>=2, atoms>=1, 3)")
+    if not np.isfinite(forces).all():
+        raise ValueError("ensemble returned non-finite forces")
+    component_std = forces.std(axis=0, ddof=0)
+    per_atom = np.sqrt(np.mean(component_std**2, axis=1))
+    return {
+        "units": "eV/angstrom",
+        "n_members": int(forces.shape[0]),
+        "ddof": 0,
+        "mean_forces": forces.mean(axis=0).tolist(),
+        "component_std": component_std.tolist(),
+        "per_atom_rms_std": per_atom.tolist(),
+        "rms_std": float(np.sqrt(np.mean(component_std**2))),
+        "max_atom_rms_std": float(per_atom.max()),
+        "p95_atom_rms_std": float(np.quantile(per_atom, 0.95)),
+    }
+
+
 def score_ensemble(candidates: Sequence[Candidate], calculators: Sequence) -> np.ndarray:
     """Per-candidate force-disagreement (RMS over atoms of std-over-models)."""
     if len(calculators) < 2:
         raise ValueError("ensemble scoring needs >=2 calculators")
+    if len({id(calculator) for calculator in calculators}) != len(calculators):
+        raise ValueError("ensemble contains duplicate calculator instances")
     out = np.zeros(len(candidates), dtype=np.float64)
     for i, cand in enumerate(candidates):
         per_model = np.stack([_forces_from(c, cand.atoms) for c in calculators], axis=0)
-        # std over models, per atom & component, then RMS over (atom, component)
-        std = per_model.std(axis=0)
-        out[i] = float(np.sqrt(np.mean(std**2)))
+        statistics = ensemble_force_statistics(per_model)
+        cand.provenance["ensemble_force_statistics"] = statistics
+        out[i] = statistics["rms_std"]
     return out
 
 
@@ -358,6 +382,8 @@ def select_candidates(
     if cfg.strategy != "random" and cfg.min_uncertainty_eV_per_A > 0:
         keep_mask = scores >= cfg.min_uncertainty_eV_per_A
         if not np.any(keep_mask):
+            if cfg.below_threshold_policy == "skip":
+                return [], scores
             log.warning(
                 "All %d candidates fall below min_uncertainty_eV_per_A=%g; "
                 "selecting top-N anyway to keep the loop progressing.",
@@ -452,8 +478,14 @@ def calibrate_uncertainty(
         raise ValueError("calibrate uncertainty on validation data, never on test data")
     scores = np.asarray(scores, dtype=float)
     errors = np.asarray(errors, dtype=float)
-    keep = np.isfinite(scores) & np.isfinite(errors)
-    scores, errors = scores[keep], errors[keep]
+    if scores.ndim != 1 or errors.shape != scores.shape:
+        raise ValueError(
+            "calibration scores and errors must be equally sized one-dimensional arrays"
+        )
+    if not np.isfinite(scores).all() or not np.isfinite(errors).all():
+        raise ValueError("calibration scores and errors must be finite")
+    if np.any(scores < 0) or np.any(errors < 0):
+        raise ValueError("calibration scores and errors must be nonnegative")
     if len(scores) < max(3, n_bins):
         raise ValueError(f"{len(scores)} frames are too few to calibrate {n_bins} bins")
     rank_s, rank_e = _ranks(scores), _ranks(errors)
@@ -526,7 +558,10 @@ def validation_uncertainty_report(
         for i, atoms in enumerate(frames)
     ]
     if ensemble_calculators:
-        scores = score_ensemble(candidates, [primary_calculator, *ensemble_calculators])
+        committee = list(ensemble_calculators)
+        if not any(calculator is primary_calculator for calculator in committee):
+            committee.insert(0, primary_calculator)
+        scores = score_ensemble(candidates, committee)
         method = "ensemble"
     elif mc_dropout_calculator is not None:
         scores = score_mc_dropout(

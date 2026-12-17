@@ -67,6 +67,10 @@ def test_completed_training_keeps_readable_epoch_history(tmp_path):
     )
     history = json.loads((tmp_path / "training-history.json").read_text())
     assert history["status"] == "completed"
+    health = history["training_health"]
+    assert health["epochs_completed"] == KW["epochs"]
+    assert health["initial_validation_loss"] > health["best_validation_loss"]
+    assert health["improvement_over_initializer"] > 0
     assert history["checkpoint_key"]["run"] == "history"
     assert [row["epoch"] for row in history["epochs"]] == list(range(1, KW["epochs"] + 1))
     assert all("learning_rate" in row and "training_loss" in row for row in history["epochs"])

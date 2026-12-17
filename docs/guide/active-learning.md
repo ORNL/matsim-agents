@@ -489,6 +489,42 @@ cumulative training and validation partitions meet their minimum sizes;
 there is no automatic pooling across formulas or increase in DFT selection.
 See [the manifest schema and compatibility checks](../mlip-training-and-promotion.md).
 
+### Ensemble Statistics And Selection Policy
+
+Ensemble acquisition retains force means, component population standard deviations
+(`ddof=0`), per-atom RMS spread, maximum and 95th-percentile per-atom spread in each
+candidate's provenance. The acquisition score remains RMS component spread over
+the whole structure; local statistics are diagnostic, not separately calibrated
+DFT gates. Duplicate calculator instances, invalid shapes and nonfinite forces
+are rejected. Identical-but-distinct predictions may legitimately have zero spread.
+
+`acquisition.below_threshold_policy` defaults to `skip`: if every candidate is
+below `min_uncertainty_eV_per_A`, no candidate is selected. Explicit `top_n` restores
+the previous fallback within `n_select` and the DFT budget. It does not certify
+low-disagreement candidates as accurate or override failed calibration.
+
+Checkpointed training histories include pre-update held-out loss, completed epochs,
+best held-out loss, improvement over the initializer and a first-epoch-selection
+flag. Resumed runs retain that baseline; old checkpoints cannot reconstruct it.
+These are training-health diagnostics, not a substitute for physical qualification.
+
+### Per-Atom Magnetic Evidence
+
+`scripts/diagnostics/mlip_physics_eval.py` records every actual calculator
+evaluation in each crystal's `magnetic-predictions.jsonl`, including relaxation,
+EOS, elastic probes and phonon/QHA displaced supercells. Each record includes the
+geometry in angstrom, periodicity, zero-based atom indices, species, model
+identifier and predicted moments in `muB` (Bohr magnetons). The attempt manifest
+provides model-artifact hashes and checksums for the evidence file.
+
+`predicted_magnetic_moments.values` contains one signed collinear scalar per atom
+or one Cartesian three-vector per atom, identified by `convention`. Input moments
+are stored separately as `initial_magmoms_muB` and are never used as predictions.
+Unsupported, missing or invalid predictions have an explicit status and null
+values. The physics report includes the equilibrium prediction and links to the
+complete evaluation evidence. Cached property reads do not duplicate evaluations;
+this is not a record of never-evaluated structures or previously cached phonons.
+
 Full walkthrough — including templated INCAR / `pw.in` files, in-allocation
 launcher details, and per-backend ROCm/MPI gotchas — lives in
 [`examples/active_learning/README.md`](../../examples/active_learning/README.md).
