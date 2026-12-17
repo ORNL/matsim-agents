@@ -34,6 +34,30 @@ def _load(rel, name):
 ev = _load("scripts/diagnostics/mlip_physics_eval.py", "mlip_physics_eval_magnetic")
 
 
+def test_evaluation_evidence_survives_failure_and_versions_retries(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from matsim_agents.core.hashing import sha256_file
+
+    config = tmp_path / "model.yaml"
+    config.write_text("mlip: {}\n")
+    args = SimpleNamespace(out=tmp_path / "physics.json", mlip_config=config, reference=[])
+    report = {"crystals": {}}
+    with (
+        pytest.raises(RuntimeError, match="interrupted"),
+        ev._evaluation_evidence(args, report) as directory,
+    ):
+        (directory / "forces.json").write_text("[1, 2, 3]")
+        raise RuntimeError("interrupted")
+    manifest = json.loads((directory / "manifest.json").read_text())
+    assert manifest["status"] == "failed"
+    assert manifest["files"]["forces.json"] == sha256_file(directory / "forces.json")
+    with ev._evaluation_evidence(args, {}) as retry:
+        assert retry != directory
+    assert (directory / "forces.json").exists()
+
+
 class RecordingEMT(EMT):
     """EMT that records the moment pattern of every structure it is asked about."""
 
