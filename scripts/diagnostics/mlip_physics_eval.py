@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -133,8 +133,9 @@ def _lattice_summary(atoms, lattice: str) -> dict:
     return {"cellpar": par.tolist()}
 
 
-def _eos(atoms, calc, strains):
+def _eos(atoms, calc, strains, workdir=None):
     from ase.eos import EquationOfState
+    from ase.io import write
 
     vols, ens = [], []
     for s in strains:
@@ -143,6 +144,8 @@ def _eos(atoms, calc, strains):
         a.calc = calc
         vols.append(a.get_volume())
         ens.append(a.get_potential_energy())
+        if workdir is not None:
+            write(Path(workdir) / "eos-structures.extxyz", a, append=True)
     eos = EquationOfState(vols, ens, eos="birchmurnaghan")
     v0, e0, b = eos.fit()
     fit = eos.func(np.array(vols), *eos.eos_parameters)
@@ -153,10 +156,12 @@ def _eos(atoms, calc, strains):
         "fit_rms_meV_per_atom": float(np.sqrt(np.mean((fit - ens) ** 2)) * 1e3 / len(atoms)),
         "volumes_A3": vols,
         "energies_eV": ens,
+        "fitted_energies_eV": np.asarray(fit).tolist(),
+        "residuals_eV": (np.asarray(ens) - fit).tolist(),
     }
 
 
-def _elastic(atoms, calc, relax_ions: bool):
+def _elastic(atoms, calc, relax_ions: bool, workdir=None):
     from ase.optimize import BFGS
 
     from matsim_agents.science.properties.elasticity import (
@@ -171,9 +176,23 @@ def _elastic(atoms, calc, relax_ions: bool):
         ok = bool(BFGS(a, logfile=None).run(fmax=1e-4, steps=300))
         return a, ok
 
+    stress_samples = []
+    original_stress = ase_stress_fn(lambda: calc)
+
+    def recorded_stress(probe):
+        from ase.io import write
+
+        values, ok = original_stress(probe)
+        stress_samples.append(
+            {"cell_A": probe.cell.array.tolist(), "stress_GPa": list(values), "converged": ok}
+        )
+        if workdir is not None:
+            write(Path(workdir) / "elastic-structures.extxyz", probe, append=True)
+        return values, ok
+
     res = compute_elastic_tensor(
         atoms,
-        ase_stress_fn(lambda: calc),
+        recorded_stress,
         ElasticSettings(amplitudes=[0.0025, 0.005, 0.01], relax_ions=relax_ions),
         relax_fn=relax if relax_ions else None,
     )
@@ -193,6 +212,7 @@ def _elastic(atoms, calc, relax_ions: bool):
         "convergence": res.convergence,
         "residual_stress_GPa": res.residual_stress_GPa,
         "problems": res.problems,
+        "stress_samples": stress_samples,
     }
     return out
 
@@ -329,7 +349,88 @@ def _compare(result: dict, ref: dict) -> dict:
     return out
 
 
+@contextmanager
+def _evaluation_evidence(args, report, cfg):
+    import shutil
+    import subprocess
+
+    from matsim_agents.backends.mlip.config import HydraGNNConfig
+    from matsim_agents.core.fileio import atomic_write_text
+    from matsim_agents.core.hashing import sha256_file
+
+    parent = args.out.parent / (args.out.stem + "-evidence")
+    parent.mkdir(parents=True, exist_ok=True)
+    index = 0
+    while True:
+        directory = parent / f"attempt-{index:04d}"
+        try:
+            directory.mkdir()
+            break
+        except FileExistsError:
+            index += 1
+    inputs = [args.mlip_config, *(args.reference or [])]
+    provenance = {str(path): sha256_file(path) for path in inputs}
+    for number, path in enumerate(inputs):
+        shutil.copy2(path, directory / f"input-{number:03d}-{path.name}")
+    try:
+        model_files = cfg.model_files()
+    except ValueError:
+        if not isinstance(cfg, HydraGNNConfig) or cfg.checkpoint is not None:
+            raise
+        from inference_random_structures import find_checkpoint
+
+        checkpoint = find_checkpoint(str(cfg.logdir), None)
+        model_files = cfg.model_copy(update={"checkpoint": str(checkpoint)}).model_files()
+    model_hashes = {str(path): sha256_file(path) for path in model_files}
+    revision = subprocess.run(
+        ["git", "-C", str(Path(__file__).resolve().parents[2]), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    worktree = subprocess.run(
+        ["git", "-C", str(Path(__file__).resolve().parents[2]), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    report["evidence_manifest"] = str(directory / "manifest.json")
+    status, error = "completed", None
+    try:
+        yield directory
+    except BaseException as exc:
+        status, error = "failed", repr(exc)
+        raise
+    finally:
+        atomic_write_text(
+            directory / "partial-report.json", json.dumps(report, indent=2, default=str) + "\n"
+        )
+        files = {
+            str(path.relative_to(directory)): sha256_file(path)
+            for path in sorted(directory.rglob("*"))
+            if path.is_file()
+        }
+        manifest = {
+            "schema": "matsim-physics-evidence/1",
+            "status": status,
+            "error": error,
+            "input_sha256": provenance,
+            "files": files,
+            "engine_commit": revision.stdout.strip() or None,
+            "engine_dirty": bool(worktree.stdout.strip()) if worktree.returncode == 0 else None,
+            "model_artifact_sha256": model_hashes,
+            "units": {"energy": "eV", "positions": "angstrom", "stress": "GPa"},
+        }
+        atomic_write_text(directory / "manifest.json", json.dumps(manifest, indent=2) + "\n")
+
+
 def evaluate(calc, spec: str, args, workdir) -> dict:
+    from ase.io import write
+
+    from matsim_agents.core.fileio import atomic_write_text
+
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
     symbol, lattice = spec.split(":")[:2]
     atoms, ok = _relax_cell(_crystal(spec), calc, args.fmax, args.relax_steps)
     stress = atoms.get_stress() * GPA_PER_EV_A3
@@ -342,14 +443,19 @@ def evaluate(calc, spec: str, args, workdir) -> dict:
             "relax_converged": ok,
             "residual_stress_GPa": stress.tolist(),
         },
-        "eos": _eos(atoms, calc, args.eos_strains),
     }
+    write(workdir / "relaxed.extxyz", atoms)
+    atomic_write_text(workdir / "properties.json", json.dumps(result, indent=2) + "\n")
+    result["eos"] = _eos(atoms, calc, args.eos_strains, workdir)
+    atomic_write_text(workdir / "properties.json", json.dumps(result, indent=2) + "\n")
     try:
-        result["elastic"] = _elastic(atoms, calc, relax_ions=len(atoms) > 1)
+        result["elastic"] = _elastic(atoms, calc, relax_ions=len(atoms) > 1, workdir=workdir)
     except Exception as exc:  # recorded, the other properties still run
         result["elastic"] = {"error": repr(exc)}
+    atomic_write_text(workdir / "properties.json", json.dumps(result, indent=2) + "\n")
     reps = args.hcp_supercell if lattice == "hcp" else args.supercell
     result["phonons"] = _phonons(atoms, calc, reps, args.deltas, args.mesh, workdir)
+    atomic_write_text(workdir / "properties.json", json.dumps(result, indent=2) + "\n")
     if args.qha:
         result["qha"] = _qha(
             atoms,
@@ -361,6 +467,7 @@ def evaluate(calc, spec: str, args, workdir) -> dict:
             args.qha_temperatures,
             workdir,
         )
+    atomic_write_text(workdir / "properties.json", json.dumps(result, indent=2) + "\n")
     return result
 
 
@@ -423,10 +530,10 @@ def main(argv=None) -> int:
         },
         "crystals": {},
     }
-    with tempfile.TemporaryDirectory(prefix="mlip-eval-") as workdir:
-        for spec in args.crystal:
+    with _evaluation_evidence(args, report, cfg) as workdir:
+        for index, spec in enumerate(args.crystal):
             symbol = spec.split(":")[0]
-            res = evaluate(calc, spec, args, workdir)
+            res = evaluate(calc, spec, args, workdir / f"crystal-{index:03d}-{symbol}")
             for i, (path, refs) in enumerate(references.items()):
                 if symbol not in refs:
                     continue

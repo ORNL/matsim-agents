@@ -1,5 +1,38 @@
 # Scientific Structure Outputs
 
+## Evaluation and training diagnostic evidence
+
+The physics evaluator keeps a numbered evidence bundle beside its requested
+report, rather than deleting its phonon/QHA working files:
+`<report-stem>-evidence/attempt-0000/`. Each retry uses a new directory. The final
+report's `evidence_manifest` points to the bundle manifest, which records input
+and model-file SHA-256 hashes, the engine commit, status, errors and checksums
+of retained files. Input configurations/references are copied into the bundle.
+Model weights are hashed, not duplicated in the evaluation bundle.
+
+Per-crystal directories retain the relaxed reference structure, EOS structures
+and energy/fit residuals, elastic strain geometries and stress samples, and ASE
+phonon displacement/force caches used for phonons and QHA. `properties.json` is
+updated after completed property groups. `partial-report.json` and the evidence
+manifest are written on normal completion or a caught exception. A hard process
+kill can leave an unfinished bundle without its final manifest; preserve it as
+partial evidence, not a completed result. Native ASE caches remain readable with
+ASE; structures use extended XYZ and property reports use JSON.
+
+Checkpointed fine-tunes additionally write `training-history.json` beside the
+epoch checkpoint. It survives normal checkpoint removal and contains the exact
+resume key, epoch, training/validation losses, normalized component sums/counts,
+available physical RMSE metrics with units, learning rate, selected epoch and
+stopping reason. Checkpoint resumes restore committed history without repeating
+epochs. Physical metrics describe the training objective, not necessarily the
+deployed predicted-moment inference path. The existing model and cost/provenance
+artifacts remain authoritative for the saved weights.
+
+Retain the entire evidence directory and model directory when archiving a run.
+These files are scientific evidence, not automatic proof of numerical convergence
+or an off-site backup. Existing historical evaluations cannot recover intermediates
+that have already been deleted.
+
 MD and NEB candidates returned by the shared sampling stage are exported before
 acquisition, including candidates not selected for DFT. Both active learning and
 standalone sampling use this output layout:

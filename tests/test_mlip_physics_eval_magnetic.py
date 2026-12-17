@@ -34,6 +34,103 @@ def _load(rel, name):
 ev = _load("scripts/diagnostics/mlip_physics_eval.py", "mlip_physics_eval_magnetic")
 
 
+def test_evaluation_evidence_survives_failure_and_versions_retries(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from matsim_agents.core.hashing import sha256_file
+
+    config = tmp_path / "model.yaml"
+    config.write_text("mlip: {}\n")
+    args = SimpleNamespace(out=tmp_path / "physics.json", mlip_config=config, reference=[])
+    report = {"crystals": {}}
+    cfg = SimpleNamespace(model_files=lambda: [])
+    with (
+        pytest.raises(RuntimeError, match="interrupted"),
+        ev._evaluation_evidence(args, report, cfg) as directory,
+    ):
+        (directory / "forces.json").write_text("[1, 2, 3]")
+        raise RuntimeError("interrupted")
+    manifest = json.loads((directory / "manifest.json").read_text())
+    assert manifest["status"] == "failed"
+    assert manifest["files"]["forces.json"] == sha256_file(directory / "forces.json")
+    with ev._evaluation_evidence(args, {}, cfg) as retry:
+        assert retry != directory
+    assert (directory / "forces.json").exists()
+
+
+@pytest.mark.parametrize("backend", ["hydragnn", "hydragnn-auto", "mace", "uma"])
+def test_evidence_hashes_resolved_backend_artifacts(tmp_path, monkeypatch, backend):
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    from matsim_agents.backends.mlip.config import load_mlip_config
+    from matsim_agents.core.hashing import sha256_file
+
+    model = tmp_path / "weights.pt"
+    model.write_bytes(b"selected weights")
+    logdir = tmp_path / "logdir"
+    logdir.mkdir()
+    (logdir / "config.json").write_text("{}")
+    monkeypatch.setenv("EVAL_MODEL_DIR", str(logdir))
+    blocks = {
+        "hydragnn": {
+            "backend": "hydragnn",
+            "logdir": "${EVAL_MODEL_DIR}",
+            "checkpoint": str(model),
+        },
+        "hydragnn-auto": {"backend": "hydragnn", "logdir": "${EVAL_MODEL_DIR}"},
+        "mace": {"backend": "mace", "family": "checkpoint", "model": str(model)},
+        "uma": {"backend": "uma", "model_name": str(model)},
+    }
+    if backend == "hydragnn-auto":
+
+        def find_checkpoint(directory, checkpoint):
+            assert directory == str(logdir)
+            assert checkpoint is None
+            return str(model)
+
+        monkeypatch.setitem(
+            sys.modules,
+            "inference_random_structures",
+            SimpleNamespace(find_checkpoint=find_checkpoint),
+        )
+    config = tmp_path / "model.yaml"
+    config.write_text(json.dumps({"mlip": blocks[backend]}))
+    cfg = load_mlip_config(config)
+    args = SimpleNamespace(out=tmp_path / "physics.json", mlip_config=config, reference=[])
+    with ev._evaluation_evidence(args, {}, cfg) as directory:
+        pass
+    manifest = json.loads((directory / "manifest.json").read_text())
+    assert manifest["model_artifact_sha256"][str(model)] == sha256_file(model)
+    if backend.startswith("hydragnn"):
+        assert str(logdir / "config.json") in manifest["model_artifact_sha256"]
+
+
+@pytest.mark.parametrize("stage", ["_eos", "_elastic"])
+def test_completed_diagnostics_survive_later_failure(tmp_path, monkeypatch, stage):
+    import json
+
+    atoms = ev._crystal("Cu:bcc:2.88")
+    atoms.calc = EMT()
+    monkeypatch.setattr(ev, "_relax_cell", lambda *args: (atoms, True))
+    monkeypatch.setattr(ev, "_eos", lambda *args: {"B_EOS_GPa": 123.0})
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt("interrupted")
+
+    monkeypatch.setattr(ev, stage, interrupt)
+    args = argparse.Namespace(fmax=1e-3, relax_steps=1, eos_strains=[0.0])
+    with pytest.raises(KeyboardInterrupt):
+        ev.evaluate(atoms.calc, "Cu:bcc:2.88", args, tmp_path)
+    assert (tmp_path / "relaxed.extxyz").is_file()
+    properties = json.loads((tmp_path / "properties.json").read_text())
+    assert properties["equilibrium"]["relax_converged"]
+    if stage == "_elastic":
+        assert properties["eos"]["B_EOS_GPa"] == 123.0
+
+
 class RecordingEMT(EMT):
     """EMT that records the moment pattern of every structure it is asked about."""
 

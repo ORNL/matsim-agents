@@ -19,6 +19,7 @@ stopped. The checkpoint is removed once the run completes.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -26,6 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.seeding import global_rng_state as _rng_state
 from matsim_agents.core.seeding import restore_global_rng_state as _set_rng_state
 
@@ -83,11 +85,35 @@ def train_keep_best(
     stop_reason = "max_epochs_reached"
     validation_history: list[float] = []
     learning_rate_history: list[float] = []
+    epoch_history: list[dict] = []
     start = 0
     prior_wall_s = 0.0
     t0 = time.perf_counter()
     ckpt = Path(checkpoint_path) if checkpoint_path else None
     key = dict(checkpoint_key or {}, epochs=epochs, n_train=n_train, n_val=n_val)
+
+    def physical_terms(terms):
+        import math
+
+        from ase.units import GPa
+
+        units = {
+            "energy": (getattr(loss_fn, "e_scale", 1.0) * 1000, "meV/atom"),
+            "forces": (getattr(loss_fn, "f_scale", 1.0), "eV/angstrom"),
+            "stress": (getattr(loss_fn, "s_scale", 1.0) / GPa, "GPa"),
+            "shear_stress": (getattr(loss_fn, "sd_scale", 1.0) / GPa, "GPa"),
+            "moments": (1.0, "muB"),
+        }
+        return {
+            name: {
+                "rmse": math.sqrt(max(total / max(count, 1), 0)) * units[name][0],
+                "units": units[name][1],
+                "components": count,
+            }
+            for name, (total, count) in terms.items()
+            if name in units
+        }
+
     if ckpt is not None and ckpt.is_file():
         saved = torch.load(ckpt, map_location="cpu", weights_only=False)
         if saved.get("version") != CHECKPOINT_VERSION:
@@ -115,6 +141,7 @@ def train_keep_best(
         epochs_completed = saved.get("epochs_completed", saved["next_epoch"])
         validation_history = list(saved.get("validation_history", []))
         learning_rate_history = list(saved.get("learning_rate_history", []))
+        epoch_history = list(saved.get("epoch_history", []))
         stop_reason = saved.get("stop_reason", stop_reason)
         prior_wall_s = float(saved.get("wall_time_s", 0.0))
         if report is not None:
@@ -199,6 +226,27 @@ def train_keep_best(
             and epochs_without_improvement >= early_stopping_patience
         ):
             stop_reason = "validation_loss_plateau"
+        epoch_history.append(
+            {
+                "epoch": epoch + 1,
+                "training_loss": train_mse,
+                "validation_loss": selection_mse if val_loader is not None else None,
+                "training_terms": train_terms,
+                "validation_terms": val_terms,
+                "training_metrics": physical_terms(train_terms),
+                "validation_metrics": physical_terms(val_terms),
+                "training_terms_physical": describe(train_terms)
+                if describe and train_terms
+                else None,
+                "validation_terms_physical": describe(val_terms)
+                if describe and val_terms
+                else None,
+                "learning_rate": learning_rate_history[-1],
+                "best_epoch": best_epoch,
+                "improved": improved,
+                "stop_reason": stop_reason if stop_reason == "validation_loss_plateau" else None,
+            }
+        )
         if ckpt is not None:
             _save_checkpoint(
                 ckpt,
@@ -217,9 +265,25 @@ def train_keep_best(
                     "epochs_completed": epochs_completed,
                     "validation_history": validation_history,
                     "learning_rate_history": learning_rate_history,
+                    "epoch_history": epoch_history,
                     "stop_reason": stop_reason,
                     "wall_time_s": prior_wall_s + time.perf_counter() - t0,
                 },
+            )
+            atomic_write_text(
+                ckpt.parent / "training-history.json",
+                json.dumps(
+                    {
+                        "schema": "matsim-training-history/1",
+                        "checkpoint_key": key,
+                        "epochs": epoch_history,
+                        "best_epoch": best_epoch,
+                        "status": "running",
+                        "stop_reason": stop_reason,
+                    },
+                    indent=2,
+                )
+                + "\n",
             )
         if stop_reason == "validation_loss_plateau":
             log.info(
@@ -238,6 +302,22 @@ def train_keep_best(
     if best_state is not None:
         model.load_state_dict(best_state)
         log.info("Best epoch %d/%d: val=%.6f (restored for save)", best_epoch, epochs, best_val)
+    if ckpt is not None:
+        atomic_write_text(
+            ckpt.parent / "training-history.json",
+            json.dumps(
+                {
+                    "schema": "matsim-training-history/1",
+                    "checkpoint_key": key,
+                    "epochs": epoch_history,
+                    "best_epoch": best_epoch,
+                    "status": "completed",
+                    "stop_reason": stop_reason,
+                },
+                indent=2,
+            )
+            + "\n",
+        )
     if report is not None:
         report.extra.update(
             {

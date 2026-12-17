@@ -10,6 +10,7 @@
 ##############################################################################
 """A fine-tune killed mid-run and resumed from its epoch checkpoint ends with the same weights."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -47,6 +48,30 @@ def _make(seed=0):
 KW = dict(dev="cpu", n_train=64, n_val=16, train_mode=True, epochs=10)
 
 
+def test_completed_training_keeps_readable_epoch_history(tmp_path):
+    import json
+
+    model, optimizer, scheduler = _make()
+    training, validation = _data(64, 0), _data(16, 1)
+    checkpoint = tmp_path / "train-checkpoint.pt"
+    tl.train_keep_best(
+        model,
+        training,
+        validation,
+        optimizer,
+        _loss,
+        scheduler=scheduler,
+        checkpoint_path=checkpoint,
+        checkpoint_key={"run": "history"},
+        **KW,
+    )
+    history = json.loads((tmp_path / "training-history.json").read_text())
+    assert history["status"] == "completed"
+    assert history["checkpoint_key"]["run"] == "history"
+    assert [row["epoch"] for row in history["epochs"]] == list(range(1, KW["epochs"] + 1))
+    assert all("learning_rate" in row and "training_loss" in row for row in history["epochs"])
+
+
 def test_killed_and_resumed_run_matches_an_uninterrupted_run(tmp_path, monkeypatch):
     tr, va = _data(64, 0), _data(16, 1)
     m, o, s = _make()
@@ -75,6 +100,8 @@ def test_killed_and_resumed_run_matches_an_uninterrupted_run(tmp_path, monkeypat
         m, tr, va, o, _loss, scheduler=s, checkpoint_path=ckpt, checkpoint_key={"run": 1}, **KW
     )
     assert torch.allclose(m.weight, reference, atol=1e-7)
+    history = json.loads((tmp_path / "training-history.json").read_text())
+    assert [row["epoch"] for row in history["epochs"]] == list(range(1, KW["epochs"] + 1))
 
 
 def test_checkpoint_of_another_run_is_refused(tmp_path):
