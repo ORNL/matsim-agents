@@ -55,9 +55,10 @@ fi
 export UCX_LOG_LEVEL="${UCX_LOG_LEVEL:-error}"
 
 cd "${WORK_DIR}"
+INPUT_NAME="$(basename "${INPUT}")"
 NODE_ARGS=()
 [[ -n "${MATSIM_ASSIGNED_NODES:-}" ]] && NODE_ARGS=(--nodelist "${MATSIM_ASSIGNED_NODES}")
 NPOOL="${QE_NPOOL:-${TOTAL_RANKS}}"
 echo "[qe-step-cpu] $(date) host=$(hostname) ranks=${TOTAL_RANKS} threads=${THREADS_PER_RANK} -nk ${NPOOL}"
 exec srun --exact "${NODE_ARGS[@]}" -N "${NNODES}" -n "${TOTAL_RANKS}" -c "${THREADS_PER_RANK}" \
-  --cpu-bind=cores --gpus=0 "${PW_BIN}" -in "${INPUT}" -nk "${NPOOL}"
+  --cpu-bind=cores --gpus=0 "${PW_BIN}" -in "${INPUT_NAME}" -nk "${NPOOL}"
