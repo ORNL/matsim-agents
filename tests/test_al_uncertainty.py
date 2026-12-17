@@ -27,6 +27,7 @@ from ase import Atoms
 from matsim_agents.workflows.active_learning.config import AcquisitionConfig
 from matsim_agents.workflows.active_learning.md_sampler import Candidate
 from matsim_agents.workflows.active_learning.uncertainty import (
+    ensemble_force_statistics,
     greedy_farthest_point,
     score_ensemble,
     score_random,
@@ -101,6 +102,39 @@ def test_score_ensemble_disagreement_is_positive() -> None:
     ]
     scores = score_ensemble(cands, calcs)
     assert (scores > 0).all()
+
+
+def test_ensemble_force_statistics_known_values() -> None:
+    forces = np.zeros((2, 54, 3))
+    forces[:, 0, 0] = [-0.1, 0.1]
+    statistics = ensemble_force_statistics(forces)
+    assert np.allclose(statistics["mean_forces"], 0)
+    assert statistics["component_std"][0][0] == pytest.approx(0.1)
+    assert statistics["rms_std"] == pytest.approx(0.1 / np.sqrt(162))
+    assert statistics["max_atom_rms_std"] == pytest.approx(0.1 / np.sqrt(3))
+    forces[0, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        ensemble_force_statistics(forces)
+
+
+@pytest.mark.parametrize("policy,expected", [("skip", 0), ("top_n", 1)])
+def test_below_threshold_policy_is_explicit(policy, expected) -> None:
+    calculators = [_ConstantForceCalc(np.zeros((2, 3))) for _ in range(2)]
+    config = AcquisitionConfig(
+        n_select=1,
+        min_uncertainty_eV_per_A=0.02,
+        below_threshold_policy=policy,
+        diversity_filter=False,
+    )
+    selected, scores = select_candidates(
+        [_make_candidate()],
+        config,
+        primary_calculator=None,
+        ensemble_calculators=calculators,
+        seed=0,
+    )
+    assert len(selected) == expected
+    assert scores[0] == 0
 
 
 def test_score_ensemble_requires_two_models() -> None:

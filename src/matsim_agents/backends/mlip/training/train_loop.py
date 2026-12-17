@@ -86,6 +86,7 @@ def train_keep_best(
     validation_history: list[float] = []
     learning_rate_history: list[float] = []
     epoch_history: list[dict] = []
+    initial_validation_loss = None
     start = 0
     prior_wall_s = 0.0
     t0 = time.perf_counter()
@@ -142,6 +143,7 @@ def train_keep_best(
         validation_history = list(saved.get("validation_history", []))
         learning_rate_history = list(saved.get("learning_rate_history", []))
         epoch_history = list(saved.get("epoch_history", []))
+        initial_validation_loss = saved.get("initial_validation_loss")
         stop_reason = saved.get("stop_reason", stop_reason)
         prior_wall_s = float(saved.get("wall_time_s", 0.0))
         if report is not None:
@@ -165,6 +167,14 @@ def train_keep_best(
         for key_, (total, count) in getattr(loss_fn, "last_terms", {}).items():
             s, c = sums.get(key_, (0.0, 0))
             sums[key_] = (s + total, c + count)
+
+    if start == 0 and val_loader is not None:
+        model.eval()
+        initial_total = 0.0
+        for batch in val_loader:
+            batch = batch.to(dev)
+            initial_total += float(loss_fn(model, batch).detach()) * batch.num_graphs
+        initial_validation_loss = initial_total / max(n_val, 1)
 
     for epoch in range(start, epochs):
         model.train() if train_mode else model.eval()
@@ -266,6 +276,7 @@ def train_keep_best(
                     "validation_history": validation_history,
                     "learning_rate_history": learning_rate_history,
                     "epoch_history": epoch_history,
+                    "initial_validation_loss": initial_validation_loss,
                     "stop_reason": stop_reason,
                     "wall_time_s": prior_wall_s + time.perf_counter() - t0,
                 },
@@ -312,6 +323,17 @@ def train_keep_best(
                     "epochs": epoch_history,
                     "best_epoch": best_epoch,
                     "status": "completed",
+                    "training_health": {
+                        "epochs_completed": epochs_completed,
+                        "initial_validation_loss": initial_validation_loss,
+                        "best_validation_loss": best_val if val_loader is not None else None,
+                        "improvement_over_initializer": (
+                            initial_validation_loss - best_val
+                            if initial_validation_loss is not None
+                            else None
+                        ),
+                        "best_at_first_epoch": best_epoch == 1,
+                    },
                     "stop_reason": stop_reason,
                 },
                 indent=2,

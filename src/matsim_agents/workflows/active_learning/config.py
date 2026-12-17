@@ -351,6 +351,7 @@ class AcquisitionConfig(BaseModel):
     mc_dropout_p: float = Field(0.1, gt=0, lt=1, allow_inf_nan=False)
     diversity_filter: bool = True  # greedy-farthest-point on composition + UQ score
     min_uncertainty_eV_per_A: float = 0.0  # below this, skip labelling
+    below_threshold_policy: Literal["skip", "top_n"] = "skip"
     max_per_neb_pathway: int | None = Field(
         2,
         ge=1,
