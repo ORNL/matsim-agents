@@ -350,13 +350,13 @@ def _compare(result: dict, ref: dict) -> dict:
 
 
 @contextmanager
-def _evaluation_evidence(args, report):
+def _evaluation_evidence(args, report, cfg):
     import shutil
     import subprocess
 
+    from matsim_agents.backends.mlip.config import HydraGNNConfig
     from matsim_agents.core.fileio import atomic_write_text
     from matsim_agents.core.hashing import sha256_file
-    from matsim_agents.core.yamlio import load_yaml_mapping
 
     parent = args.out.parent / (args.out.stem + "-evidence")
     parent.mkdir(parents=True, exist_ok=True)
@@ -372,20 +372,16 @@ def _evaluation_evidence(args, report):
     provenance = {str(path): sha256_file(path) for path in inputs}
     for number, path in enumerate(inputs):
         shutil.copy2(path, directory / f"input-{number:03d}-{path.name}")
-    model_config = load_yaml_mapping(args.mlip_config)
-    model_config = model_config.get("mlip", model_config)
-    model_directory = model_config.get("logdir")
-    model_hashes = {}
-    if model_directory:
-        model_directory = Path(model_directory).expanduser()
-        if not model_directory.is_absolute():
-            model_directory = args.mlip_config.parent / model_directory
-        if model_directory.is_dir():
-            model_hashes = {
-                str(path): sha256_file(path)
-                for path in sorted(model_directory.iterdir())
-                if path.is_file() and path.suffix in {".json", ".pk", ".pt", ".pth"}
-            }
+    try:
+        model_files = cfg.model_files()
+    except ValueError:
+        if not isinstance(cfg, HydraGNNConfig) or cfg.checkpoint is not None:
+            raise
+        from inference_random_structures import find_checkpoint
+
+        checkpoint = find_checkpoint(str(cfg.logdir), None)
+        model_files = cfg.model_copy(update={"checkpoint": str(checkpoint)}).model_files()
+    model_hashes = {str(path): sha256_file(path) for path in model_files}
     revision = subprocess.run(
         ["git", "-C", str(Path(__file__).resolve().parents[2]), "rev-parse", "HEAD"],
         capture_output=True,
@@ -431,6 +427,8 @@ def _evaluation_evidence(args, report):
 def evaluate(calc, spec: str, args, workdir) -> dict:
     from ase.io import write
 
+    from matsim_agents.core.fileio import atomic_write_text
+
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     symbol, lattice = spec.split(":")[:2]
@@ -445,17 +443,17 @@ def evaluate(calc, spec: str, args, workdir) -> dict:
             "relax_converged": ok,
             "residual_stress_GPa": stress.tolist(),
         },
-        "eos": _eos(atoms, calc, args.eos_strains, workdir),
     }
+    write(workdir / "relaxed.extxyz", atoms)
+    atomic_write_text(workdir / "properties.json", json.dumps(result, indent=2) + "\n")
+    result["eos"] = _eos(atoms, calc, args.eos_strains, workdir)
+    atomic_write_text(workdir / "properties.json", json.dumps(result, indent=2) + "\n")
     try:
         result["elastic"] = _elastic(atoms, calc, relax_ions=len(atoms) > 1, workdir=workdir)
     except Exception as exc:  # recorded, the other properties still run
         result["elastic"] = {"error": repr(exc)}
-    from matsim_agents.core.fileio import atomic_write_text
-
     atomic_write_text(workdir / "properties.json", json.dumps(result, indent=2) + "\n")
     reps = args.hcp_supercell if lattice == "hcp" else args.supercell
-    write(workdir / "relaxed.extxyz", atoms)
     result["phonons"] = _phonons(atoms, calc, reps, args.deltas, args.mesh, workdir)
     atomic_write_text(workdir / "properties.json", json.dumps(result, indent=2) + "\n")
     if args.qha:
@@ -532,7 +530,7 @@ def main(argv=None) -> int:
         },
         "crystals": {},
     }
-    with _evaluation_evidence(args, report) as workdir:
+    with _evaluation_evidence(args, report, cfg) as workdir:
         for index, spec in enumerate(args.crystal):
             symbol = spec.split(":")[0]
             res = evaluate(calc, spec, args, workdir / f"crystal-{index:03d}-{symbol}")
