@@ -105,5 +105,7 @@ def test_nrt_dpa_rate_uses_the_composition_weighted_threshold():
     assert run.nrt_dpa_rate(1e6, 1e3, {"W": 1.0}) == pytest.approx(0.8 * 1e6 / 180.0 / 1e3)
     half = run.nrt_dpa_rate(1e6, 1e3, {"W": 0.5, "Cr": 0.5})
     assert half == pytest.approx(0.8 * 1e6 / (2 * 65.0) / 1e3)
+    vcrti = run.nrt_dpa_rate(1e6, 1e3, {"V": 0.92, "Cr": 0.04, "Ti": 0.04})
+    assert vcrti == pytest.approx(0.8 * 1e6 / (2 * 39.6) / 1e3)
     with pytest.raises(ValueError):
         run.nrt_dpa_rate(1e6, 1e3, {"Xx": 1.0})
