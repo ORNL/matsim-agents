@@ -97,6 +97,10 @@ def _scan_resume(root: Path) -> tuple[int, Path | None]:
             if data.get("status") == "complete":
                 new_logdir = data.get("new_logdir")
                 completed.append((int(data["iteration"]), Path(new_logdir) if new_logdir else None))
+            elif data.get("status") == "deferred" or (d / "pending-selection.json").exists():
+                promoted = [entry for entry in completed if entry[1] is not None]
+                logdir = max(promoted, key=lambda entry: entry[0])[1] if promoted else None
+                return int(data["iteration"]), logdir
             else:
                 log.warning("Removing failed/partial iteration dir %s", d)
                 shutil.rmtree(d, ignore_errors=True)

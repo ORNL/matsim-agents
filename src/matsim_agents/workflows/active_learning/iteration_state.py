@@ -32,6 +32,7 @@ class IterationState:
     n_selected: int = 0
     n_dft_converged: int = 0
     n_dft_failed: int = 0
+    n_dft_deferred: int = 0
     n_dft_reused: int = 0
     n_dft_neb_runs: int = 0
     neb_pathways: list[dict[str, Any]] = field(default_factory=list)
