@@ -274,4 +274,5 @@ def test_neb_job_gives_pw_relaxations_and_neb_k_point_pools(site):
     assert '--npool "${QE_NPOOL}"' in text
     launcher = (root / f"launchers/_qe-step-{site}.sh").read_text()
     assert 'POOL_ARGS=(-nk "${QE_NPOOL}")' in launcher
-    assert '"${PW_BIN}" -in "${INPUT}" "${POOL_ARGS[@]}")' in launcher
+    input_arg = "INPUT_NAME" if site == "lux" else "INPUT"
+    assert f'"${{PW_BIN}}" -in "${{{input_arg}}}" "${{POOL_ARGS[@]}}")' in launcher
