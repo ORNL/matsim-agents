@@ -276,7 +276,8 @@ def compute_elastic_tensor(
         problems.append(f"C varies {spread:.3g} (relative) across amplitudes: not linear")
     if asymmetry > cfg.max_asymmetry:
         problems.append(f"C is asymmetric by {asymmetry:.3g} (relative)")
-    if not (relax_fn is not None and cfg.relax_ions):
+    # One atom per cell has no internal coordinates: clamped-ion and relaxed-ion C coincide.
+    if len(atoms) > 1 and not (relax_fn is not None and cfg.relax_ions):
         problems.append("clamped-ion constants: internal relaxation was not performed")
     moduli: dict[str, float] = {}
     moduli_std: dict[str, float] = {}

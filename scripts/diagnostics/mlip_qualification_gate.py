@@ -14,6 +14,7 @@
     python scripts/diagnostics/mlip_qualification_gate.py --physics-eval physics-eval.json \
         [--extensivity extensivity-gate.json] \
         [--thresholds benchmarks/refractory_physics/gate.yaml] \
+        [--reference-physics base-physics-eval.json] \
         [--element W --element Ta] --out qualification.json
 
 ``mlip_physics_eval.py`` records numbers and relative errors but applies no thresholds. This
@@ -26,6 +27,11 @@ linearity, QHA alpha at 300 K). The HydraGNN extensivity report, when given, mus
 ``gate.passed``.
 
 Writes a verdict JSON with every check (value, limit, passed) and exits 1 when any fails.
+
+``--reference-physics`` is the evaluation of a reference model (for example the base
+branch-7 model) under the same limits. Each failure is then labelled a regression (the
+reference passes), shared (the reference fails too: limits, protocol or data coverage) or
+unknown (no reference crystal). The labels never change the verdict.
 """
 
 from __future__ import annotations
@@ -171,6 +177,43 @@ def qualify(physics: dict, thresholds: dict, extensivity: dict | None, elements=
     return verdict
 
 
+def _failed(crystal: dict) -> list[str]:
+    if "failed" in crystal:
+        return list(crystal["failed"])
+    return [r["check"] for r in crystal.get("checks", []) if not r["passed"]]
+
+
+def triage(verdict: dict, reference: dict) -> dict:
+    """Per crystal: failures the reference model passes, shares, or cannot be compared on."""
+    out = {}
+    ref_crystals = reference.get("crystals", {})
+    for sym, crystal in verdict["crystals"].items():
+        failed = _failed(crystal)
+        ref = ref_crystals.get(sym)
+        if ref is None or "failed" not in ref:
+            out[sym] = {"regression": [], "shared": [], "unknown": failed, "fixed": []}
+            continue
+        ref_failed = set(ref["failed"])
+        out[sym] = {
+            "regression": [c for c in failed if c not in ref_failed],
+            "shared": [c for c in failed if c in ref_failed],
+            "unknown": [],
+            "fixed": sorted(ref_failed - set(failed)),
+        }
+    return out
+
+
+def compare_reference(
+    verdict: dict, reference_physics: dict, thresholds: dict, elements=None
+) -> dict:
+    ref_verdict = qualify(reference_physics, thresholds, None, elements)
+    return {
+        "mlip_config": reference_physics.get("mlip_config"),
+        "passed": ref_verdict["passed"],
+        "triage": triage(verdict, ref_verdict),
+    }
+
+
 def main(argv=None) -> int:
     from matsim_agents.core.fileio import atomic_write_text
 
@@ -178,6 +221,7 @@ def main(argv=None) -> int:
     ap.add_argument("--physics-eval", required=True, type=Path)
     ap.add_argument("--extensivity", type=Path, default=None)
     ap.add_argument("--thresholds", type=Path, default=DEFAULT_THRESHOLDS)
+    ap.add_argument("--reference-physics", type=Path, default=None)
     ap.add_argument(
         "--element", action="append", default=None, help="required crystal (repeatable)"
     )
@@ -188,17 +232,25 @@ def main(argv=None) -> int:
     physics = json.loads(args.physics_eval.read_text())
     ext = json.loads(args.extensivity.read_text()) if args.extensivity else None
     verdict = qualify(physics, thresholds, ext, args.element)
+    if args.reference_physics:
+        ref_physics = json.loads(args.reference_physics.read_text())
+        verdict["reference"] = compare_reference(verdict, ref_physics, thresholds, args.element)
     verdict["inputs"] = {
         "physics_eval": str(args.physics_eval),
         "extensivity": str(args.extensivity) if args.extensivity else None,
         "thresholds": str(args.thresholds),
+        "reference_physics": str(args.reference_physics) if args.reference_physics else None,
         "mlip_config": physics.get("mlip_config"),
     }
     atomic_write_text(args.out, json.dumps(verdict, indent=2) + "\n")
+    triaged = verdict.get("reference", {}).get("triage", {})
     for sym, v in verdict["crystals"].items():
         print(
             f"{sym}: {'PASS' if v['passed'] else 'FAIL ' + ', '.join(v.get('failed', ['missing']))}"
         )
+        t = triaged.get(sym)
+        if t and not v["passed"]:
+            print(f"  regression: {t['regression']}; shared with reference: {t['shared']}")
     if "extensivity" in verdict:
         print(f"extensivity: {'PASS' if verdict['extensivity']['passed'] else 'FAIL'}")
     print("QUALIFIED" if verdict["passed"] else "NOT QUALIFIED")

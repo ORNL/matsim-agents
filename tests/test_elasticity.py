@@ -169,6 +169,13 @@ def test_clamped_ion_constants_are_labelled():
     assert not result.converged
 
 
+def test_one_atom_cell_needs_no_internal_relaxation():
+    atoms = Atoms("W", cell=[[-1.6, 1.6, 1.6], [1.6, -1.6, 1.6], [1.6, 1.6, -1.6]], pbc=True)
+    result = compute_elastic_tensor(atoms, harmonic(cubic_c(250, 150, 100), atoms))
+    assert not any("clamped-ion" in p for p in result.problems)
+    assert result.converged
+
+
 def test_settings_require_multiple_small_amplitudes():
     with pytest.raises(ValueError, match="two distinct"):
         ElasticSettings(amplitudes=[0.01])
