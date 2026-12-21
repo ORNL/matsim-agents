@@ -41,7 +41,8 @@ def _run(tmp_path, script, mask, devices_per_node, node_devices="4"):
     prelude = (
         "set -euo pipefail\n"
         "NODE_ARGS=(); NNODES=1; TOTAL_RANKS=3; THREADS_PER_RANK=16\n"
-        f"GPUS_PER_NODE={devices_per_node}; PW_BIN=pw.x; INPUT=pw.in; INPUT_NAME=pw.in; VASP_BIN=vasp_std\n"
+        f"GPUS_PER_NODE={devices_per_node}; PW_BIN=pw.x; INPUT=pw.in; "
+        "INPUT_NAME=pw.in; VASP_BIN=vasp_std\n"
     )
     stub = tmp_path / "wrapper-tail.sh"
     stub.write_text(prelude + tail)
