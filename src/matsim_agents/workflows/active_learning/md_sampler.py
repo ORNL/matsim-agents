@@ -99,6 +99,7 @@ def _sample_seed(
     """Run MD from one seed and return its accepted snapshots in step order."""
     from ase import units
     from ase.md.langevin import Langevin
+    from ase.md.nptberendsen import NPTBerendsen
     from ase.md.nvtberendsen import NVTBerendsen
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
     from ase.md.verlet import VelocityVerlet
@@ -137,6 +138,21 @@ def _sample_seed(
         dyn = NVTBerendsen(
             atoms, timestep=timestep, temperature_K=md_cfg.temperature_K, taut=100 * units.fs
         )
+    elif md_cfg.thermostat == "npt-berendsen":
+        # Checked here: inside the MD loop a missing stress would only end the trajectory.
+        try:
+            atoms.get_stress()
+        except NotImplementedError as exc:
+            raise ValueError("md.thermostat npt-berendsen needs a model with stress") from exc
+        dyn = NPTBerendsen(
+            atoms,
+            timestep=timestep,
+            temperature_K=md_cfg.temperature_K,
+            taut=100 * units.fs,
+            pressure_au=md_cfg.pressure_GPa * units.GPa,
+            taup=md_cfg.pressure_coupling_fs * units.fs,
+            compressibility_au=1.0 / (md_cfg.bulk_modulus_GPa * units.GPa),
+        )
     else:
         dyn = VelocityVerlet(atoms, timestep=timestep)
 
@@ -147,7 +163,10 @@ def _sample_seed(
         traj_path.unlink()
 
     candidates: list[Candidate] = []
+    npt = md_cfg.thermostat == "npt-berendsen"
     start_pos = atoms.get_positions().copy()
+    start_scaled = atoms.get_scaled_positions(wrap=False)
+    start_volume = atoms.get_volume() if npt else None
     skipped_force = 0
     skipped_drift = 0
 
@@ -167,6 +186,17 @@ def _sample_seed(
             )
             break
 
+        if npt:
+            change = atoms.get_volume() / start_volume - 1
+            if not abs(change) <= md_cfg.max_volume_change:
+                log.warning(
+                    "MD step %d for seed %s: volume changed by %.1f%%; ending trajectory.",
+                    step,
+                    seed_stem,
+                    100 * change,
+                )
+                break
+
         if (step + 1) % md_cfg.sample_every != 0:
             continue
 
@@ -175,6 +205,8 @@ def _sample_seed(
         if fmax > md_cfg.max_force_threshold_eV_per_A:
             skipped_force += 1
             continue
+        if npt:  # drift relative to the expanded lattice
+            start_pos = start_scaled @ atoms.cell.array
         if _max_displacement(start_pos, atoms.get_positions()) > md_cfg.max_displacement_A:
             skipped_drift += 1
             continue
@@ -218,6 +250,14 @@ def _sample_seed(
                 metadata={
                     "temperature_K": float(md_cfg.temperature_K),
                     "thermostat": md_cfg.thermostat,
+                    **(
+                        {
+                            "pressure_GPa": float(md_cfg.pressure_GPa),
+                            "volume_change": float(change),
+                        }
+                        if npt
+                        else {}
+                    ),
                     **(
                         {"dlm_spin_flip_fs": float(md_cfg.dlm_spin_flip_fs)}
                         if dlm_sizes is not None
@@ -332,7 +372,7 @@ def sample_md_candidates(
 ) -> list[Candidate]:
     """Run MD from each seed structure and collect filtered snapshots.
 
-    The MD driver uses ASE's ``Langevin`` (or ``NVTBerendsen``/``VelocityVerlet``).
+    The MD driver uses ASE's ``Langevin`` (or ``NVTBerendsen``/``NPTBerendsen``/``VelocityVerlet``).
     Trajectories are written to ``out_dir/traj_<seed_stem>.extxyz`` for
     inspection. Seed structure ``k`` draws from stream ``k`` of *random_seed*,
     so the candidate pool is the same whether seeds run one after another or

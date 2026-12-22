@@ -53,8 +53,29 @@ class MDConfig(BaseModel):
     timestep_fs: float = Field(1.0, gt=0, allow_inf_nan=False)
     n_steps: int = 200
     temperature_K: float = 600.0
-    thermostat: Literal["langevin", "nvt-berendsen", "nve"] = "langevin"
+    thermostat: Literal["langevin", "nvt-berendsen", "nve", "npt-berendsen"] = Field(
+        "langevin",
+        description=(
+            "``npt-berendsen`` also couples the cell volume (shape fixed) to pressure_GPa, so hot "
+            "frames are sampled at their thermally expanded volume; the others keep the seed cell. "
+            "Needs a calculator with stress."
+        ),
+    )
     friction_inv_ps: float = 0.1
+    pressure_GPa: float = Field(0.0, allow_inf_nan=False, description="NPT target pressure.")
+    pressure_coupling_fs: float = Field(1000.0, gt=0, allow_inf_nan=False)
+    bulk_modulus_GPa: float = Field(
+        150.0,
+        gt=0,
+        allow_inf_nan=False,
+        description="Rough value for NPT: sets how fast, not where, the volume settles.",
+    )
+    max_volume_change: float = Field(
+        0.15,
+        gt=0,
+        lt=1,
+        description="NPT: end the trajectory when |V/V_seed - 1| exceeds this fraction.",
+    )
     sample_every: int = 10  # snapshot every N steps for the candidate pool
     max_force_threshold_eV_per_A: float = 50.0  # discard exploding frames
     max_displacement_A: float = 5.0  # discard frames moving > X Å from start
@@ -71,6 +92,19 @@ class MDConfig(BaseModel):
             "None (default): the starting pattern is kept for the whole run."
         ),
     )
+
+    @model_validator(mode="after")
+    def _check_npt(self) -> MDConfig:
+        if self.thermostat != "npt-berendsen":
+            npt = {"pressure_GPa", "pressure_coupling_fs", "bulk_modulus_GPa", "max_volume_change"}
+            changed = sorted(
+                k for k in npt if getattr(self, k) != type(self).model_fields[k].default
+            )
+            if changed:
+                raise ValueError(f"{', '.join(changed)} need thermostat: npt-berendsen")
+        elif self.pressure_coupling_fs < 10 * self.timestep_fs:
+            raise ValueError("pressure_coupling_fs must be at least 10 timesteps")
+        return self
 
     @model_validator(mode="after")
     def _check_spin_flip_interval(self) -> MDConfig:
