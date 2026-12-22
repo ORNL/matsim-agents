@@ -107,6 +107,33 @@ def test_unstable_md_is_reported():
     assert not melted["stable"]
 
 
+@pytest.mark.parametrize("steps", [1, 2, 10])
+def test_too_few_md_samples_are_not_stable(steps):
+    md = _load("mlip_hot_eval").md_stability(
+        _frames(1)[0], EMT(), 300.0, steps=steps, dt_fs=2.0, seed=0
+    )
+    assert md["stable"] is False and "samples" in md["reason"]
+
+
+def test_close_temperatures_stay_separate_groups():
+    frames = _frames(1, 1000.001) + _frames(1, 1000.002) + _frames(1, 1000.0)
+    groups = _load("mlip_hot_eval").evaluate(frames, _Shifted(), md_steps=0)
+    assert set(groups) == {"Au1Cu3@1000K", "Au1Cu3@1000.001K", "Au1Cu3@1000.002K"}
+
+
+def test_hot_frames_do_not_replace_the_0K_evaluation(tmp_path, monkeypatch):
+    qualify = _load("mlip_qualify")
+    monkeypatch.setattr(qualify, "load_mlip_config", lambda path: None)
+    monkeypatch.setattr(qualify.gate, "model_hash", lambda cfg: {"model_sha256": "0" * 64})
+    row = {"force_mae_eV_per_A": 0.0, "pressure_error_GPa": 0.0, "lattice_error_rel": 0.0}
+    hot, physics, out = (tmp_path / n for n in ("hot.json", "physics.json", "record.json"))
+    hot.write_text(json.dumps({"groups": {"W1@1000K": {**row, "md": {"stable": True}}}}))
+    physics.write_text(json.dumps({"crystals": {}}))
+    argv = ["run", "--mlip-config", "x.yaml", "--physics", str(physics), "--hot-frames", str(hot)]
+    assert qualify.main([*argv, "--out", str(out)]) == 2
+    assert not out.exists()
+
+
 def test_compositions_in_the_training_data_are_refused(tmp_path):
     frames, train = tmp_path / "hot.extxyz", tmp_path / "train.extxyz"
     write(frames, _frames(1))

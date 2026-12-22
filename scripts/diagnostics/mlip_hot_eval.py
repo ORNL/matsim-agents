@@ -48,6 +48,7 @@ from ase import units
 STRAIN = 0.003
 MAX_VOLUME_CHANGE = 0.15
 MAX_LINDEMANN = 0.15
+MIN_SAMPLES = 10
 
 
 def composition(atoms) -> str:
@@ -101,6 +102,11 @@ def md_stability(atoms, calc, temperature_K: float, *, steps: int, dt_fs: float,
         if step > steps // 2 and step % every == 0:
             scaled.append(a.get_scaled_positions(wrap=False))
             volumes.append(a.get_volume())
+    if len(scaled) < MIN_SAMPLES:
+        return {
+            "stable": False,
+            "reason": f"{len(scaled)} MD samples, at least {MIN_SAMPLES} needed: run more steps",
+        }
     x = np.array(scaled)
     rms = float(np.sqrt((((x - x.mean(axis=0)) @ a.cell.array) ** 2).sum(axis=2).mean()))
     mean = atoms.copy()
@@ -154,7 +160,7 @@ def evaluate(frames, calc, *, md_steps: int = 5000, dt_fs: float = 2.0, seed: in
         if md_steps:
             start = evaluation_probe(members[0])
             row["md"] = md_stability(start, calc, t, steps=md_steps, dt_fs=dt_fs, seed=seed)
-        out[f"{comp}@{t:g}K"] = row
+        out[f"{comp}@{repr(t).removesuffix('.0')}K"] = row
     return out
 
 
