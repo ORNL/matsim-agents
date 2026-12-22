@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from ase.build import bulk
 from ase.calculators.emt import EMT
-from ase.io import write
+from ase.io import read, write
 from pydantic import ValidationError
 
 from matsim_agents.workflows.active_learning.config import MDConfig, SeedSourceConfig
@@ -49,6 +49,11 @@ def test_npt_pressure_compresses_and_is_recorded(tmp_path):
     assert last.metadata["volume_change"] == pytest.approx(
         last.atoms.get_volume() / seed_volume - 1
     )
+
+    saved = read(tmp_path / "traj_seed.extxyz", index=-1)
+    for info in (last.atoms.info, saved.info):
+        assert info["pressure_GPa"] == 10.0
+        assert info["volume_change"] == pytest.approx(last.metadata["volume_change"])
 
 
 def test_npt_stops_at_the_volume_limit(tmp_path):

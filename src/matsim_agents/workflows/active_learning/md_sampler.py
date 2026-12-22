@@ -223,6 +223,12 @@ def _sample_seed(
             temperature_K=float(md_cfg.temperature_K),
             thermostat=md_cfg.thermostat,
         )
+        npt_info = (
+            {"pressure_GPa": float(md_cfg.pressure_GPa), "volume_change": float(change)}
+            if npt
+            else {}
+        )
+        cand_atoms.info.update(npt_info)
         candidates.append(
             Candidate(
                 candidate_id=f"{seed_stem}_step{step + 1:06d}",
@@ -250,14 +256,7 @@ def _sample_seed(
                 metadata={
                     "temperature_K": float(md_cfg.temperature_K),
                     "thermostat": md_cfg.thermostat,
-                    **(
-                        {
-                            "pressure_GPa": float(md_cfg.pressure_GPa),
-                            "volume_change": float(change),
-                        }
-                        if npt
-                        else {}
-                    ),
+                    **npt_info,
                     **(
                         {"dlm_spin_flip_fs": float(md_cfg.dlm_spin_flip_fs)}
                         if dlm_sizes is not None
