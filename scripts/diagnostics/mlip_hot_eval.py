@@ -76,6 +76,8 @@ def md_stability(atoms, calc, temperature_K: float, *, steps: int, dt_fs: float,
     from ase.md.nptberendsen import NPTBerendsen
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
+    if not (np.isfinite(dt_fs) and dt_fs > 0):
+        raise ValueError(f"dt_fs must be positive and finite, got {dt_fs}")
     a = atoms.copy()
     a.calc = calc
     MaxwellBoltzmannDistribution(a, temperature_K=temperature_K, rng=np.random.default_rng(seed))
@@ -134,6 +136,9 @@ def evaluate(frames, calc, *, md_steps: int = 5000, dt_fs: float = 2.0, seed: in
     for i, f in enumerate(frames):
         if "temperature_K" not in f.info:
             raise ValueError(f"frame {i} has no temperature_K")
+        source = f.info.get("label_source", "dft")
+        if source != "dft":
+            raise ValueError(f"frame {i} has {source} labels, not DFT ones")
         groups[composition(f), float(f.info["temperature_K"])].append(f)
     out = {}
     for (comp, t), members in sorted(groups.items()):

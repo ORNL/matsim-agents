@@ -115,6 +115,23 @@ def test_too_few_md_samples_are_not_stable(steps):
     assert md["stable"] is False and "samples" in md["reason"]
 
 
+@pytest.mark.parametrize("dt_fs", [0.0, -1.0, float("nan"), float("inf")])
+def test_an_unphysical_timestep_is_refused(dt_fs):
+    hot = _load("mlip_hot_eval")
+    with pytest.raises(ValueError, match="dt_fs"):
+        hot.md_stability(_frames(1)[0], EMT(), 300.0, steps=300, dt_fs=dt_fs, seed=0)
+    with pytest.raises(ValueError, match="dt_fs"):
+        hot.evaluate(_frames(1), _Shifted(), md_steps=300, dt_fs=dt_fs)
+
+
+@pytest.mark.parametrize("source", ["mlip_prediction", "synthetic"])
+def test_frames_without_dft_labels_are_refused(source):
+    frames = _frames(2)
+    frames[1].info["label_source"] = source
+    with pytest.raises(ValueError, match=f"frame 1 has {source} labels"):
+        _load("mlip_hot_eval").evaluate(frames, _Shifted(), md_steps=0)
+
+
 def test_close_temperatures_stay_separate_groups():
     frames = _frames(1, 1000.001) + _frames(1, 1000.002) + _frames(1, 1000.0)
     groups = _load("mlip_hot_eval").evaluate(frames, _Shifted(), md_steps=0)
