@@ -12,7 +12,8 @@
 """Qualification gate for an MLIP: physics verdict, extensivity, held-out errors, model hash.
 
     # after mlip_physics_eval.py --reference benchmarks/refractory_physics/pbe.yaml (all six
-    # elements) and hydragnn_extensivity_gate.py (one report per element, with --test-split):
+    # elements) and hydragnn_extensivity_gate.py (one report per element, with --test-split),
+    # all with the same --mlip-config:
     python scripts/diagnostics/mlip_qualify.py run --mlip-config mlip.yaml \\
         --physics eval.json --extensivity gate-W.json:W gate-Ta.json:Ta ... --out qualification.json
 
@@ -20,7 +21,8 @@
     python scripts/diagnostics/mlip_qualify.py verify --mlip-config mlip.yaml \\
         --record qualification.json
 
-The record holds each check, the thresholds used and the SHA-256 of the model files. Exit
+Every report must carry the ``model_sha256`` of this model and its settings, else exit 2 without
+a record. The record holds each check, the thresholds used and the SHA-256 of the model files. Exit
 status: 0 passed, 1 failed (or record missing, failed, or made for another model), 2 usage.
 """
 
@@ -55,6 +57,16 @@ def _load_physics_gate():
     return mod
 
 
+def _is_of_model(report: dict, path, identity: dict) -> bool:
+    if report.get("model_sha256") == identity["model_sha256"]:
+        return True
+    print(
+        f"{path}: not an evaluation of this model and settings; rerun it with this config",
+        file=sys.stderr,
+    )
+    return False
+
+
 def _run(args) -> int:
     thresholds = yaml.safe_load(args.thresholds.read_text())
     cfg = load_mlip_config(args.mlip_config)
@@ -66,16 +78,16 @@ def _run(args) -> int:
     qual = _load_physics_gate()
     phys_thr = yaml.safe_load(args.physics_thresholds.read_text())
     physics = json.loads(args.physics.read_text())
+    if not _is_of_model(physics, args.physics, identity):
+        return 2
     verdict = qual.qualify(physics, phys_thr, None, args.element)
     if args.hot_frames:
         if not verdict["crystals"]:
             print(f"{args.physics}: no crystals; hot frames do not replace them", file=sys.stderr)
             return 2
         hot = json.loads(args.hot_frames.read_text())
-        for path, report in ((args.physics, physics), (args.hot_frames, hot)):
-            if report.get("model_sha256") != identity["model_sha256"]:
-                print(f"{path}: not an evaluation of this model", file=sys.stderr)
-                return 2
+        if not _is_of_model(hot, args.hot_frames, identity):
+            return 2
         qual.add_hot_checks(verdict, hot, phys_thr)
         if not verdict["hot_frames"]:
             print(f"{args.hot_frames}: no groups", file=sys.stderr)
@@ -90,7 +102,10 @@ def _run(args) -> int:
         if not path or not element:
             print(f"--extensivity wants FILE:ELEMENT, got {spec!r}", file=sys.stderr)
             return 2
-        checks += gate.evaluate_extensivity(json.loads(Path(path).read_text()), thresholds, element)
+        report = json.loads(Path(path).read_text())
+        if not _is_of_model(report, path, identity):
+            return 2
+        checks += gate.evaluate_extensivity(report, thresholds, element)
         sources[f"extensivity:{element}"] = path
     missing = [el for el in verdict["crystals"] if f"extensivity:{el}" not in sources]
     for el in missing:

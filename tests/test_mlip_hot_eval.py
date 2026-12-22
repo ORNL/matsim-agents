@@ -146,8 +146,9 @@ def test_hot_frames_do_not_replace_the_0K_evaluation(tmp_path, monkeypatch):
     monkeypatch.setattr(qualify.gate, "model_hash", lambda cfg: {"model_sha256": "0" * 64})
     row = {"force_mae_eV_per_A": 0.0, "pressure_error_GPa": 0.0, "lattice_error_rel": 0.0}
     hot, physics, out = (tmp_path / n for n in ("hot.json", "physics.json", "record.json"))
-    hot.write_text(json.dumps({"groups": {"W1@1000K": {**row, "md": {"stable": True}}}}))
-    physics.write_text(json.dumps({"crystals": {}}))
+    model = {"model_sha256": "0" * 64}
+    hot.write_text(json.dumps({**model, "groups": {"W1@1000K": {**row, "md": {"stable": True}}}}))
+    physics.write_text(json.dumps({**model, "crystals": {}}))
     argv = ["run", "--mlip-config", "x.yaml", "--physics", str(physics), "--hot-frames", str(hot)]
     assert qualify.main([*argv, "--out", str(out)]) == 2
     assert not out.exists()

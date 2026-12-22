@@ -21,6 +21,9 @@ readout) is measured on the same structures for comparison.
         [--magnetic afm=0.8] \\
         [--baseline-logdir BEST6 --baseline-spin 1 --baseline-max-neighbours 80]
 
+``--mlip-config mlip.yaml`` instead of ``--logdir`` measures the model with that file's settings.
+``mlip_qualify.py`` needs it: the report's ``model_sha256`` covers the settings too.
+
 ``--magnetic`` is the state a magnetic model is evaluated in, as per-site ``initial_magmoms`` with
 the convention of ``mlip_physics_eval.py --crystal ...:MAG``: ``nm`` (explicit zeros), ``fm=M``
 (``M`` muB on every site) or ``afm=M`` (``bcc`` only: ``+M`` and ``-M`` on the two sublattices of
@@ -49,7 +52,8 @@ from ase.eos import EquationOfState
 from ase.io import read
 from ase.units import GPa
 
-from matsim_agents.backends.mlip.config import parse_mlip_config
+from matsim_agents.backends.mlip.config import load_mlip_config, parse_mlip_config
+from matsim_agents.backends.mlip.gate import report_model_sha256
 from matsim_agents.core.fileio import atomic_write_text
 from matsim_agents.core.magnetic_labels import evaluation_probe
 
@@ -176,7 +180,9 @@ def measure(calc, args, frames, energy_key):
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--logdir", required=True)
+    model = p.add_mutually_exclusive_group(required=True)
+    model.add_argument("--logdir")
+    model.add_argument("--mlip-config", type=Path)
     p.add_argument("--element", required=True)
     p.add_argument("--lattice", required=True)
     p.add_argument("--a", type=float, required=True)
@@ -205,9 +211,19 @@ def main(argv=None) -> int:
         p.error("--c-over-a must be a positive value, for --lattice hcp only")
 
     frames = list(read(args.test_split, index=":")) if args.test_split else []
-    calc = parse_mlip_config({"backend": "hydragnn", "logdir": args.logdir}).build_calculator()
+    if args.mlip_config:
+        cfg = load_mlip_config(args.mlip_config)
+        if cfg.backend != "hydragnn":
+            p.error(f"{args.mlip_config}: backend {cfg.backend}, this gate is for hydragnn")
+    else:
+        cfg = parse_mlip_config({"backend": "hydragnn", "logdir": args.logdir})
+    model_sha256 = report_model_sha256(cfg)
+    calc = cfg.build_calculator()
     # The new model returns DFT totals; compare against the dataset's raw DFT energies.
-    report = {"model": {"logdir": args.logdir, **measure(calc, args, frames, "dft_total_energy")}}
+    report = {
+        "model_sha256": model_sha256,
+        "model": {"logdir": str(cfg.logdir), **measure(calc, args, frames, "dft_total_energy")},
+    }
     if args.baseline_logdir:
         base_cfg = {
             "backend": "hydragnn",
