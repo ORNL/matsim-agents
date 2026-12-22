@@ -297,7 +297,15 @@ sampling:
 
 Add a second strategy with `method: md` and its normal `MDConfig` under
 `parameters:` to sample both methods in one AL iteration. A legacy `md:` block
-can also be combined with a `sampling:` list containing NEB strategies. NEB
+can also be combined with a `sampling:` list containing NEB strategies.
+
+MD keeps the seed cell by default. For high-temperature sampling set
+`thermostat: npt-berendsen` (target `pressure_GPa`, default 0): the volume then
+follows the model's thermal expansion, with the cell shape fixed. A trajectory
+ends when the volume moves more than `max_volume_change` (default 0.15) from the
+seed, so a poor model cannot send expanding or collapsing cells to DFT.
+
+NEB
 optimization uses ASE and the configured MLIP; it can optionally relax
 endpoints through the shared MLIP structure-relaxation workflow. Forward and
 reverse barrier uncertainty are computed from per-model energy differences on
