@@ -85,7 +85,7 @@ def from_verdict(verdict: dict) -> list[Check]:
     module only adds the model identity, the held-out errors and the record that stages verify.
     """
     out: list[Check] = []
-    for el, res in verdict.get("crystals", {}).items():
+    for el, res in {**verdict.get("crystals", {}), **verdict.get("hot_frames", {})}.items():
         for row in res.get("checks", []):
             val = row.get("value")
             out.append(

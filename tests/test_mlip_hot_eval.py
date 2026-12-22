@@ -1,0 +1,140 @@
+"""High-temperature check: errors on held-out snapshots and their limits."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+from ase.build import bulk
+from ase.calculators.calculator import Calculator, all_changes
+from ase.calculators.emt import EMT
+from ase.calculators.singlepoint import SinglePointCalculator
+from ase.io import write
+from ase.units import GPa
+
+REPO = Path(__file__).resolve().parents[1]
+LIMITS = yaml.safe_load((REPO / "benchmarks/refractory_physics/gate.yaml").read_text())[
+    "hot_frames"
+]
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, REPO / "scripts/diagnostics" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _Shifted(Calculator):
+    """EMT with a constant extra pressure and force error."""
+
+    implemented_properties = ["energy", "forces", "stress"]
+
+    def __init__(self, dp_GPa=0.0, df=0.0):
+        super().__init__()
+        self.dp, self.df = dp_GPa, df
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        a = atoms.copy()
+        a.calc = EMT()
+        stress = a.get_stress()
+        stress[:3] -= self.dp * GPa
+        self.results = {
+            "energy": a.get_potential_energy() + 3.0,
+            "forces": a.get_forces() + self.df,
+            "stress": stress,
+        }
+
+
+def _frames(n=3, temperature=600.0):
+    out = []
+    for i in range(n):
+        a = bulk("Cu", "fcc", a=3.63, cubic=True).repeat((3, 3, 3))
+        a.symbols[:27] = "Au"
+        a.rattle(0.08, seed=i)
+        ref = a.copy()
+        ref.calc = EMT()
+        a.calc = SinglePointCalculator(
+            a, energy=ref.get_potential_energy(), forces=ref.get_forces(), stress=ref.get_stress()
+        )
+        a.info["temperature_K"] = temperature
+        out.append(a)
+    return out
+
+
+def _gate_rows(report):
+    g = _load("mlip_qualification_gate").hot_checks({"groups": report}, LIMITS)
+    return next(iter(g.values()))
+
+
+def test_an_exact_model_passes_whatever_its_energy_reference():
+    (row,) = _load("mlip_hot_eval").evaluate(_frames(), _Shifted(), md_steps=300).values()
+    assert row["composition"] == "Au1Cu3" and row["n_frames"] == 3
+    assert row["force_mae_eV_per_A"] == pytest.approx(0, abs=1e-9)
+    assert row["energy_mae_after_shift_eV_per_atom"] == pytest.approx(0, abs=1e-9)
+    assert row["md"]["stable"], row["md"]
+    assert _gate_rows({"g": row})["passed"]
+
+
+def test_pressure_error_gives_the_lattice_error():
+    hot = _load("mlip_hot_eval")
+    (row,) = hot.evaluate(_frames(), _Shifted(dp_GPa=3.0), md_steps=0).values()
+    assert row["pressure_error_GPa"] == pytest.approx(3.0)
+    assert 80 < row["bulk_modulus_GPa"] < 250
+    assert row["lattice_error_rel"] == pytest.approx(1.0 / row["bulk_modulus_GPa"])
+    assert _gate_rows({"g": row})["failed"] == ["pressure_error_GPa", "md_stable"]
+    row["lattice_error_rel"] = -0.006
+    assert "lattice_error_rel" in _gate_rows({"g": row})["failed"]
+
+
+@pytest.mark.parametrize(("df", "ok"), [(0.019, True), (0.021, False)])
+def test_force_limit_is_the_campaign_target(df, ok):
+    (row,) = _load("mlip_hot_eval").evaluate(_frames(1), _Shifted(df=df), md_steps=0).values()
+    assert ("force_mae_eV_per_A" not in _gate_rows({"g": row})["failed"]) is ok
+
+
+def test_unstable_md_is_reported():
+    hot = _load("mlip_hot_eval")
+    frame = _frames(1)[0]
+    assert not hot.md_stability(frame, _Shifted(dp_GPa=80.0), 600.0, steps=600, dt_fs=2.0, seed=0)[
+        "stable"
+    ]
+    melted = hot.md_stability(frame, EMT(), 6000.0, steps=1500, dt_fs=2.0, seed=0)
+    assert not melted["stable"]
+
+
+def test_compositions_in_the_training_data_are_refused(tmp_path):
+    frames, train = tmp_path / "hot.extxyz", tmp_path / "train.extxyz"
+    write(frames, _frames(1))
+    same = bulk("Cu", "fcc", a=3.6, cubic=True)
+    same.symbols[0] = "Au"
+    write(train, same)
+    argv = ["--mlip-config", "none.yaml", "--frames", str(frames), "--training-dataset", str(train)]
+    assert _load("mlip_hot_eval").main([*argv, "--out", str(tmp_path / "o.json")]) == 2
+
+
+def test_frames_without_a_temperature_are_refused():
+    frame = _frames(1)[0]
+    del frame.info["temperature_K"]
+    with pytest.raises(ValueError, match="temperature_K"):
+        _load("mlip_hot_eval").evaluate([frame], _Shifted(), md_steps=0)
+
+
+def test_hot_groups_enter_the_verdict_and_the_record():
+    from matsim_agents.backends.mlip.gate import from_verdict
+
+    gate = _load("mlip_qualification_gate")
+    (row,) = _load("mlip_hot_eval").evaluate(_frames(1), _Shifted(df=0.5), md_steps=0).values()
+    verdict = {"passed": True, "crystals": {}}
+    gate.add_hot_checks(verdict, {"groups": {"Au1Cu3@600K": row}}, {"hot_frames": LIMITS})
+    assert verdict["passed"] is False
+    json.dumps(verdict)
+    failed = {(c.name, c.element) for c in from_verdict(verdict) if not c.passed}
+    assert ("force_mae_eV_per_A", "Au1Cu3@600K") in failed
+    empty = {"passed": True, "crystals": {}}
+    gate.add_hot_checks(empty, {"groups": {}}, {"hot_frames": LIMITS})
+    assert empty["passed"] is False
