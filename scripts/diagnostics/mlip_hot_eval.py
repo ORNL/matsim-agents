@@ -177,7 +177,7 @@ def main(argv=None) -> int:
 
     from matsim_agents.backends.mlip.calculator import make_mlip_calculator
     from matsim_agents.backends.mlip.config import load_mlip_config
-    from matsim_agents.backends.mlip.gate import GateError, model_hash
+    from matsim_agents.backends.mlip.gate import report_model_sha256
     from matsim_agents.core.fileio import atomic_write_text
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -199,10 +199,7 @@ def main(argv=None) -> int:
         print(f"refused: compositions also in the training data: {leaked}", file=sys.stderr)
         return 2
     cfg = load_mlip_config(args.mlip_config)
-    try:
-        model_sha256 = model_hash(cfg)["model_sha256"]
-    except (ValueError, GateError):  # no local files; mlip_qualify.py refuses such a model
-        model_sha256 = None
+    model_sha256 = report_model_sha256(cfg)
     calc = make_mlip_calculator(cfg)
     groups = evaluate(frames, calc, md_steps=args.md_steps, dt_fs=args.dt_fs, seed=args.seed)
     report = {

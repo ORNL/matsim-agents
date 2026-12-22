@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -152,7 +153,7 @@ def test_hot_frames_do_not_replace_the_0K_evaluation(tmp_path, monkeypatch):
     assert not out.exists()
 
 
-def _qualify_inputs(tmp_path, monkeypatch, hot_model):
+def _qualify_inputs(tmp_path, monkeypatch, hot_model, physics_model=None):
     qualify = _load("mlip_qualify")
     monkeypatch.setattr(qualify, "load_mlip_config", lambda path: None)
     monkeypatch.setattr(qualify.gate, "model_hash", lambda cfg: {"model_sha256": "b" * 64})
@@ -160,7 +161,8 @@ def _qualify_inputs(tmp_path, monkeypatch, hot_model):
     hot, physics, out = (tmp_path / n for n in ("hot.json", "physics.json", "record.json"))
     groups = {"W1@1000K": {**row, "md": {"stable": True}}}
     hot.write_text(json.dumps({**hot_model, "groups": groups}))
-    physics.write_text(json.dumps({"crystals": {"W": {}}}))
+    physics_model = {"model_sha256": "b" * 64} if physics_model is None else physics_model
+    physics.write_text(json.dumps({**physics_model, "crystals": {"W": {}}}))
     argv = ["run", "--mlip-config", "x.yaml", "--physics", str(physics), "--hot-frames", str(hot)]
     return qualify.main([*argv, "--out", str(out)]), out
 
@@ -169,6 +171,42 @@ def _qualify_inputs(tmp_path, monkeypatch, hot_model):
 def test_a_hot_report_of_another_model_is_refused(tmp_path, monkeypatch, hot_model):
     code, out = _qualify_inputs(tmp_path, monkeypatch, hot_model)
     assert code == 2 and not out.exists()
+
+
+@pytest.mark.parametrize("physics_model", [{}, {"model_sha256": "a" * 64}])
+def test_hot_frames_need_a_physics_report_of_the_same_model(tmp_path, monkeypatch, physics_model):
+    hot_model = {"model_sha256": "b" * 64}
+    code, out = _qualify_inputs(tmp_path, monkeypatch, hot_model, physics_model)
+    assert code == 2 and not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("physics_model", "hot_model", "code"),
+    [("a", "a", 1), ("a", "b", 2), (None, None, 2), ("a", None, 2), (None, "a", 2)],
+)
+def test_the_standalone_gate_needs_matching_models(tmp_path, physics_model, hot_model, code):
+    physics, hot, out = (tmp_path / n for n in ("physics.json", "hot.json", "verdict.json"))
+    physics.write_text(json.dumps({"model_sha256": physics_model, "crystals": {"W": {}}}))
+    hot.write_text(json.dumps({"model_sha256": hot_model, "groups": {}}))
+    argv = ["--physics-eval", str(physics), "--hot-frames", str(hot), "--out", str(out)]
+    assert _load("mlip_qualification_gate").main(argv) == code
+    assert out.exists() is (code == 1)
+
+
+def test_the_physics_report_names_the_evaluated_model(tmp_path, monkeypatch):
+    from matsim_agents.backends.mlip import calculator, config, gate
+
+    ev = _load("mlip_physics_eval")
+    cfg = type("Cfg", (), {"model_identifier": lambda self: "m"})()
+    monkeypatch.setattr(config, "load_mlip_config", lambda path: cfg)
+    monkeypatch.setattr(calculator, "make_mlip_calculator", lambda cfg: _Shifted())
+    monkeypatch.setattr(gate, "model_hash", lambda cfg: {"model_sha256": "c" * 64})
+    monkeypatch.setattr(ev, "_evaluation_evidence", lambda *a: contextlib.nullcontext(tmp_path))
+    crystal = {"equilibrium": {}, "eos": {"B_EOS_GPa": 1.0}, "elastic": {}, "phonons": {}}
+    monkeypatch.setattr(ev, "evaluate", lambda *a: dict(crystal))
+    out = tmp_path / "physics.json"
+    assert ev.main(["--mlip-config", "x.yaml", "--crystal", "W:bcc:3.18", "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["model_sha256"] == "c" * 64
 
 
 def test_a_hot_report_of_the_same_model_enters_the_record(tmp_path, monkeypatch):

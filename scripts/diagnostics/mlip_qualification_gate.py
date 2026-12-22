@@ -27,7 +27,8 @@ linearity, QHA alpha at 300 K). The HydraGNN extensivity report, when given, mus
 ``gate.passed``.
 
 ``--hot-frames`` is the report of ``mlip_hot_eval.py`` (errors on held-out high-temperature DFT
-snapshots); its groups are checked against ``hot_frames`` in the thresholds.
+snapshots); its groups are checked against ``hot_frames`` in the thresholds. Both reports must
+record the same ``model_sha256``, else exit 2 without a verdict.
 
 Writes a verdict JSON with every check (value, limit, passed) and exits 1 when any fails.
 
@@ -264,7 +265,14 @@ def main(argv=None) -> int:
     ext = json.loads(args.extensivity.read_text()) if args.extensivity else None
     verdict = qualify(physics, thresholds, ext, args.element)
     if args.hot_frames:
-        add_hot_checks(verdict, json.loads(args.hot_frames.read_text()), thresholds)
+        hot = json.loads(args.hot_frames.read_text())
+        if not physics.get("model_sha256") or hot.get("model_sha256") != physics["model_sha256"]:
+            print(
+                "refused: --physics-eval and --hot-frames need the same model_sha256",
+                file=sys.stderr,
+            )
+            return 2
+        add_hot_checks(verdict, hot, thresholds)
     if args.reference_physics:
         ref_physics = json.loads(args.reference_physics.read_text())
         verdict["reference"] = compare_reference(verdict, ref_physics, thresholds, args.element)

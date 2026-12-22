@@ -65,15 +65,17 @@ def _run(args) -> int:
         return 1
     qual = _load_physics_gate()
     phys_thr = yaml.safe_load(args.physics_thresholds.read_text())
-    verdict = qual.qualify(json.loads(args.physics.read_text()), phys_thr, None, args.element)
+    physics = json.loads(args.physics.read_text())
+    verdict = qual.qualify(physics, phys_thr, None, args.element)
     if args.hot_frames:
         if not verdict["crystals"]:
             print(f"{args.physics}: no crystals; hot frames do not replace them", file=sys.stderr)
             return 2
         hot = json.loads(args.hot_frames.read_text())
-        if hot.get("model_sha256") != identity["model_sha256"]:
-            print(f"{args.hot_frames}: evaluated another model", file=sys.stderr)
-            return 2
+        for path, report in ((args.physics, physics), (args.hot_frames, hot)):
+            if report.get("model_sha256") != identity["model_sha256"]:
+                print(f"{path}: not an evaluation of this model", file=sys.stderr)
+                return 2
         qual.add_hot_checks(verdict, hot, phys_thr)
         if not verdict["hot_frames"]:
             print(f"{args.hot_frames}: no groups", file=sys.stderr)

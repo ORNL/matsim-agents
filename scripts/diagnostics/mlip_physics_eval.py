@@ -562,6 +562,7 @@ def main(argv=None) -> int:
 
     from matsim_agents.backends.mlip.calculator import make_mlip_calculator
     from matsim_agents.backends.mlip.config import load_mlip_config
+    from matsim_agents.backends.mlip.gate import report_model_sha256
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--mlip-config", required=True, type=Path)
@@ -597,6 +598,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     cfg = load_mlip_config(args.mlip_config)
+    model_sha256 = report_model_sha256(cfg)
     calc = make_mlip_calculator(cfg)
     if "stress" not in getattr(calc, "implemented_properties", ()):
         raise SystemExit("the MLIP does not implement stress")
@@ -608,6 +610,7 @@ def main(argv=None) -> int:
     references = {str(p): yaml.safe_load(p.read_text()) or {} for p in args.reference or []}
     report = {
         "mlip_config": str(args.mlip_config),
+        "model_sha256": model_sha256,
         "settings": vars(args)
         | {
             "mlip_config": str(args.mlip_config),

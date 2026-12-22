@@ -78,6 +78,14 @@ def model_hash(cfg: Any) -> dict[str, Any]:
     }
 
 
+def report_model_sha256(cfg: Any) -> str | None:
+    """``model_sha256`` for an evaluation report; None when the model has no local files to hash."""
+    try:
+        return model_hash(cfg)["model_sha256"]
+    except (ValueError, GateError):
+        return None
+
+
 def from_verdict(verdict: dict) -> list[Check]:
     """Checks from the verdict of ``scripts/diagnostics/mlip_qualification_gate.py``.
 
