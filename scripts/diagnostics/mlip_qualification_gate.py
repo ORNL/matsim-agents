@@ -12,7 +12,7 @@
 """Pass/fail qualification of an MLIP from its physics evaluation against PBE.
 
     python scripts/diagnostics/mlip_qualification_gate.py --physics-eval physics-eval.json \
-        [--extensivity extensivity-gate.json] \
+        [--extensivity extensivity-gate.json] [--hot-frames hot-eval.json] \
         [--thresholds benchmarks/refractory_physics/gate.yaml] \
         [--reference-physics base-physics-eval.json] \
         [--element W --element Ta] --out qualification.json
@@ -25,6 +25,10 @@ missing crystal fails. Per crystal it checks the reference errors (``tolerances`
 stress, E(V) fit, B_Voigt vs B_EOS, elastic stability and convergence, phonon stability and
 linearity, QHA alpha at 300 K). The HydraGNN extensivity report, when given, must have
 ``gate.passed``.
+
+``--hot-frames`` is the report of ``mlip_hot_eval.py`` (errors on held-out high-temperature DFT
+snapshots); its groups are checked against ``hot_frames`` in the thresholds. Both reports must
+record the same ``model_sha256``, else exit 2 without a verdict.
 
 Writes a verdict JSON with every check (value, limit, passed) and exits 1 when any fails.
 
@@ -145,6 +149,36 @@ def _internal_checks(res: dict, c: dict) -> list[dict]:
     return out
 
 
+def hot_checks(report: dict, limits: dict) -> dict:
+    """Per composition and temperature: the ``mlip_hot_eval.py`` errors against ``limits``."""
+    out = {}
+    for name, g in report.get("groups", {}).items():
+        rows = []
+        for key, lim_key in (
+            ("force_mae_eV_per_A", "max_force_mae_eV_per_A"),
+            ("pressure_error_GPa", "max_pressure_error_GPa"),
+            ("lattice_error_rel", "max_lattice_error_rel"),
+        ):
+            v, lim = g.get(key), limits[lim_key]
+            rows.append(_check(key, v, lim, v is not None and abs(v) <= lim))
+        md = g.get("md", {})
+        rows.append(
+            _check("md_stable", md.get("stable"), True, md.get("stable") is True, md.get("reason"))
+        )
+        out[name] = {
+            "passed": all(r["passed"] for r in rows),
+            "failed": [r["check"] for r in rows if not r["passed"]],
+            "checks": rows,
+        }
+    return out
+
+
+def add_hot_checks(verdict: dict, report: dict, thresholds: dict) -> None:
+    verdict["hot_frames"] = hot_checks(report, thresholds["hot_frames"])
+    ok = [g["passed"] for g in verdict["hot_frames"].values()]
+    verdict["passed"] = verdict["passed"] and bool(ok) and all(ok)
+
+
 def qualify(physics: dict, thresholds: dict, extensivity: dict | None, elements=None) -> dict:
     tolerances = thresholds.get("tolerances", {})
     required = thresholds.get("required", [])
@@ -219,6 +253,7 @@ def main(argv=None) -> int:
     ap.add_argument("--extensivity", type=Path, default=None)
     ap.add_argument("--thresholds", type=Path, default=DEFAULT_THRESHOLDS)
     ap.add_argument("--reference-physics", type=Path, default=None)
+    ap.add_argument("--hot-frames", type=Path, default=None, help="mlip_hot_eval.py report")
     ap.add_argument(
         "--element", action="append", default=None, help="required crystal (repeatable)"
     )
@@ -229,6 +264,15 @@ def main(argv=None) -> int:
     physics = json.loads(args.physics_eval.read_text())
     ext = json.loads(args.extensivity.read_text()) if args.extensivity else None
     verdict = qualify(physics, thresholds, ext, args.element)
+    if args.hot_frames:
+        hot = json.loads(args.hot_frames.read_text())
+        if not physics.get("model_sha256") or hot.get("model_sha256") != physics["model_sha256"]:
+            print(
+                "refused: --physics-eval and --hot-frames need the same model_sha256",
+                file=sys.stderr,
+            )
+            return 2
+        add_hot_checks(verdict, hot, thresholds)
     if args.reference_physics:
         ref_physics = json.loads(args.reference_physics.read_text())
         verdict["reference"] = compare_reference(verdict, ref_physics, thresholds, args.element)
@@ -237,6 +281,7 @@ def main(argv=None) -> int:
         "extensivity": str(args.extensivity) if args.extensivity else None,
         "thresholds": str(args.thresholds),
         "reference_physics": str(args.reference_physics) if args.reference_physics else None,
+        "hot_frames": str(args.hot_frames) if args.hot_frames else None,
         "mlip_config": physics.get("mlip_config"),
     }
     atomic_write_text(args.out, json.dumps(verdict, indent=2) + "\n")
@@ -250,6 +295,8 @@ def main(argv=None) -> int:
             print(f"  regression: {t['regression']}; shared with reference: {t['shared']}")
     if "extensivity" in verdict:
         print(f"extensivity: {'PASS' if verdict['extensivity']['passed'] else 'FAIL'}")
+    for name, g in verdict.get("hot_frames", {}).items():
+        print(f"{name}: {'PASS' if g['passed'] else 'FAIL ' + ', '.join(g['failed'])}")
     print("QUALIFIED" if verdict["passed"] else "NOT QUALIFIED")
     return 0 if verdict["passed"] else 1
 

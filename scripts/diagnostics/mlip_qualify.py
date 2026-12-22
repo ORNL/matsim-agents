@@ -65,10 +65,26 @@ def _run(args) -> int:
         return 1
     qual = _load_physics_gate()
     phys_thr = yaml.safe_load(args.physics_thresholds.read_text())
-    verdict = qual.qualify(json.loads(args.physics.read_text()), phys_thr, None, args.element)
+    physics = json.loads(args.physics.read_text())
+    verdict = qual.qualify(physics, phys_thr, None, args.element)
+    if args.hot_frames:
+        if not verdict["crystals"]:
+            print(f"{args.physics}: no crystals; hot frames do not replace them", file=sys.stderr)
+            return 2
+        hot = json.loads(args.hot_frames.read_text())
+        for path, report in ((args.physics, physics), (args.hot_frames, hot)):
+            if report.get("model_sha256") != identity["model_sha256"]:
+                print(f"{path}: not an evaluation of this model", file=sys.stderr)
+                return 2
+        qual.add_hot_checks(verdict, hot, phys_thr)
+        if not verdict["hot_frames"]:
+            print(f"{args.hot_frames}: no groups", file=sys.stderr)
+            return 2
     checks = gate.from_verdict(verdict)
     thresholds = {**thresholds, "physics": phys_thr}
     sources = {"physics": str(args.physics)}
+    if args.hot_frames:
+        sources["hot_frames"] = str(args.hot_frames)
     for spec in args.extensivity:
         path, _, element = spec.rpartition(":")
         if not path or not element:
@@ -117,6 +133,7 @@ def main(argv=None) -> int:
     r.add_argument("--thresholds", type=Path, default=DEFAULT_THRESHOLDS)
     r.add_argument("--physics-thresholds", type=Path, default=PHYSICS_THRESHOLDS)
     r.add_argument("--reference-physics", type=Path, default=None, help="base-model eval")
+    r.add_argument("--hot-frames", type=Path, default=None, help="mlip_hot_eval.py report")
     r.add_argument("--element", action="append", default=None, help="required crystal")
     r.add_argument("--out", required=True, type=Path)
     v = sub.add_parser("verify")
