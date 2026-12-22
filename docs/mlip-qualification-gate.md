@@ -11,7 +11,9 @@ handling) are those of `mlip_qualification_gate.py` and `benchmarks/refractory_p
 held-out energy/force errors (`gate_thresholds.yaml`, `hydragnn_extensivity_gate.py
 --test-split`), and writes a record (`qualification.json`) holding every check and the SHA-256 of
 the model files plus identifier. `mlip_qualify.py verify` (or `gate.verify_record`) exits 1 unless
-the record passed for exactly that model; a missing reference, element or report is a failure. A
+the record passed for exactly that model; a missing reference, element or report is a failure.
+Every report records the `model_sha256` it evaluated, and `run` refuses one made for another model
+or other settings: pass the same `--mlip-config` to each evaluation. A
 model whose checkpoint is chosen at load time cannot be recorded.
 
 ## DFT validation sets (not training data)

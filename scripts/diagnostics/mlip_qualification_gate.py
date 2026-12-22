@@ -24,7 +24,8 @@ missing crystal fails. Per crystal it checks the reference errors (``tolerances`
 ``required`` properties failing when absent) and the internal checks (relaxation, residual
 stress, E(V) fit, B_Voigt vs B_EOS, elastic stability and convergence, phonon stability and
 linearity, QHA alpha at 300 K). The HydraGNN extensivity report, when given, must have
-``gate.passed``.
+``gate.passed`` and the ``model_sha256`` of the physics evaluation (both may lack one, for a model
+that cannot be hashed; ``mlip_qualify.py`` refuses such a model).
 
 ``--hot-frames`` is the report of ``mlip_hot_eval.py`` (errors on held-out high-temperature DFT
 snapshots); its groups are checked against ``hot_frames`` in the thresholds. Both reports must
@@ -263,6 +264,9 @@ def main(argv=None) -> int:
     thresholds = yaml.safe_load(args.thresholds.read_text())
     physics = json.loads(args.physics_eval.read_text())
     ext = json.loads(args.extensivity.read_text()) if args.extensivity else None
+    if ext is not None and ext.get("model_sha256") != physics.get("model_sha256"):
+        print("refused: --physics-eval and --extensivity differ in model_sha256", file=sys.stderr)
+        return 2
     verdict = qualify(physics, thresholds, ext, args.element)
     if args.hot_frames:
         hot = json.loads(args.hot_frames.read_text())

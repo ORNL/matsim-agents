@@ -72,17 +72,17 @@ echo "init ${INIT}  variants '${VARIANTS}'  epochs ${EPOCHS} lr ${LR}  eval_init
 evaluate() {  # evaluate NAME LOGDIR: extensivity gate + subset test split, then the physics eval
   local name=$1 model=$2 dest=${OUT}/eval-$1
   mkdir -p "${dest}"
+  printf 'mlip:\n  backend: hydragnn\n  logdir: %s\n  device: cpu\n  precision: fp64\n  max_neighbours: %s\n' \
+    "${model}" "${MAX_NEIGHBOURS}" > "${dest}/mlip-eval.yaml"
   if [[ -n "${GATE}" ]]; then
     local gel glat ga gmag
     IFS=: read -r gel glat ga gmag <<< "${GATE}"
     srun -N 1 -n 1 -c 8 --gpus=0 --exact \
-      "${PY}" scripts/diagnostics/hydragnn_extensivity_gate.py --logdir "${model}" \
+      "${PY}" scripts/diagnostics/hydragnn_extensivity_gate.py --mlip-config "${dest}/mlip-eval.yaml" \
         --element "${gel}" --lattice "${glat}" --a "${ga}" ${gmag:+--magnetic "${gmag}"} \
         --test-split "${SUBSET}/testset.extxyz" --out "${dest}/extensivity-gate.json" \
         > "${dest}/gate.log" 2>&1 || return 1
   fi
-  printf 'mlip:\n  backend: hydragnn\n  logdir: %s\n  device: cpu\n  precision: fp64\n  max_neighbours: %s\n' \
-    "${model}" "${MAX_NEIGHBOURS}" > "${dest}/mlip-eval.yaml"
   local cargs=() ref=()
   for c in ${CRYSTALS}; do cargs+=(--crystal "${c}"); done
   [[ -n "${REFERENCE}" ]] && ref=(--reference "${REFERENCE}")
