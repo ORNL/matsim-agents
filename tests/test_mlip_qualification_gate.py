@@ -149,6 +149,20 @@ def test_reference_model_labels_failures_without_changing_the_verdict():
     assert ref["triage"]["Ta"]["unknown"] == ["a_A"]
 
 
+def test_a_check_only_one_model_evaluated_is_neither_a_regression_nor_fixed():
+    gate = _gate()
+    off = _crystal(**{"alpha_L_300K_1e-6_per_K": _ref(15.0, 4.9)})
+    skipped = _crystal()
+    del skipped["vs_reference"]["alpha_L_300K_1e-6_per_K"]
+    verdict = gate.qualify({"crystals": {"W": off}}, _limits(), None)
+    (check,) = verdict["crystals"]["W"]["failed"]
+    triage = gate.compare_reference(verdict, {"crystals": {"W": skipped}}, _limits())["triage"]
+    assert triage["W"] == {"regression": [], "shared": [], "unknown": [check], "fixed": []}
+    verdict = gate.qualify({"crystals": {"W": skipped}}, _limits(), None)
+    triage = gate.compare_reference(verdict, {"crystals": {"W": off}}, _limits())["triage"]
+    assert triage["W"]["fixed"] == []
+
+
 def test_cli_records_the_reference_triage(tmp_path):
     gate = _gate()
     model, base = tmp_path / "m.json", tmp_path / "b.json"

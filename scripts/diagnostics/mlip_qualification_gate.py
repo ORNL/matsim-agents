@@ -177,10 +177,9 @@ def qualify(physics: dict, thresholds: dict, extensivity: dict | None, elements=
     return verdict
 
 
-def _failed(crystal: dict) -> list[str]:
-    if "failed" in crystal:
-        return list(crystal["failed"])
-    return [r["check"] for r in crystal.get("checks", []) if not r["passed"]]
+def _evaluated(crystal: dict) -> tuple[list[str], set[str]]:
+    rows = crystal.get("checks", [])
+    return [r["check"] for r in rows if not r["passed"]], {r["check"] for r in rows if r["passed"]}
 
 
 def triage(verdict: dict, reference: dict) -> dict:
@@ -188,17 +187,15 @@ def triage(verdict: dict, reference: dict) -> dict:
     out = {}
     ref_crystals = reference.get("crystals", {})
     for sym, crystal in verdict["crystals"].items():
-        failed = _failed(crystal)
+        failed, passed = _evaluated(crystal)
         ref = ref_crystals.get(sym)
-        if ref is None or "failed" not in ref:
-            out[sym] = {"regression": [], "shared": [], "unknown": failed, "fixed": []}
-            continue
-        ref_failed = set(ref["failed"])
+        # A crystal missing from the reference eval has only the synthetic "present" check.
+        ref_failed, ref_passed = _evaluated(ref) if ref and "failed" in ref else ([], set())
         out[sym] = {
-            "regression": [c for c in failed if c not in ref_failed],
+            "regression": [c for c in failed if c in ref_passed],
             "shared": [c for c in failed if c in ref_failed],
-            "unknown": [],
-            "fixed": sorted(ref_failed - set(failed)),
+            "unknown": [c for c in failed if c not in ref_passed and c not in ref_failed],
+            "fixed": [c for c in ref_failed if c in passed],
         }
     return out
 
