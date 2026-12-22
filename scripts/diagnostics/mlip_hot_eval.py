@@ -58,7 +58,7 @@ def composition(atoms) -> str:
 
 
 def pressure_GPa(atoms) -> float:
-    return float(-np.mean(atoms.get_stress(voigt=True)[:3]) / units.GPa)
+    return float(-np.mean(atoms.get_stress(voigt=True, apply_constraint=False)[:3]) / units.GPa)
 
 
 def bulk_modulus_GPa(atoms, calc) -> float:
@@ -79,6 +79,7 @@ def md_stability(atoms, calc, temperature_K: float, *, steps: int, dt_fs: float,
     if not (np.isfinite(dt_fs) and dt_fs > 0):
         raise ValueError(f"dt_fs must be positive and finite, got {dt_fs}")
     a = atoms.copy()
+    a.set_constraint()  # fixed atoms could not leave their sites
     a.calc = calc
     MaxwellBoltzmannDistribution(a, temperature_K=temperature_K, rng=np.random.default_rng(seed))
     Stationary(a)
@@ -145,8 +146,10 @@ def evaluate(frames, calc, *, md_steps: int = 5000, dt_fs: float = 2.0, seed: in
         force, dp, bulk, de = [], [], [], []
         for f in members:
             probe = evaluation_probe(f)
+            probe.set_constraint()
             probe.calc = calc
-            force.append(float(np.abs(probe.get_forces() - f.get_forces()).mean()))
+            reference = f.get_forces(apply_constraint=False)
+            force.append(float(np.abs(probe.get_forces() - reference).mean()))
             dp.append(pressure_GPa(probe) - pressure_GPa(f))
             bulk.append(bulk_modulus_GPa(probe, calc))
             de.append((probe.get_potential_energy() - f.get_potential_energy()) / len(f))
@@ -159,7 +162,7 @@ def evaluate(frames, calc, *, md_steps: int = 5000, dt_fs: float = 2.0, seed: in
             "force_mae_max_frame_eV_per_A": float(np.max(force)),
             "pressure_error_GPa": float(np.mean(dp)),
             "bulk_modulus_GPa": b,
-            "lattice_error_rel": float(np.mean(dp) / (3 * b)) if b > 0 else None,
+            "lattice_error_rel": float(np.mean(dp) / (3 * b)) if 0 < b < np.inf else None,
             "energy_mae_after_shift_eV_per_atom": float(np.abs(np.array(de) - np.mean(de)).mean()),
         }
         if md_steps:
@@ -174,6 +177,7 @@ def main(argv=None) -> int:
 
     from matsim_agents.backends.mlip.calculator import make_mlip_calculator
     from matsim_agents.backends.mlip.config import load_mlip_config
+    from matsim_agents.backends.mlip.gate import GateError, model_hash
     from matsim_agents.core.fileio import atomic_write_text
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -194,10 +198,16 @@ def main(argv=None) -> int:
     if leaked:
         print(f"refused: compositions also in the training data: {leaked}", file=sys.stderr)
         return 2
-    calc = make_mlip_calculator(load_mlip_config(args.mlip_config))
+    cfg = load_mlip_config(args.mlip_config)
+    try:
+        model_sha256 = model_hash(cfg)["model_sha256"]
+    except (ValueError, GateError):  # no local files; mlip_qualify.py refuses such a model
+        model_sha256 = None
+    calc = make_mlip_calculator(cfg)
     groups = evaluate(frames, calc, md_steps=args.md_steps, dt_fs=args.dt_fs, seed=args.seed)
     report = {
         "mlip_config": str(args.mlip_config),
+        "model_sha256": model_sha256,
         "frames": str(args.frames),
         "training_datasets": [str(p) for p in args.training_dataset],
         "groups": groups,

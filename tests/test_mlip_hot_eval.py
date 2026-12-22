@@ -12,6 +12,7 @@ from ase.build import bulk
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.emt import EMT
 from ase.calculators.singlepoint import SinglePointCalculator
+from ase.constraints import FixAtoms
 from ase.io import write
 from ase.units import GPa
 
@@ -149,6 +150,67 @@ def test_hot_frames_do_not_replace_the_0K_evaluation(tmp_path, monkeypatch):
     argv = ["run", "--mlip-config", "x.yaml", "--physics", str(physics), "--hot-frames", str(hot)]
     assert qualify.main([*argv, "--out", str(out)]) == 2
     assert not out.exists()
+
+
+def _qualify_inputs(tmp_path, monkeypatch, hot_model):
+    qualify = _load("mlip_qualify")
+    monkeypatch.setattr(qualify, "load_mlip_config", lambda path: None)
+    monkeypatch.setattr(qualify.gate, "model_hash", lambda cfg: {"model_sha256": "b" * 64})
+    row = {"force_mae_eV_per_A": 0.0, "pressure_error_GPa": 0.0, "lattice_error_rel": 0.0}
+    hot, physics, out = (tmp_path / n for n in ("hot.json", "physics.json", "record.json"))
+    groups = {"W1@1000K": {**row, "md": {"stable": True}}}
+    hot.write_text(json.dumps({**hot_model, "groups": groups}))
+    physics.write_text(json.dumps({"crystals": {"W": {}}}))
+    argv = ["run", "--mlip-config", "x.yaml", "--physics", str(physics), "--hot-frames", str(hot)]
+    return qualify.main([*argv, "--out", str(out)]), out
+
+
+@pytest.mark.parametrize("hot_model", [{}, {"model_sha256": None}, {"model_sha256": "a" * 64}])
+def test_a_hot_report_of_another_model_is_refused(tmp_path, monkeypatch, hot_model):
+    code, out = _qualify_inputs(tmp_path, monkeypatch, hot_model)
+    assert code == 2 and not out.exists()
+
+
+def test_a_hot_report_of_the_same_model_enters_the_record(tmp_path, monkeypatch):
+    code, out = _qualify_inputs(tmp_path, monkeypatch, {"model_sha256": "b" * 64})
+    record = json.loads(out.read_text())
+    assert code == 1  # the empty 0 K evaluation fails
+    hot = [c for c in record["checks"] if c["element"] == "W1@1000K"]
+    assert len(hot) == 4 and all(c["passed"] for c in hot)
+
+
+def test_the_report_names_the_evaluated_model(tmp_path, monkeypatch):
+    from matsim_agents.backends.mlip import calculator, config, gate
+
+    monkeypatch.setattr(config, "load_mlip_config", lambda path: "cfg")
+    monkeypatch.setattr(calculator, "make_mlip_calculator", lambda cfg: _Shifted())
+    monkeypatch.setattr(gate, "model_hash", lambda cfg: {"model_sha256": "c" * 64})
+    frames, train, out = (tmp_path / n for n in ("hot.extxyz", "train.extxyz", "o.json"))
+    write(frames, _frames(1))
+    write(train, bulk("Cu", "fcc", a=3.6))
+    argv = ["--mlip-config", "x.yaml", "--frames", str(frames), "--training-dataset", str(train)]
+    assert _load("mlip_hot_eval").main([*argv, "--md-steps", "0", "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["model_sha256"] == "c" * 64
+
+
+def test_errors_on_constrained_atoms_count():
+    frames = _frames(1)
+    frames[0].set_constraint(FixAtoms(indices=range(len(frames[0]))))
+    hot = _load("mlip_hot_eval")
+    (row,) = hot.evaluate(frames, _Shifted(df=0.05), md_steps=0).values()
+    assert row["force_mae_eV_per_A"] == pytest.approx(0.05)
+    assert len(frames[0].constraints) == 1
+    melted = hot.md_stability(frames[0], EMT(), 6000.0, steps=1500, dt_fs=2.0, seed=0)
+    assert not melted["stable"]
+
+
+@pytest.mark.parametrize("modulus", [float("inf"), float("nan"), 0.0, -5.0])
+def test_an_invalid_bulk_modulus_fails_the_lattice_check(monkeypatch, modulus):
+    hot = _load("mlip_hot_eval")
+    monkeypatch.setattr(hot, "bulk_modulus_GPa", lambda atoms, calc: modulus)
+    (row,) = hot.evaluate(_frames(1), _Shifted(), md_steps=0).values()
+    assert row["lattice_error_rel"] is None
+    assert "lattice_error_rel" in _gate_rows({"g": row})["failed"]
 
 
 def test_compositions_in_the_training_data_are_refused(tmp_path):
