@@ -80,6 +80,10 @@ def _run(args) -> int:
     for el in missing:
         checks.append(gate.Check("extensivity report supplied", el, None, "present", False))
     record = gate.build_record(checks, identity, thresholds, sources)
+    if args.reference_physics:
+        ref = json.loads(args.reference_physics.read_text())
+        record["reference"] = qual.compare_reference(verdict, ref, phys_thr, args.element)
+        record["inputs"]["reference_physics"] = str(args.reference_physics)
     gate.write_record(record, args.out)
     v = record["verdict"]
     for c in checks:
@@ -112,6 +116,7 @@ def main(argv=None) -> int:
     r.add_argument("--extensivity", nargs="+", default=[], metavar="FILE:ELEMENT")
     r.add_argument("--thresholds", type=Path, default=DEFAULT_THRESHOLDS)
     r.add_argument("--physics-thresholds", type=Path, default=PHYSICS_THRESHOLDS)
+    r.add_argument("--reference-physics", type=Path, default=None, help="base-model eval")
     r.add_argument("--element", action="append", default=None, help="required crystal")
     r.add_argument("--out", required=True, type=Path)
     v = sub.add_parser("verify")

@@ -130,6 +130,53 @@ def test_cli_writes_the_verdict_and_exits_nonzero_on_failure(tmp_path):
     assert v["passed"] is False and v["inputs"]["thresholds"].endswith("gate.yaml")
 
 
+def test_reference_model_labels_failures_without_changing_the_verdict():
+    gate = _gate()
+    model = _crystal(a_A=_ref(3.3, 3.184))
+    model["phonons"].update(min_mesh_THz=-1.0, dynamically_stable=False)
+    base = _crystal()
+    base["phonons"].update(min_mesh_THz=-2.0, dynamically_stable=False)
+    physics = {"crystals": {"W": model, "Ta": _crystal(a_A=_ref(3.5, 3.3))}}
+    verdict = gate.qualify(physics, _limits(), None)
+    ref = gate.compare_reference(verdict, {"crystals": {"W": base}}, _limits())
+    assert not verdict["passed"] and ref["passed"] is False
+    assert ref["triage"]["W"] == {
+        "regression": ["a_A"],
+        "shared": ["dynamically_stable"],
+        "unknown": [],
+        "fixed": [],
+    }
+    assert ref["triage"]["Ta"]["unknown"] == ["a_A"]
+
+
+def test_a_check_only_one_model_evaluated_is_neither_a_regression_nor_fixed():
+    gate = _gate()
+    off = _crystal(**{"alpha_L_300K_1e-6_per_K": _ref(15.0, 4.9)})
+    skipped = _crystal()
+    del skipped["vs_reference"]["alpha_L_300K_1e-6_per_K"]
+    verdict = gate.qualify({"crystals": {"W": off}}, _limits(), None)
+    (check,) = verdict["crystals"]["W"]["failed"]
+    triage = gate.compare_reference(verdict, {"crystals": {"W": skipped}}, _limits())["triage"]
+    assert triage["W"] == {"regression": [], "shared": [], "unknown": [check], "fixed": []}
+    verdict = gate.qualify({"crystals": {"W": skipped}}, _limits(), None)
+    triage = gate.compare_reference(verdict, {"crystals": {"W": off}}, _limits())["triage"]
+    assert triage["W"]["fixed"] == []
+
+
+def test_cli_records_the_reference_triage(tmp_path):
+    gate = _gate()
+    model, base = tmp_path / "m.json", tmp_path / "b.json"
+    model.write_text(json.dumps({"crystals": {"W": _crystal(a_A=_ref(3.3, 3.184))}}))
+    base.write_text(json.dumps({"crystals": {"W": _crystal()}}))
+    out = tmp_path / "v.json"
+    argv = ["--physics-eval", str(model), "--reference-physics", str(base), "--out", str(out)]
+    assert gate.main(argv) == 1
+    v = json.loads(out.read_text())
+    assert v["reference"]["passed"] is True
+    assert v["reference"]["triage"]["W"]["regression"] == ["a_A"]
+    assert v["inputs"]["reference_physics"] == str(base)
+
+
 def test_magnetic_gate_keeps_the_limits_and_gates_cr_b_and_cij():
     plain = _limits()
     magnetic = yaml.safe_load((GATE_YAML.parent / "gate-magnetic.yaml").read_text())
