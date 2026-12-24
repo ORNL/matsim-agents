@@ -19,7 +19,9 @@ for example active-learning labels. A composition that also occurs in a ``--trai
 refused: the test holds out whole compositions, not frames.
 
 Per composition and temperature:
-- force error: the mean over frames of the per-frame mean absolute force-component error;
+- force error: the mean over frames of the per-frame mean absolute force-component error, also
+  relative to the mean absolute DFT force component of the same frames (the gated value: thermal
+  forces grow with temperature);
 - pressure error: the mean of P(model) - P(DFT) on the same snapshots;
 - lattice-constant error at temperature: pressure error / (3 B), with B the model's bulk modulus on
   those snapshots. It estimates how far the model's zero-pressure lattice is from the DFT one
@@ -143,23 +145,27 @@ def evaluate(frames, calc, *, md_steps: int = 5000, dt_fs: float = 2.0, seed: in
         groups[composition(f), float(f.info["temperature_K"])].append(f)
     out = {}
     for (comp, t), members in sorted(groups.items()):
-        force, dp, bulk, de = [], [], [], []
+        force, scale, dp, bulk, de = [], [], [], [], []
         for f in members:
             probe = evaluation_probe(f)
             probe.set_constraint()
             probe.calc = calc
             reference = f.get_forces(apply_constraint=False)
             force.append(float(np.abs(probe.get_forces() - reference).mean()))
+            scale.append(float(np.abs(reference).mean()))
             dp.append(pressure_GPa(probe) - pressure_GPa(f))
             bulk.append(bulk_modulus_GPa(probe, calc))
             de.append((probe.get_potential_energy() - f.get_potential_energy()) / len(f))
         b = float(np.mean(bulk))
+        mean_force = float(np.mean(scale))
         row = {
             "composition": comp,
             "temperature_K": t,
             "n_frames": len(members),
             "force_mae_eV_per_A": float(np.mean(force)),
             "force_mae_max_frame_eV_per_A": float(np.max(force)),
+            "dft_mean_abs_force_eV_per_A": mean_force,
+            "force_error_rel": float(np.mean(force)) / mean_force if mean_force > 0 else None,
             "pressure_error_GPa": float(np.mean(dp)),
             "bulk_modulus_GPa": b,
             "lattice_error_rel": float(np.mean(dp) / (3 * b)) if 0 < b < np.inf else None,
@@ -211,9 +217,10 @@ def main(argv=None) -> int:
     }
     atomic_write_text(args.out, json.dumps(report, indent=2) + "\n")
     for name, r in groups.items():
-        lattice = r["lattice_error_rel"]
+        lattice, rel = r["lattice_error_rel"], r["force_error_rel"]
         print(
-            f"{name}: force MAE {r['force_mae_eV_per_A']:.3f} eV/A, pressure error "
+            f"{name}: force MAE {r['force_mae_eV_per_A']:.3f} eV/A "
+            f"({'n/a' if rel is None else format(rel, '.1%')} of the DFT force), pressure error "
             f"{r['pressure_error_GPa']:+.2f} GPa, lattice error "
             f"{'n/a' if lattice is None else format(lattice, '+.2%')}, "
             f"MD {r.get('md', {}).get('stable')}"

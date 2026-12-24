@@ -156,7 +156,7 @@ def hot_checks(report: dict, limits: dict) -> dict:
     for name, g in report.get("groups", {}).items():
         rows = []
         for key, lim_key in (
-            ("force_mae_eV_per_A", "max_force_mae_eV_per_A"),
+            ("force_error_rel", "max_force_error_rel"),
             ("pressure_error_GPa", "max_pressure_error_GPa"),
             ("lattice_error_rel", "max_lattice_error_rel"),
         ):
