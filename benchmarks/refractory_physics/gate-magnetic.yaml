@@ -50,9 +50,10 @@ checks:
   extensivity_passed: true            # HydraGNN only; skipped when no extensivity report is given
 
 # Errors on held-out high-temperature DFT snapshots, per composition and temperature
-# (mlip_hot_eval.py; applied when --hot-frames is given). Force: the campaign's accuracy target.
+# (mlip_hot_eval.py; applied when --hot-frames is given). Force: mean absolute error over the
+# mean absolute DFT force component of the same frames.
 hot_frames:
-  max_force_mae_eV_per_A: 0.02
+  max_force_error_rel: 0.10
   max_pressure_error_GPa: 1.0
   max_lattice_error_rel: 0.005
 

@@ -52,12 +52,12 @@ class _Shifted(Calculator):
         }
 
 
-def _frames(n=3, temperature=600.0):
+def _frames(n=3, temperature=600.0, rattle=0.08):
     out = []
     for i in range(n):
         a = bulk("Cu", "fcc", a=3.63, cubic=True).repeat((3, 3, 3))
         a.symbols[:27] = "Au"
-        a.rattle(0.08, seed=i)
+        a.rattle(rattle, seed=i)
         ref = a.copy()
         ref.calc = EMT()
         a.calc = SinglePointCalculator(
@@ -93,10 +93,26 @@ def test_pressure_error_gives_the_lattice_error():
     assert "lattice_error_rel" in _gate_rows({"g": row})["failed"]
 
 
-@pytest.mark.parametrize(("df", "ok"), [(0.019, True), (0.021, False)])
-def test_force_limit_is_the_campaign_target(df, ok):
-    (row,) = _load("mlip_hot_eval").evaluate(_frames(1), _Shifted(df=df), md_steps=0).values()
-    assert ("force_mae_eV_per_A" not in _gate_rows({"g": row})["failed"]) is ok
+@pytest.mark.parametrize(("rel", "ok"), [(0.099, True), (0.101, False)])
+@pytest.mark.parametrize("size", [1.0, 0.1])
+def test_force_limit_scales_with_the_dft_forces(rel, ok, size):
+    frames = _frames(1)
+    frames[0].positions += (size - 1) * (frames[0].positions - _frames(1, rattle=0)[0].positions)
+    ref = frames[0].copy()
+    ref.calc = EMT()
+    forces = ref.get_forces()
+    frames[0].calc = SinglePointCalculator(
+        frames[0], energy=ref.get_potential_energy(), forces=forces, stress=ref.get_stress()
+    )
+    df = rel * abs(forces).mean()
+    (row,) = _load("mlip_hot_eval").evaluate(frames, _Shifted(df=df), md_steps=0).values()
+    assert row["force_error_rel"] == pytest.approx(rel)
+    assert ("force_error_rel" not in _gate_rows({"g": row})["failed"]) is ok
+
+
+def test_a_report_without_the_relative_force_error_fails():
+    row = {"force_mae_eV_per_A": 0.0, "pressure_error_GPa": 0.0, "lattice_error_rel": 0.0}
+    assert _gate_rows({"g": {**row, "md": {"stable": True}}})["failed"] == ["force_error_rel"]
 
 
 def test_unstable_md_is_reported():
@@ -144,7 +160,7 @@ def test_hot_frames_do_not_replace_the_0K_evaluation(tmp_path, monkeypatch):
     qualify = _load("mlip_qualify")
     monkeypatch.setattr(qualify, "load_mlip_config", lambda path: None)
     monkeypatch.setattr(qualify.gate, "model_hash", lambda cfg: {"model_sha256": "0" * 64})
-    row = {"force_mae_eV_per_A": 0.0, "pressure_error_GPa": 0.0, "lattice_error_rel": 0.0}
+    row = {"force_error_rel": 0.0, "pressure_error_GPa": 0.0, "lattice_error_rel": 0.0}
     hot, physics, out = (tmp_path / n for n in ("hot.json", "physics.json", "record.json"))
     model = {"model_sha256": "0" * 64}
     hot.write_text(json.dumps({**model, "groups": {"W1@1000K": {**row, "md": {"stable": True}}}}))
@@ -158,7 +174,7 @@ def _qualify_inputs(tmp_path, monkeypatch, hot_model, physics_model=None):
     qualify = _load("mlip_qualify")
     monkeypatch.setattr(qualify, "load_mlip_config", lambda path: None)
     monkeypatch.setattr(qualify.gate, "model_hash", lambda cfg: {"model_sha256": "b" * 64})
-    row = {"force_mae_eV_per_A": 0.0, "pressure_error_GPa": 0.0, "lattice_error_rel": 0.0}
+    row = {"force_error_rel": 0.0, "pressure_error_GPa": 0.0, "lattice_error_rel": 0.0}
     hot, physics, out = (tmp_path / n for n in ("hot.json", "physics.json", "record.json"))
     groups = {"W1@1000K": {**row, "md": {"stable": True}}}
     hot.write_text(json.dumps({**hot_model, "groups": groups}))
@@ -279,7 +295,7 @@ def test_hot_groups_enter_the_verdict_and_the_record():
     assert verdict["passed"] is False
     json.dumps(verdict)
     failed = {(c.name, c.element) for c in from_verdict(verdict) if not c.passed}
-    assert ("force_mae_eV_per_A", "Au1Cu3@600K") in failed
+    assert ("force_error_rel", "Au1Cu3@600K") in failed
     empty = {"passed": True, "crystals": {}}
     gate.add_hot_checks(empty, {"groups": {}}, {"hot_frames": LIMITS})
     assert empty["passed"] is False
