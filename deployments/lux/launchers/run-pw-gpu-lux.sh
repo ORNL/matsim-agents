@@ -96,11 +96,13 @@ module load "${MPI_MODULE}"
 module load "${FFTW_MODULE}"
 module load "${AMDBLIS_MODULE}"
 module load "${AMDLIBFLAME_MODULE}"
-if [[ -n "${REPO}" ]]; then
-  # shellcheck disable=SC1091
-  source "${REPO}/deployments/lux/launchers/_lux-ucx-env.sh"
+# REPO may be an unrelated project (any pyproject.toml in the submit directory), so test for the helper itself.
+UCX_ENV="${REPO:+${REPO}/deployments/lux/launchers/_lux-ucx-env.sh}"
+if [[ -n "${UCX_ENV}" && -f "${UCX_ENV}" ]]; then
+  # shellcheck disable=SC1090
+  source "${UCX_ENV}"
 else
-  echo "WARNING: matsim-agents root unknown (set PROJECT_ROOT); multi-node UCX defaults not applied" >&2
+  echo "WARNING: _lux-ucx-env.sh not found (set PROJECT_ROOT to the matsim-agents root); multi-node UCX defaults not applied" >&2
 fi
 
 echo "=========================================="
