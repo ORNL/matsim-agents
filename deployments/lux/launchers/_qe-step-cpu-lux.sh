@@ -53,6 +53,8 @@ fi
 # UCX warnings ("transports 'rocm_copy','rocm_ipc' are not available") go to the same stream as
 # pw.x output and can split a line of it, which breaks the output parser.
 export UCX_LOG_LEVEL="${UCX_LOG_LEVEL:-error}"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/_lux-ucx-env.sh"
 
 cd "${WORK_DIR}"
 INPUT_NAME="$(basename "${INPUT}")"

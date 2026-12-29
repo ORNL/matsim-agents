@@ -96,6 +96,12 @@ module load "${MPI_MODULE}"
 module load "${FFTW_MODULE}"
 module load "${AMDBLIS_MODULE}"
 module load "${AMDLIBFLAME_MODULE}"
+if [[ -n "${REPO}" ]]; then
+  # shellcheck disable=SC1091
+  source "${REPO}/deployments/lux/launchers/_lux-ucx-env.sh"
+else
+  echo "WARNING: matsim-agents root unknown (set PROJECT_ROOT); multi-node UCX defaults not applied" >&2
+fi
 
 echo "=========================================="
 echo "QE ${QE_EXE} GPU run on Lux"
