@@ -30,3 +30,11 @@ module load "${AMDLIBFLAME_MODULE}"
 # NEB images (neb.x -ni), not plane-wave parallelism.
 export OMP_TARGET_OFFLOAD="${OMP_TARGET_OFFLOAD:-MANDATORY}"
 export OMP_STACKSIZE="${OMP_STACKSIZE:-512M}"
+
+# Multi-node QE (NEB on 4 nodes, 2026-12). Keep the site NIC pinning: with SLURM_UCX_PINNING_ENABLE=0 UCX also used
+# the frontend bnxt_re0 NIC and NEB froze in alltoall. With pinning, the unbounded UCX registration cache exhausted
+# the ionic NIC's 32767 memory regions (ibv_reg_mr EINVAL after 5-10 NEB iterations); a cap releases old entries.
+export SLURM_UCX_PINNING_ENABLE="${SLURM_UCX_PINNING_ENABLE:-1}"
+export UCX_RCACHE_MAX_REGIONS="${UCX_RCACHE_MAX_REGIONS:-2048}"
+export UCX_RCACHE_MAX_SIZE="${UCX_RCACHE_MAX_SIZE:-4G}"
+export UCX_RCACHE_MAX_UNRELEASED="${UCX_RCACHE_MAX_UNRELEASED:-512M}"
