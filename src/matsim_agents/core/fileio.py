@@ -42,11 +42,20 @@ def atomic_write_text(path: str | Path, text: str) -> Path:
 
 
 def append_line(path: str | Path, line: str) -> Path:
-    """Append one newline-terminated line and fsync it before returning."""
+    """Append one newline-terminated line and fsync it before returning.
+
+    An append cut short by a crash leaves a last line without its newline; that line is
+    ended first, so the new record does not become part of it.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("a", encoding="utf-8") as stream:
-        stream.write(line if line.endswith("\n") else line + "\n")
+    data = (line if line.endswith("\n") else line + "\n").encode("utf-8")
+    with target.open("ab+") as stream:
+        if stream.seek(0, os.SEEK_END) > 0:
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                data = b"\n" + data
+        stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
     return target

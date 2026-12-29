@@ -44,3 +44,10 @@ def test_append_line_terminates_each_record_once(tmp_path):
     append_line(ledger, '{"a": 1}')
     append_line(ledger, '{"b": 2}\n')
     assert ledger.read_text() == '{"a": 1}\n{"b": 2}\n'
+
+
+def test_append_line_ends_a_line_cut_short_before_adding_the_next(tmp_path):
+    ledger = tmp_path / "events.jsonl"
+    ledger.write_bytes(b'{"a": 1}\n{"b": ')
+    append_line(ledger, '{"c": 3}')
+    assert ledger.read_bytes() == b'{"a": 1}\n{"b": \n{"c": 3}\n'
