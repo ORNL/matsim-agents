@@ -30,3 +30,5 @@ module load "${AMDLIBFLAME_MODULE}"
 # NEB images (neb.x -ni), not plane-wave parallelism.
 export OMP_TARGET_OFFLOAD="${OMP_TARGET_OFFLOAD:-MANDATORY}"
 export OMP_STACKSIZE="${OMP_STACKSIZE:-512M}"
+# shellcheck disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/_lux-ucx-env.sh"
