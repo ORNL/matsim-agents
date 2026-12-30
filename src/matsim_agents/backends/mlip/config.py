@@ -446,7 +446,8 @@ class HydraGNNConfig(MLIPBackendConfig):
         description=(
             "Per-site signs on the magnetic_moments map (structures without initial_magmoms): "
             "element = all + (ferromagnetic); afm_sublattice = alternating nearest-neighbour "
-            "sublattices, refused where the neighbour graph has an odd cycle; random_signs = "
+            "sublattices (a defect frustrates only its own bonds), refused where more than a "
+            "fifth of the nearest-neighbour bonds cannot alternate (fcc, hcp); random_signs = "
             "seeded disordered local moments, fixed per atom index."
         ),
     )

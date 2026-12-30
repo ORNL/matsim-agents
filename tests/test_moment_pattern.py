@@ -61,10 +61,28 @@ def test_afm_sublattice_alternates_nearest_neighbours(strain):
 def test_afm_sublattice_refuses_structures_without_two_sublattices():
     with pytest.raises(MagneticMomentsError, match="one-site cell"):
         pattern_signs(bulk("Cr", "bcc", a=2.88), "afm_sublattice")
-    atoms = _cr(3)
-    atoms += Atoms("Cr", positions=[[1.44, 0.72, 0.0]])  # a <110>-type interstitial
-    with pytest.raises(MagneticMomentsError, match="odd cycle|one-site"):
-        pattern_signs(atoms, "afm_sublattice")
+    with pytest.raises(MagneticMomentsError, match="join like signs"):
+        pattern_signs(bulk("Cu", "fcc", a=3.6, cubic=True).repeat(3), "afm_sublattice")
+
+
+@pytest.mark.parametrize("axis", [(1, 1, 1), (1, 1, 0), (1, 0, 0)])
+def test_afm_sublattice_keeps_the_host_order_around_a_dumbbell(axis):
+    host = _cr(4)
+    reference = pattern_signs(host, "afm_sublattice")
+    site = 42
+    offset = 0.3 * 2.88 * np.asarray(axis, float) / np.linalg.norm(axis)
+    atoms = host.copy()
+    atoms.positions[site] -= offset
+    atoms += Atoms("Cr", positions=[host.positions[site] + offset])
+    atoms.wrap()
+    signs = pattern_signs(atoms, "afm_sublattice")
+    far = atoms.get_distances(site, range(len(host)), mic=True) > 3.0
+    flip = signs[0] * reference[0]
+    assert np.array_equal(signs[: len(host)][far], flip * reference[far])
+    for seed in range(3):
+        hot = atoms.copy()
+        hot.rattle(0.1, seed=seed)
+        assert np.array_equal(pattern_signs(hot, "afm_sublattice"), signs)
 
 
 def test_random_signs_are_fixed_per_index():
