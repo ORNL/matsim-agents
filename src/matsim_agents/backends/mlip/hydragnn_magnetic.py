@@ -292,13 +292,14 @@ def _afm_sublattice_signs(atoms) -> np.ndarray:
         counts = np.bincount(pi, minlength=n)
         if counts.min() >= 4:
             break
-    else:
-        raise MagneticMomentsError("afm_sublattice: an atom has fewer than 4 neighbours within 6 A")
+    if counts.min() == 0:
+        raise MagneticMomentsError("afm_sublattice: an atom has no neighbour within 6 A")
     # First-shell distance: the median over atoms of the 4th-nearest distance (inside the first
-    # shell of bcc, fcc and hcp), so neither a defect nor thermal motion sets it.
+    # shell of bcc, fcc and hcp; the farthest one an under-coordinated atom has), so neither a
+    # defect nor thermal motion sets it.
     order = np.lexsort((pd, pi))
     starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
-    shell = float(np.median(pd[order][starts + 3]))
+    shell = float(np.median(pd[order][starts + np.minimum(counts, 4) - 1]))
     i, j = neighbor_list("ij", atoms, shell * _AFM_BOND_FACTOR)
     if np.any(i == j):
         raise MagneticMomentsError(
@@ -313,10 +314,12 @@ def _afm_sublattice_signs(atoms) -> np.ndarray:
         if len(idx) < 2:
             continue
         sub = graph[idx][:, idx]
-        if len(idx) <= 2000:
-            vec = np.linalg.eigh(sub.toarray())[1][:, 0]
+        if len(idx) == 2:
+            vec = np.array([1.0, -1.0])
         else:
-            vec = eigsh(sub.astype(float), k=1, which="SA")[1][:, 0]
+            # Fixed start vector: ARPACK's default is random, and near-zero entries must not flip.
+            v0 = np.random.default_rng(0).random(len(idx))
+            vec = eigsh(sub.astype(float), k=1, which="SA", v0=v0)[1][:, 0]
         ref = vec[np.flatnonzero(np.abs(vec) > 1e-9 * np.abs(vec).max())[0]]
         signs[idx] = np.where(vec * np.sign(ref) >= 0, 1.0, -1.0)
     like = int(np.count_nonzero(signs[i] == signs[j])) // 2

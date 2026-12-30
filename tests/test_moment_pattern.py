@@ -65,6 +65,13 @@ def test_afm_sublattice_refuses_structures_without_two_sublattices():
         pattern_signs(bulk("Cu", "fcc", a=3.6, cubic=True).repeat(3), "afm_sublattice")
 
 
+def test_afm_sublattice_signs_an_isolated_pair():
+    pair = Atoms("Cr2", positions=[[0, 0, 0], [2.49, 0, 0]])
+    assert pattern_signs(pair, "afm_sublattice").tolist() == [1.0, -1.0]
+    with pytest.raises(MagneticMomentsError, match="no neighbour"):
+        pattern_signs(Atoms("Cr2", positions=[[0, 0, 0], [7.0, 0, 0]]), "afm_sublattice")
+
+
 @pytest.mark.parametrize("axis", [(1, 1, 1), (1, 1, 0), (1, 0, 0)])
 def test_afm_sublattice_keeps_the_host_order_around_a_dumbbell(axis):
     host = _cr(4)
