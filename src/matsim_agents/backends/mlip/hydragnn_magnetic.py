@@ -271,46 +271,80 @@ def _random_signs(seed: int, n: int) -> np.ndarray:
 
 
 def _afm_sublattice_signs(atoms) -> np.ndarray:
-    """+1/-1 by two-colouring the nearest-neighbour graph (first bcc shell), starting each
-    connected part at its lowest index with +1. Refused when the graph has an odd cycle (a
-    one-atom cell, an interstitial, a boundary): that structure has no two-sublattice order."""
+    """+1/-1 from the lowest eigenvector of the nearest-neighbour graph (bonds up to midway
+    between the first two bcc shells): on a two-sublattice lattice its signs are the two
+    sublattices, and a defect (an interstitial, a boundary) or thermal motion only perturbs it
+    near itself instead of flipping or refusing the cell. Each connected part starts with +1 at
+    its lowest index. Refused when an atom is its own nearest neighbour (one-site cell) or more
+    than a fifth of the nearest-neighbour bonds join like signs (fcc, hcp): that structure has
+    no two-sublattice order."""
     from ase.neighborlist import neighbor_list
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.sparse.linalg import eigsh
 
     n = len(atoms)
     if n == 0:
         return np.zeros(0)
-    pi, pd = neighbor_list("id", atoms, 6.0)
-    nearest = np.full(n, np.inf)
-    np.minimum.at(nearest, pi, pd)
-    if not np.isfinite(nearest).all():
+    # Grown from 3 A: a 6 A list on every MD step costs ~50x more than the short one.
+    for cutoff in (3.0, 4.5, 6.0):
+        pi, pd = neighbor_list("id", atoms, cutoff)
+        counts = np.bincount(pi, minlength=n)
+        if counts.min() >= 4:
+            break
+    if counts.min() == 0:
         raise MagneticMomentsError("afm_sublattice: an atom has no neighbour within 6 A")
-    # The lattice's first-shell distance (median, so one defect or a surface does not set it).
-    i, j = neighbor_list("ij", atoms, float(np.median(nearest)) * _AFM_BOND_FACTOR)
-    adjacency = [[] for _ in range(n)]
-    for a, b in zip(i.tolist(), j.tolist(), strict=True):
-        if a == b:
-            raise MagneticMomentsError(
-                "afm_sublattice: an atom is its own nearest neighbour (one-site cell); "
-                "use a cell holding both sublattices"
-            )
-        adjacency[a].append(b)
-    signs = np.zeros(n)
-    for start in range(n):
-        if signs[start]:
+    # First-shell distance: the median over atoms of the 4th-nearest distance (inside the first
+    # shell of bcc, fcc and hcp), so neither a defect nor thermal motion sets it. Only neighbours
+    # within 1.5x an atom's nearest count: that excludes a chain's or a sheet's second neighbour
+    # (2x, sqrt(3)x) but keeps a thermally stretched first shell.
+    order = np.lexsort((pd, pi))
+    sorted_d = pd[order]
+    starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
+    near = sorted_d <= 1.5 * sorted_d[starts][pi[order]]
+    k = np.minimum(np.bincount(pi[order][near], minlength=n), 4)
+    shell = float(np.median(sorted_d[starts + k - 1]))
+    i, j = neighbor_list("ij", atoms, shell * _AFM_BOND_FACTOR)
+    if np.any(i == j):
+        raise MagneticMomentsError(
+            "afm_sublattice: an atom is its own nearest neighbour (one-site cell); "
+            "use a cell holding both sublattices"
+        )
+    graph = coo_matrix((np.ones(len(i)), (i, j)), shape=(n, n)).tocsr()
+    n_parts, labels = connected_components(graph, directed=False)
+    signs = np.ones(n)
+    for part in range(n_parts):
+        idx = np.flatnonzero(labels == part)
+        if len(idx) < 2:
             continue
-        signs[start] = 1.0
-        stack = [start]
-        while stack:
-            a = stack.pop()
-            for b in adjacency[a]:
-                if signs[b] == signs[a]:
-                    raise MagneticMomentsError(
-                        f"afm_sublattice: atoms {a} and {b} are nearest neighbours on the same "
-                        "sublattice (odd cycle); this structure has no two-sublattice order"
-                    )
-                if not signs[b]:
-                    signs[b] = -signs[a]
-                    stack.append(b)
+        sub = graph[idx][:, idx]
+        if len(idx) == 2:
+            vec = np.array([1.0, -1.0])
+        else:
+            # Fixed start vector: ARPACK's default is random, and near-zero entries must not flip.
+            v0 = np.random.default_rng(0).random(len(idx))
+            vec = eigsh(sub.astype(float), k=1, which="SA", v0=v0)[1][:, 0]
+        # A defect can localize the eigenvector: entries far below its peak have no reliable
+        # sign, so they are filled outward from the reliable ones, opposite to their neighbours.
+        part_signs = np.where(np.abs(vec) > 1e-8 * np.abs(vec).max(), np.sign(vec), 0.0)
+        while not part_signs.all():
+            todo = np.flatnonzero(part_signs == 0)
+            pull = sub[todo] @ part_signs
+            wave = pull != 0
+            part_signs[todo[wave]] = -np.sign(pull[wave])
+            if not wave.any():
+                # Signed neighbours that cancel: take the opposite of the lowest-index one.
+                a = todo[np.flatnonzero(sub[todo] @ np.abs(part_signs))[0]]
+                nb = sub[a].indices[part_signs[sub[a].indices] != 0].min()
+                part_signs[a] = -part_signs[nb]
+        signs[idx] = part_signs * part_signs[0]
+    like = int(np.count_nonzero(signs[i] == signs[j])) // 2
+    total = len(i) // 2
+    if like > 0.2 * total:
+        raise MagneticMomentsError(
+            f"afm_sublattice: {like} of {total} nearest-neighbour bonds join like signs; "
+            "this structure has no two-sublattice order"
+        )
     return signs
 
 
