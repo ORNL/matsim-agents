@@ -68,6 +68,16 @@ def cascade_task(payload_json: str) -> dict:
     cache = _CASCADE_CACHE.get(key)
     if cache is None:
         calculator, _ = build_calculator(cfg.potential)
+        worker = (
+            os.environ.get("ROCR_VISIBLE_DEVICES")
+            or os.environ.get("CUDA_VISIBLE_DEVICES")
+            or "cpu"
+        )
+        worker_dir = Path(payload["tasks_dir"]) / ".worker-calculators" / worker
+        worker_dir.mkdir(parents=True, exist_ok=True)
+        components = calculator.mixer.calcs if hasattr(calculator, "mixer") else (calculator,)
+        for index, component in enumerate(components):
+            component.directory = str(worker_dir / str(index))
         cache = {"calculators": {cfg.potential.short_range: calculator}, "spectrum": None}
         if payload["spectrum_file"]:
             source = DisplacementSpectrum.model_validate_json(
