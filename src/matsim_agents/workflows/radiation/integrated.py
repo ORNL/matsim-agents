@@ -741,41 +741,21 @@ def _run_investigation(
         missing = cfg.potential.mlip.unsupported_elements(elements)
         if missing:
             raise ValueError(f"potential does not cover elements: {', '.join(sorted(missing))}")
-    from matsim_agents.workflows.radiation.cascade_workers import cascade_task, payload, pool
+    from matsim_agents.workflows.radiation.cascade_workers import (
+        cascade_task,
+        payload,
+        pool_for,
+    )
 
-    if mlip_calculator is not None or cfg.potential.backend != "mlip":
-        from matsim_agents.backends.mlip.pool import MLIPWorkerPool
-
-        cascade_pool = MLIPWorkerPool()
-    else:
-        cascade_pool = pool()
+    cascade_pool = pool_for(cfg.potential, injected_calculator=mlip_calculator)
     if cascade_pool.uses_workers:
-        from matsim_agents.science.cascade.zbl import ShortRangeModel
+        from matsim_agents.science.cascade.zbl import describe_short_range_model
 
-        if cfg.potential.short_range == "zbl":
-            if cfg.potential.native_short_range:
-                raise ValueError("native short range and additive ZBL double count")
-            short_range_model = ShortRangeModel(
-                "additive_zbl",
-                0.8,
-                1.6,
-                False,
-                cfg.potential.short_range_justification
-                or "MLIP collision behaviour is not qualified.",
-                (),
-            )
-        else:
-            short_range_model = ShortRangeModel(
-                "native" if cfg.potential.native_short_range else "none",
-                None,
-                None,
-                bool(cfg.potential.native_short_range),
-                cfg.potential.short_range_justification
-                or "MLIP collision behaviour is not qualified.",
-                ()
-                if cfg.potential.native_short_range
-                else ("no short-range correction: unqualified in the collision regime",),
-            )
+        short_range_model = describe_short_range_model(
+            native_short_range=bool(cfg.potential.native_short_range),
+            additive_zbl=cfg.potential.short_range == "zbl",
+            justification=cfg.potential.short_range_justification or "",
+        )
         calculator = None
     else:
         calculator, short_range_model = build_calculator(
@@ -927,6 +907,7 @@ def _run_investigation(
         result = []
         for outcome in outcomes:
             if outcome.error is not None:
+                cascade_pool.close()
                 raise outcome.error
             result.append(outcome.value)
         return result
@@ -995,6 +976,7 @@ def _run_investigation(
                         and (
                             not rate_first
                             or failed_attempts[(entry[0], entry[1])]
+                            + reserved[(entry[0], entry[1])]
                             < cfg.spectrum_coverage.max_failed_attempts_per_bin
                         )
                     ),
@@ -1029,6 +1011,7 @@ def _run_investigation(
                 else:
                     failed_attempts[key] += 1
 
+    cascade_pool.close()
     usable = [r for r in records if r["numerically_stable"] and r["boundary_ok"]]
     excluded = [
         {
@@ -1465,7 +1448,6 @@ def _run_investigation(
                 "execution_fingerprint"
             ]
     atomic_write_text(out / "report.json", json.dumps(report, indent=2, sort_keys=True))
-    cascade_pool.close()
     return report
 
 

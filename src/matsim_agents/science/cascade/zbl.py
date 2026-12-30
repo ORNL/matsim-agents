@@ -131,18 +131,17 @@ class ShortRangeModel:
     assumptions: tuple[str, ...] = field(default_factory=tuple)
 
 
-def build_short_range_calculator(
-    base: Calculator,
+def describe_short_range_model(
     *,
     native_short_range: bool,
     additive_zbl: bool,
     r_in: float = 0.8,
     r_out: float = 1.6,
     justification: str = "",
-) -> tuple[Calculator, ShortRangeModel]:
-    """Return the calculator to use and a record of the short-range choice."""
+) -> ShortRangeModel:
+    """Scientific metadata shared by serial and process-parallel calculator construction."""
     if not additive_zbl:
-        return base, ShortRangeModel(
+        return ShortRangeModel(
             "native" if native_short_range else "none",
             None,
             None,
@@ -156,8 +155,7 @@ def build_short_range_calculator(
         raise ZBLError("the model declares native short-range repulsion; adding ZBL double counts")
     if not justification.strip():
         raise ZBLError("adding ZBL needs a written justification for this model and domain")
-    calc = SumCalculator([base, ZBLCalculator(r_in=r_in, r_out=r_out)])
-    return calc, ShortRangeModel(
+    return ShortRangeModel(
         "additive_zbl",
         r_in,
         r_out,
@@ -168,6 +166,29 @@ def build_short_range_calculator(
             "ZBL is a two-body screened Coulomb fit, not a many-body core",
         ),
     )
+
+
+def build_short_range_calculator(
+    base: Calculator,
+    *,
+    native_short_range: bool,
+    additive_zbl: bool,
+    r_in: float = 0.8,
+    r_out: float = 1.6,
+    justification: str = "",
+) -> tuple[Calculator, ShortRangeModel]:
+    """Return the calculator to use and a record of the short-range choice."""
+    model = describe_short_range_model(
+        native_short_range=native_short_range,
+        additive_zbl=additive_zbl,
+        r_in=r_in,
+        r_out=r_out,
+        justification=justification,
+    )
+    if not additive_zbl:
+        return base, model
+    calc = SumCalculator([base, ZBLCalculator(r_in=r_in, r_out=r_out)])
+    return calc, model
 
 
 def pair_curve(

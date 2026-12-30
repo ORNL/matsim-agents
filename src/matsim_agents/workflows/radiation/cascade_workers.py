@@ -32,13 +32,26 @@ def pool() -> MLIPWorkerPool:
     n = worker_count()
     if n == 1:
         return MLIPWorkerPool()
+    import torch
+
+    mask = "ROCR_VISIBLE_DEVICES" if torch.version.hip else "CUDA_VISIBLE_DEVICES"
     slots = [
-        WorkerSlot(
-            i, child_mask_environment({"ROCR_VISIBLE_DEVICES": str(i)}, owner="cascade MLIP pool")
-        )
+        WorkerSlot(i, child_mask_environment({mask: str(i)}, owner="cascade MLIP pool"))
         for i in range(n)
     ]
     return MLIPWorkerPool(slots)
+
+
+def pool_for(potential, *, injected_calculator=None) -> MLIPWorkerPool:
+    """GPU MLIP calculations are parallel; injected, CPU and EAM/FS work stays serial."""
+    if (
+        injected_calculator is not None
+        or potential.backend != "mlip"
+        or potential.mlip is None
+        or potential.mlip.device != "cuda"
+    ):
+        return MLIPWorkerPool()
+    return pool()
 
 
 def cascade_task(payload_json: str) -> dict:
