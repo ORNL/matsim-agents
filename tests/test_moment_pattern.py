@@ -78,6 +78,16 @@ def test_afm_sublattice_alternates_along_a_chain(n):
     assert pattern_signs(chain, "afm_sublattice").tolist() == [(-1.0) ** k for k in range(n)]
 
 
+def test_afm_sublattice_keeps_a_long_chain_around_a_localizing_dumbbell():
+    positions = [[2.49 * k, 0, 0] for k in range(201)]
+    positions[100] = [249.0, 0.864, 0]
+    chain = Atoms("Cr202", positions=positions + [[249.0, -0.864, 0]])
+    signs = pattern_signs(chain, "afm_sublattice")
+    far = [k for k in range(201) if abs(k - 100) > 2]
+    assert signs[0] == 1.0
+    assert signs[far].tolist() == [(-1.0) ** k for k in far]
+
+
 @pytest.mark.parametrize("axis", [(1, 1, 1), (1, 1, 0), (1, 0, 0)])
 def test_afm_sublattice_keeps_the_host_order_around_a_dumbbell(axis):
     host = _cr(4)

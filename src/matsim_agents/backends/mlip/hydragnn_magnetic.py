@@ -324,8 +324,20 @@ def _afm_sublattice_signs(atoms) -> np.ndarray:
             # Fixed start vector: ARPACK's default is random, and near-zero entries must not flip.
             v0 = np.random.default_rng(0).random(len(idx))
             vec = eigsh(sub.astype(float), k=1, which="SA", v0=v0)[1][:, 0]
-        ref = vec[np.flatnonzero(np.abs(vec) > 1e-9 * np.abs(vec).max())[0]]
-        signs[idx] = np.where(vec * np.sign(ref) >= 0, 1.0, -1.0)
+        # A defect can localize the eigenvector: entries far below its peak have no reliable
+        # sign, so they are filled outward from the reliable ones, opposite to their neighbours.
+        part_signs = np.where(np.abs(vec) > 1e-8 * np.abs(vec).max(), np.sign(vec), 0.0)
+        while not part_signs.all():
+            todo = np.flatnonzero(part_signs == 0)
+            pull = sub[todo] @ part_signs
+            wave = pull != 0
+            part_signs[todo[wave]] = -np.sign(pull[wave])
+            if not wave.any():
+                # Signed neighbours that cancel: take the opposite of the lowest-index one.
+                a = todo[np.flatnonzero(sub[todo] @ np.abs(part_signs))[0]]
+                nb = sub[a].indices[part_signs[sub[a].indices] != 0].min()
+                part_signs[a] = -part_signs[nb]
+        signs[idx] = part_signs * part_signs[0]
     like = int(np.count_nonzero(signs[i] == signs[j])) // 2
     total = len(i) // 2
     if like > 0.2 * total:
