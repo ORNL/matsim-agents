@@ -241,7 +241,7 @@ def run_cascade(
         a_new = forces / masses
         v_new = v_half + 0.5 * dt * a_new
         # Stopping is applied as an operator-split velocity update after the Verlet step.
-        for i, sym in enumerate(symbols):
+        for i, sym in enumerate(() if type(stopping) is NoStopping else symbols):
             ke = 0.5 * float(masses[i, 0]) * float(v_new[i] @ v_new[i])
             f = stopping.force(sym, ke, v_new[i])
             if np.any(f):

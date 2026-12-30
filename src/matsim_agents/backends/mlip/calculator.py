@@ -133,7 +133,7 @@ def _build_single_head_calculator(
         requested_moments,
     )
     from matsim_agents.backends.mlip.hydragnn_precision import hydragnn_autocast
-    from matsim_agents.backends.mlip.relaxation import atoms_to_graph
+    from matsim_agents.backends.mlip.relaxation import CachedGraphBuilder
 
     num_branches = getattr(model, "num_branches", 1)
     if num_branches != 1:
@@ -152,6 +152,9 @@ def _build_single_head_calculator(
             super().__init__()
             self.model = model
             self.graph_attr = torch.tensor([charge, spin], dtype=torch.float32)
+            # Rebuild the graph only after atoms move half the skin; 0 rebuilds every call.
+            skin = float(os.environ.get("MATSIM_MLIP_NEIGHBOUR_SKIN_A", "1.0"))
+            self.graphs = CachedGraphBuilder(radius, max_neighbours, device, skin)
 
         def starting_moments(self, atoms):
             """``(N, 3)`` moments ``atoms`` is evaluated at (only their directions with a
@@ -167,9 +170,7 @@ def _build_single_head_calculator(
             magmom = self.starting_moments(atoms)
             if predicts_sizes:
                 magmom = moment_directions(magmom)
-            data = atoms_to_graph(atoms, self.graph_attr, radius, max_neighbours, magmom=magmom).to(
-                device
-            )
+            data = self.graphs(atoms, self.graph_attr, magmom=magmom)
             # Keep float tensors on the model precision regardless of the ambient
             # default dtype at call time.
             data.pos = data.pos.to(param_dtype)

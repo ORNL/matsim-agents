@@ -30,7 +30,8 @@ from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.mixing import SumCalculator
 from ase.data import atomic_numbers
-from ase.neighborlist import neighbor_list
+
+from matsim_agents.core.neighbours import DEFAULT_SKIN_A, SkinNeighbourList
 
 COULOMB_EV_A = 14.399645352
 BOHR_A = 0.529177210903
@@ -95,17 +96,20 @@ def switched_derivative(r, z1, z2, r_in, r_out):
 class ZBLCalculator(Calculator):
     implemented_properties = ["energy", "forces"]  # noqa: RUF012
 
-    def __init__(self, r_in: float = 0.8, r_out: float = 1.6, **kwargs) -> None:
+    def __init__(
+        self, r_in: float = 0.8, r_out: float = 1.6, skin: float = DEFAULT_SKIN_A, **kwargs
+    ) -> None:
         if not (0 < r_in < r_out):
             raise ZBLError("need 0 < r_in < r_out")
         super().__init__(**kwargs)
         self.r_in = float(r_in)
         self.r_out = float(r_out)
+        self.neighbours = SkinNeighbourList(self.r_out, skin)
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
         atoms = self.atoms
-        i, j, d, vec = neighbor_list("ijdD", atoms, self.r_out)
+        i, j, d, vec = self.neighbours.pairs(atoms)
         z = atoms.numbers
         forces = np.zeros((len(atoms), 3))
         energy = 0.0
@@ -127,18 +131,17 @@ class ShortRangeModel:
     assumptions: tuple[str, ...] = field(default_factory=tuple)
 
 
-def build_short_range_calculator(
-    base: Calculator,
+def describe_short_range_model(
     *,
     native_short_range: bool,
     additive_zbl: bool,
     r_in: float = 0.8,
     r_out: float = 1.6,
     justification: str = "",
-) -> tuple[Calculator, ShortRangeModel]:
-    """Return the calculator to use and a record of the short-range choice."""
+) -> ShortRangeModel:
+    """Scientific metadata shared by serial and process-parallel calculator construction."""
     if not additive_zbl:
-        return base, ShortRangeModel(
+        return ShortRangeModel(
             "native" if native_short_range else "none",
             None,
             None,
@@ -152,8 +155,7 @@ def build_short_range_calculator(
         raise ZBLError("the model declares native short-range repulsion; adding ZBL double counts")
     if not justification.strip():
         raise ZBLError("adding ZBL needs a written justification for this model and domain")
-    calc = SumCalculator([base, ZBLCalculator(r_in=r_in, r_out=r_out)])
-    return calc, ShortRangeModel(
+    return ShortRangeModel(
         "additive_zbl",
         r_in,
         r_out,
@@ -164,6 +166,29 @@ def build_short_range_calculator(
             "ZBL is a two-body screened Coulomb fit, not a many-body core",
         ),
     )
+
+
+def build_short_range_calculator(
+    base: Calculator,
+    *,
+    native_short_range: bool,
+    additive_zbl: bool,
+    r_in: float = 0.8,
+    r_out: float = 1.6,
+    justification: str = "",
+) -> tuple[Calculator, ShortRangeModel]:
+    """Return the calculator to use and a record of the short-range choice."""
+    model = describe_short_range_model(
+        native_short_range=native_short_range,
+        additive_zbl=additive_zbl,
+        r_in=r_in,
+        r_out=r_out,
+        justification=justification,
+    )
+    if not additive_zbl:
+        return base, model
+    calc = SumCalculator([base, ZBLCalculator(r_in=r_in, r_out=r_out)])
+    return calc, model
 
 
 def pair_curve(

@@ -50,6 +50,14 @@ has native short-range repulsion using `native_short_range`; additive `zbl` addi
 files are hashed for restart and provenance. This is not a cascade qualification, and does not
 by itself enable active learning.
 
+On GPU, independent MLIP cascade tasks use up to `MATSIM_CASCADE_WORKERS=8` visible devices by
+default (one process and one loaded calculator per GPU); set it to `1` for serial execution or to
+another available worker count. Results are returned in task order and the adaptive stopping
+budget is applied to completed batches, so the ensemble remains reproducible from the fixed task
+seeds. One process is used on CPU. Each worker reuses a one-angstrom neighbour-list skin for the
+HydraGNN and additive-ZBL graphs; this is exact between rebuilds while each atom moves at most
+half the skin. `MATSIM_MLIP_NEIGHBOUR_SKIN_A=0` restores a fresh graph search on every force call.
+
 The integrated runner can alternatively read a saved JSON `DisplacementSpectrum` through
 `pka.spectrum_file` instead of `pka.energy_eV`. The JSON has a `channel` (`elastic` or
 `inelastic`) and a `spectrum` containing the structured `PKASpectrum` contract. The channel

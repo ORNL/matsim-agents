@@ -741,16 +741,39 @@ def _run_investigation(
         missing = cfg.potential.mlip.unsupported_elements(elements)
         if missing:
             raise ValueError(f"potential does not cover elements: {', '.join(sorted(missing))}")
-    calculator, short_range_model = build_calculator(cfg.potential, mlip_calculator=mlip_calculator)
+    from matsim_agents.workflows.radiation.cascade_workers import (
+        cascade_task,
+        payload,
+        pool_for,
+    )
+
+    cascade_pool = pool_for(cfg.potential, injected_calculator=mlip_calculator)
+    if cascade_pool.uses_workers:
+        from matsim_agents.science.cascade.zbl import describe_short_range_model
+
+        short_range_model = describe_short_range_model(
+            native_short_range=bool(cfg.potential.native_short_range),
+            additive_zbl=cfg.potential.short_range == "zbl",
+            justification=cfg.potential.short_range_justification or "",
+        )
+        calculator = None
+    else:
+        calculator, short_range_model = build_calculator(
+            cfg.potential, mlip_calculator=mlip_calculator
+        )
     if cfg.potential.backend == "eam_fs":
         elements = set(cfg.material.counts or {cfg.material.element: 1})
         elements.add(cfg.pka.symbol or cfg.material.element)
         if spectrum is not None:
             elements.update(entry.species.element for entry in spectrum.spectra)
+        if calculator is None:
+            raise ValueError(
+                "parallel cascades are implemented for MLIP and UMA backends, not EAM/FS"
+            )
         missing = elements - set(calculator.elements)
         if missing:
             raise ValueError(f"potential does not cover elements: {', '.join(sorted(missing))}")
-    calculators = {cfg.potential.short_range: calculator}
+    calculators = None if calculator is None else {cfg.potential.short_range: calculator}
     tasks = _plan(cfg)
     config_identity = cfg.model_dump(
         mode="json", exclude={"pka": {"spectrum_file"}} if spectrum is None else None
@@ -859,17 +882,42 @@ def _run_investigation(
     records: list[dict] = []
     stopping = "budget_exhausted"
     required: int | None = None
-    for task in tasks:
-        task["qualification"] = label
-        task["execution_fingerprint"] = fingerprint
-        if spectrum is None:
-            records.append(cascade_study.run_task(task, calculators, tasks_dir))
-        else:
-            task["spectrum_sha256"] = spectrum_sha256
-            task["spectrum_channel"] = spectrum_channel
-            if emission_offset_A is not None:
-                task["emission_offset_A"] = emission_offset_A
-            records.append(cascade_study.run_task(task, calculators, tasks_dir, spectrum=spectrum))
+
+    def run_batch(batch: list[dict]) -> list[dict]:
+        for task in batch:
+            task["qualification"] = label
+            task["execution_fingerprint"] = fingerprint
+            if spectrum is not None:
+                task["spectrum_sha256"] = spectrum_sha256
+                task["spectrum_channel"] = spectrum_channel
+                if emission_offset_A is not None:
+                    task["emission_offset_A"] = emission_offset_A
+        if not cascade_pool.uses_workers:
+            assert calculators is not None
+            return [
+                cascade_study.run_task(task, calculators, tasks_dir)
+                if spectrum is None
+                else cascade_study.run_task(task, calculators, tasks_dir, spectrum=spectrum)
+                for task in batch
+            ]
+        outcomes = cascade_pool.map(
+            cascade_task,
+            [payload(cfg, task, tasks_dir, cfg.pka.spectrum_file, fingerprint) for task in batch],
+        )
+        result = []
+        for outcome in outcomes:
+            if outcome.error is not None:
+                cascade_pool.close()
+                raise outcome.error
+            result.append(outcome.value)
+        return result
+
+    next_task = 0
+    while next_task < len(tasks):
+        width = cfg.ensemble.initial_realizations if not records else cascade_pool.concurrency
+        batch = tasks[next_task : next_task + width]
+        next_task += len(batch)
+        records.extend(run_batch(batch))
         if len(records) >= cfg.ensemble.initial_realizations:
             usable_so_far = [r for r in records if r["numerically_stable"] and r["boundary_ok"]]
             required = required_realizations(
@@ -915,48 +963,55 @@ def _run_investigation(
             base_seed=cfg.seed,
             first_id=cfg.ensemble.max_realizations,
         )
-        for task in coverage_tasks:
-            target = next(
-                (
-                    entry
-                    for entry in ordered_bins
-                    if observed[(entry[0], entry[1])] < minimum
-                    and (
-                        not rate_first
-                        or failed_attempts[(entry[0], entry[1])]
-                        < cfg.spectrum_coverage.max_failed_attempts_per_bin
-                    )
-                ),
-                None,
-            )
-            if target is None:
+        task_index = 0
+        while task_index < len(coverage_tasks):
+            batch: list[dict] = []
+            reserved: Counter[tuple[int, int]] = Counter()
+            for task in coverage_tasks[task_index : task_index + cascade_pool.concurrency]:
+                target = next(
+                    (
+                        entry
+                        for entry in ordered_bins
+                        if observed[(entry[0], entry[1])] + reserved[(entry[0], entry[1])] < minimum
+                        and (
+                            not rate_first
+                            or failed_attempts[(entry[0], entry[1])]
+                            + reserved[(entry[0], entry[1])]
+                            < cfg.spectrum_coverage.max_failed_attempts_per_bin
+                        )
+                    ),
+                    None,
+                )
+                if target is None:
+                    break
+                si, bi, _ = target
+                reserved[(si, bi)] += 1
+                task.update(
+                    direction=cfg.pka.direction,
+                    phase_durations_fs=[
+                        cfg.phases.ballistic_fs,
+                        cfg.phases.thermal_spike_fs,
+                        cfg.phases.cooling_fs,
+                    ],
+                    retain_defect_structures=True,
+                    target_spectrum_bin=[si, bi],
+                )
+                if cfg.step_controls is not None:
+                    task["step_controls"] = cfg.step_controls.model_dump(mode="json")
+                batch.append(task)
+            if not batch:
                 break
-            si, bi, _ = target
-            task.update(
-                direction=cfg.pka.direction,
-                phase_durations_fs=[
-                    cfg.phases.ballistic_fs,
-                    cfg.phases.thermal_spike_fs,
-                    cfg.phases.cooling_fs,
-                ],
-                qualification=label,
-                execution_fingerprint=fingerprint,
-                retain_defect_structures=True,
-                spectrum_sha256=spectrum_sha256,
-                spectrum_channel=spectrum_channel,
-                target_spectrum_bin=[si, bi],
-            )
-            if emission_offset_A is not None:
-                task["emission_offset_A"] = emission_offset_A
-            if cfg.step_controls is not None:
-                task["step_controls"] = cfg.step_controls.model_dump(mode="json")
-            record = cascade_study.run_task(task, calculators, tasks_dir, spectrum=spectrum)
-            coverage_records.append(record)
-            if record["numerically_stable"] and record["boundary_ok"]:
-                observed[(si, bi)] += 1
-            else:
-                failed_attempts[(si, bi)] += 1
+            task_index += len(batch)
+            done = run_batch(batch)
+            coverage_records.extend(done)
+            for record in done:
+                key = tuple(record["spectrum_bin"])
+                if record["numerically_stable"] and record["boundary_ok"]:
+                    observed[key] += 1
+                else:
+                    failed_attempts[key] += 1
 
+    cascade_pool.close()
     usable = [r for r in records if r["numerically_stable"] and r["boundary_ok"]]
     excluded = [
         {
