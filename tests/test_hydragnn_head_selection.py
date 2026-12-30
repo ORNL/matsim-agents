@@ -30,6 +30,7 @@ from matsim_agents.backends.mlip.config import (
 from matsim_agents.backends.mlip.relaxation import RelaxStructureInput
 from matsim_agents.cli import app
 from matsim_agents.cli.options import load_mlip_option
+from tests.helpers_graph import fake_graph_builder
 
 EXPECTED_HEADS = (
     "Alexandria",
@@ -261,7 +262,6 @@ def test_single_head_calculator_preserves_precision_context(monkeypatch, precisi
     from ase import Atoms
 
     import matsim_agents.backends.mlip.calculator as calculator
-    import matsim_agents.backends.mlip.relaxation as relaxation
 
     dtype = torch.float64 if precision == "fp64" else torch.float32
     autocast_ctx = (
@@ -294,10 +294,10 @@ def test_single_head_calculator_preserves_precision_context(monkeypatch, precisi
         assert torch.is_autocast_enabled("cpu") == (precision == "bf16")
         return original_grad(*args, **kwargs)
 
-    monkeypatch.setattr(relaxation, "atoms_to_graph", graph)
     monkeypatch.setattr(torch.autograd, "grad", grad)
     calc = calculator._build_single_head_calculator(
         model,
+        graph_builder_cls=fake_graph_builder(graph),
         autocast_ctx=autocast_ctx,
         radius=6.0,
         max_neighbours=24,

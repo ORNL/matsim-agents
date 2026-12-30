@@ -21,6 +21,8 @@ import numpy as np
 import pytest
 from ase.build import bulk
 
+from tests.helpers_graph import fake_graph_builder
+
 torch = pytest.importorskip("torch")
 pyg_data = pytest.importorskip("torch_geometric.data")
 
@@ -55,12 +57,11 @@ def _graph(atoms, graph_attr, radius, max_neighbours, *, magmom=None):
 
 @pytest.fixture
 def calc(monkeypatch):
-    import matsim_agents.backends.mlip.relaxation as relaxation
     from matsim_agents.backends.mlip.calculator import _build_single_head_calculator
 
-    monkeypatch.setattr(relaxation, "atoms_to_graph", _graph)
     return _build_single_head_calculator(
         _PairModel(),
+        graph_builder_cls=fake_graph_builder(_graph),
         radius=CUTOFF,
         max_neighbours=100,
         param_dtype=torch.float64,

@@ -29,6 +29,7 @@ from matsim_agents.backends.mlip.hydragnn_magnetic import (
     moment_vectors,
     requested_moments,
 )
+from tests.helpers_graph import fake_graph_builder
 
 torch = pytest.importorskip("torch")
 neighborlist = pytest.importorskip("ase.neighborlist")
@@ -435,7 +436,6 @@ def test_magnetic_calculator_evaluates_the_requested_moments(monkeypatch):
     from types import SimpleNamespace
 
     import matsim_agents.backends.mlip.calculator as calculator
-    import matsim_agents.backends.mlip.relaxation as relaxation
 
     class Graph(SimpleNamespace):
         def to(self, _device):
@@ -453,9 +453,9 @@ def test_magnetic_calculator_evaluates_the_requested_moments(monkeypatch):
         assert data.magmom.dtype == torch.float64
         return [(data.pos.sum() + (data.magmom**2).sum()).reshape(1, 1)]
 
-    monkeypatch.setattr(relaxation, "atoms_to_graph", graph)
     calc = calculator._build_single_head_calculator(
         model,
+        graph_builder_cls=fake_graph_builder(graph),
         radius=5.0,
         max_neighbours=20,
         param_dtype=torch.float64,
@@ -472,6 +472,7 @@ def test_magnetic_calculator_evaluates_the_requested_moments(monkeypatch):
     assert atoms.get_potential_energy() == pytest.approx(0.0)
     calc = calculator._build_single_head_calculator(
         model,
+        graph_builder_cls=fake_graph_builder(graph),
         radius=5.0,
         max_neighbours=20,
         param_dtype=torch.float64,
