@@ -162,6 +162,103 @@ def atoms_to_graph(atoms, graph_attr, radius: float, max_neighbours: int, *, mag
     return add_edges_pbc(data)
 
 
+class CachedGraphBuilder:
+    """:func:`atoms_to_graph` on ``device`` with a reused (skin) neighbour list.
+
+    Same edges as :func:`atoms_to_graph` (pairs within ``radius``, ordered by receiver then
+    length) for fully periodic 3D cells; anything else (open or mixed periodicity, more than
+    ``max_neighbours`` per atom, an atom without neighbours) uses :func:`atoms_to_graph` itself.
+    ``skin <= 0`` always does.
+    """
+
+    def __init__(self, radius: float, max_neighbours: int, device, skin: float) -> None:
+        from matsim_agents.core.neighbours import SkinNeighbourList
+
+        self.radius = float(radius)
+        self.max_neighbours = int(max_neighbours)
+        self.device = device
+        self.neighbours = SkinNeighbourList(self.radius, skin) if skin > 0 else None
+        self.fallbacks = 0
+        self._static_key = None
+        self._static = None
+        self._version = None
+        self._candidates = None
+
+    def _static_tensors(self, atoms, dtype):
+        import torch
+
+        key = (len(atoms), atoms.numbers.tobytes(), atoms.cell.array.tobytes(), dtype)
+        if key != self._static_key:
+            z = np.asarray(atoms.get_atomic_numbers(), dtype=np.int64)
+            hist, _ = np.histogram(z, bins=range(1, 118 + 2))
+            dev = self.device
+            self._static = {
+                "x": torch.tensor(z, dtype=dtype, device=dev).unsqueeze(1),
+                "atomic_numbers": torch.tensor(z, dtype=torch.long, device=dev),
+                "chemical_composition": torch.tensor(
+                    hist, dtype=torch.float32, device=dev
+                ).unsqueeze(1),
+                "natoms": torch.tensor([len(z)], dtype=torch.long, device=dev),
+                "cell": torch.tensor(
+                    np.asarray(atoms.cell.array, dtype=np.float64), dtype=dtype, device=dev
+                ),
+                "pbc": torch.tensor(
+                    np.asarray(atoms.pbc, dtype=bool), dtype=torch.bool, device=dev
+                ),
+            }
+            self._static_key = key
+        return self._static
+
+    def __call__(self, atoms, graph_attr, *, magmom=None):
+        import torch
+        from torch_geometric.data import Data
+
+        def full():
+            return atoms_to_graph(
+                atoms, graph_attr, self.radius, self.max_neighbours, magmom=magmom
+            ).to(self.device)
+
+        if self.neighbours is None or not all(atoms.pbc) or atoms.cell.rank != 3:
+            return full()
+        dtype = torch.get_default_dtype()
+        dev = self.device
+        i, j, s = self.neighbours.candidates(atoms)
+        if self._version != (self.neighbours.rebuilds, dtype):
+            shifts = s.astype(np.float64) @ np.asarray(atoms.cell.array, dtype=np.float64)
+            self._candidates = (
+                torch.as_tensor(np.asarray(i, dtype=np.int64), device=dev),
+                torch.as_tensor(np.asarray(j, dtype=np.int64), device=dev),
+                torch.as_tensor(shifts, dtype=dtype, device=dev),
+            )
+            self._version = (self.neighbours.rebuilds, dtype)
+        src, dst, shifts = self._candidates
+        pos = torch.as_tensor(
+            np.asarray(atoms.positions, dtype=np.float64), dtype=dtype, device=dev
+        )
+        with torch.no_grad():
+            length = torch.linalg.norm(pos[dst] - pos[src] + shifts, dim=1)
+            keep = torch.nonzero(length < self.radius).squeeze(1)
+            dst_k, length_k = dst[keep], length[keep]
+            counts = torch.bincount(dst_k, minlength=len(atoms))
+            if int(counts.max()) > self.max_neighbours or int(counts.min()) == 0:
+                self.fallbacks += 1
+                return full()
+            # Same order as HydraGNN's RadiusGraphPBC: by receiver, then by length.
+            by_length = torch.argsort(length_k, stable=True)
+            order = keep[by_length[torch.argsort(dst_k[by_length], stable=True)]]
+        static = self._static_tensors(atoms, dtype)
+        data = Data(
+            pos=pos,
+            graph_attr=graph_attr.clone().to(dev),
+            edge_index=torch.stack([src[order], dst[order]]),
+            edge_shifts=shifts[order],
+            **static,
+        )
+        if magmom is not None:
+            data.magmom = torch.as_tensor(np.asarray(magmom), dtype=dtype, device=dev)
+        return data
+
+
 def _build_optimizer(name: str, atoms, maxstep: float):
     from ase.optimize import BFGS, FIRE
     from ase.optimize.bfgslinesearch import BFGSLineSearch

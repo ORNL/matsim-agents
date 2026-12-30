@@ -30,7 +30,8 @@ from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.mixing import SumCalculator
 from ase.data import atomic_numbers
-from ase.neighborlist import neighbor_list
+
+from matsim_agents.core.neighbours import DEFAULT_SKIN_A, SkinNeighbourList
 
 COULOMB_EV_A = 14.399645352
 BOHR_A = 0.529177210903
@@ -95,17 +96,20 @@ def switched_derivative(r, z1, z2, r_in, r_out):
 class ZBLCalculator(Calculator):
     implemented_properties = ["energy", "forces"]  # noqa: RUF012
 
-    def __init__(self, r_in: float = 0.8, r_out: float = 1.6, **kwargs) -> None:
+    def __init__(
+        self, r_in: float = 0.8, r_out: float = 1.6, skin: float = DEFAULT_SKIN_A, **kwargs
+    ) -> None:
         if not (0 < r_in < r_out):
             raise ZBLError("need 0 < r_in < r_out")
         super().__init__(**kwargs)
         self.r_in = float(r_in)
         self.r_out = float(r_out)
+        self.neighbours = SkinNeighbourList(self.r_out, skin)
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
         atoms = self.atoms
-        i, j, d, vec = neighbor_list("ijdD", atoms, self.r_out)
+        i, j, d, vec = self.neighbours.pairs(atoms)
         z = atoms.numbers
         forces = np.zeros((len(atoms), 3))
         energy = 0.0
