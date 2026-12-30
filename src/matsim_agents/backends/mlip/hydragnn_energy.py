@@ -214,6 +214,15 @@ def restore_hydragnn_total_energy(calculator, logdir: Path, checkpoint: str | No
         implemented_properties = calculator.implemented_properties
         energy_convention = "dft:native_total_energy"
 
+        @property
+        def directory(self) -> str:
+            return calculator.directory
+
+        @directory.setter
+        def directory(self, value) -> None:
+            self._directory = str(Path(value))
+            calculator.directory = value
+
         def __getattr__(self, name):
             return getattr(calculator, name)
 

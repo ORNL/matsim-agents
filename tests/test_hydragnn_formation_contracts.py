@@ -196,6 +196,8 @@ def test_checkpoint_reconstructs_totals_and_preserves_forces_and_stress(
     model = _checkpoint(tmp_path, training_inputs)
     underlying = FormationCalculator()
     calculator = restore_hydragnn_total_energy(underlying, model)
+    calculator.directory = tmp_path / "worker"
+    assert calculator.directory == underlying.directory == str(tmp_path / "worker")
     atoms = Atoms(formula, positions=np.zeros((len(Atoms(formula)), 3)))
     atoms.calc = calculator
     assert atoms.get_potential_energy() == pytest.approx(expected)
