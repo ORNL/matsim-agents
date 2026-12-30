@@ -295,11 +295,15 @@ def _afm_sublattice_signs(atoms) -> np.ndarray:
     if counts.min() == 0:
         raise MagneticMomentsError("afm_sublattice: an atom has no neighbour within 6 A")
     # First-shell distance: the median over atoms of the 4th-nearest distance (inside the first
-    # shell of bcc, fcc and hcp; the farthest one an under-coordinated atom has), so neither a
-    # defect nor thermal motion sets it.
+    # shell of bcc, fcc and hcp), so neither a defect nor thermal motion sets it. Only neighbours
+    # within 1.5x an atom's nearest count: that excludes a chain's or a sheet's second neighbour
+    # (2x, sqrt(3)x) but keeps a thermally stretched first shell.
     order = np.lexsort((pd, pi))
+    sorted_d = pd[order]
     starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
-    shell = float(np.median(pd[order][starts + np.minimum(counts, 4) - 1]))
+    near = sorted_d <= 1.5 * sorted_d[starts][pi[order]]
+    k = np.minimum(np.bincount(pi[order][near], minlength=n), 4)
+    shell = float(np.median(sorted_d[starts + k - 1]))
     i, j = neighbor_list("ij", atoms, shell * _AFM_BOND_FACTOR)
     if np.any(i == j):
         raise MagneticMomentsError(

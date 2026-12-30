@@ -72,6 +72,12 @@ def test_afm_sublattice_signs_an_isolated_pair():
         pattern_signs(Atoms("Cr2", positions=[[0, 0, 0], [7.0, 0, 0]]), "afm_sublattice")
 
 
+@pytest.mark.parametrize("n", [3, 6])
+def test_afm_sublattice_alternates_along_a_chain(n):
+    chain = Atoms(f"Cr{n}", positions=[[2.49 * k, 0, 0] for k in range(n)])
+    assert pattern_signs(chain, "afm_sublattice").tolist() == [(-1.0) ** k for k in range(n)]
+
+
 @pytest.mark.parametrize("axis", [(1, 1, 1), (1, 1, 0), (1, 0, 0)])
 def test_afm_sublattice_keeps_the_host_order_around_a_dumbbell(axis):
     host = _cr(4)
