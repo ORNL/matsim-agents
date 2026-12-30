@@ -179,6 +179,42 @@ def test_emt_md_driver_and_solid_is_vibrational():
     assert res.max_fractional_step < 0.25
 
 
+class _GeometryMoments(EMT):
+    """EMT that, like a magnetic HydraGNN calculator, would sign moments from each frame's
+    geometry; records the per-site moments of every evaluation."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def starting_moments(self, atoms):
+        if "initial_magmoms" in atoms.arrays:
+            return atoms.get_initial_magnetic_moments()
+        m = np.sign(np.sin(atoms.positions[:, 0] * 7.0)) + 0.5
+        return np.stack([np.zeros_like(m), np.zeros_like(m), m], axis=1)
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=None):
+        self.seen.append(self.starting_moments(atoms)[:, 2].copy())
+        super().calculate(atoms, properties, system_changes or ["positions"])
+
+
+def test_md_keeps_each_atoms_starting_moment():
+    atoms = bulk("Cu", "fcc", a=3.61, cubic=True).repeat(2)
+    calc = _GeometryMoments()
+    settings = DiffusionMDSettings(
+        equilibration_steps=20,
+        production_steps=20,
+        sample_every=5,
+        seed=1,
+        max_temperature_deviation=10.0,
+        max_equilibration_extensions=0,
+    )
+    run_diffusion_md(atoms, lambda: calc, 3000.0, settings)
+    expected = np.sign(np.sin(atoms.positions[:, 0] * 7.0)) + 0.5
+    assert len(calc.seen) > 20 and all(np.array_equal(m, expected) for m in calc.seen)
+    assert "initial_magmoms" not in atoms.arrays
+
+
 def test_equilibration_reaches_target_or_is_extended_and_reported():
     atoms = bulk("Cu", "fcc", a=3.61, cubic=True).repeat(2)
     good = run_diffusion_md(
