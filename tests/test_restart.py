@@ -39,6 +39,18 @@ def test_a_write_cut_short_is_ignored_and_the_rest_kept(tmp_path):
     assert log.load() == {"a": 1}
 
 
+def test_a_result_saved_after_a_write_cut_short_is_kept(tmp_path):
+    path = tmp_path / "done.jsonl"
+    KeyedResultLog(path).save("a", 1)
+    with path.open("a") as handle:
+        handle.write('{"key": "b", "resu')
+    resumed = KeyedResultLog(path)
+    assert resumed.load() == {"a": 1}
+    resumed.save("b", 2)
+    resumed.save("c", 3)
+    assert KeyedResultLog(path).load() == {"a": 1, "b": 2, "c": 3}
+
+
 def test_revive_rebuilds_results_and_bad_ones_are_skipped(tmp_path):
     log = KeyedResultLog(tmp_path / "done.jsonl")
     log.save("a", {"n": 1})
