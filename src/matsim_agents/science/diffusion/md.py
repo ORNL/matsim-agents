@@ -97,6 +97,19 @@ def _match_total_energy(atoms: Atoms, target_eV: float) -> None:
         atoms.set_velocities(atoms.get_velocities() * np.sqrt(wanted / kinetic))
 
 
+def _pin_starting_moments(atoms: Atoms) -> None:
+    """Fix the moments a magnetic calculator would start ``atoms`` at as per-site
+    ``initial_magmoms``, so each atom keeps its moment as it moves: a pattern such as
+    ``afm_sublattice`` is otherwise re-derived from every frame's geometry, and a hot frame
+    has no clean two-sublattice order. A structure that already carries moments is kept."""
+    getter = getattr(atoms.calc, "starting_moments", None)
+    if getter is None or "initial_magmoms" in atoms.arrays:
+        return
+    moments = getter(atoms)
+    if moments is not None and np.any(moments):
+        atoms.set_initial_magnetic_moments(np.asarray(moments, dtype=float))
+
+
 def run_diffusion_md(
     atoms: Atoms,
     calc_factory: CalcFactory,
@@ -109,6 +122,7 @@ def run_diffusion_md(
         raise ValueError("temperature must be positive")
     work = atoms.copy()
     work.calc = calc_factory()
+    _pin_starting_moments(work)
     rng = numpy_rng(settings.seed, "diffusion-md", f"{temperature_K:g}")
     MaxwellBoltzmannDistribution(work, temperature_K=temperature_K, rng=rng)
     Stationary(work)
