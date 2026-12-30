@@ -298,7 +298,8 @@ def retry_job(
     max_outstanding_gpu_jobs: int = MAX_OUTSTANDING_GPU_JOBS,
 ) -> JobEntry:
     """Resubmit a failed job once. ``spec`` may change what the diagnosis blames (for example
-    a longer time limit); an identical spec is allowed because the failed entry is marked."""
+    a longer time limit); an identical spec is allowed because the failed entry is marked.
+    A ``spec`` that another manifest entry already holds is refused."""
     if not diagnosis.strip():
         raise SlurmJobError("a retry needs a diagnosis of the failure")
     path = Path(manifest)
@@ -313,6 +314,12 @@ def retry_job(
         if old.retried or old.retry_of is not None:
             raise SlurmJobError(f"job {old.job_id} was already retried or is itself a retry")
         new_spec = spec or old.spec
+        for i, existing in enumerate(entries):
+            if i != index and existing.spec_hash == new_spec.spec_hash:
+                raise SlurmJobError(
+                    f"the retry spec is already in {path} as job {existing.job_id} "
+                    f"({existing.state}); it is not submitted twice"
+                )
         if new_spec.gpus and len([e for e in entries if e.outstanding_gpu]) >= (
             max_outstanding_gpu_jobs
         ):

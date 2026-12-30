@@ -162,6 +162,19 @@ def test_retry_with_identical_spec_keeps_hashes_unique(tmp_path):
     assert hashes == [first.spec_hash] and retry.retry_of == first.spec_hash
 
 
+def test_retry_with_a_spec_already_in_the_manifest_is_refused(tmp_path):
+    sched = FakeScheduler({"1001": "TIMEOUT"})
+    path = tmp_path / "jobs.json"
+    first, _ = submit_job(_spec("a"), path, runner=sched)
+    longer = _spec("a", time_limit="00:30:00")
+    submit_job(longer, path, runner=sched)
+    refresh_manifest(path, runner=sched)
+    before = path.read_text()
+    with pytest.raises(SlurmJobError, match="already in .* as job 1002"):
+        retry_job(first.spec_hash, path, diagnosis="time limit", spec=longer, runner=sched)
+    assert sched.count("sbatch") == 2 and path.read_text() == before
+
+
 def test_scheduler_failure_leaves_no_manifest(tmp_path):
     path = tmp_path / "out" / "jobs.json"
 
