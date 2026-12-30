@@ -31,6 +31,7 @@ from matsim_agents.backends.mlip.hydragnn_magnetic import (
     predict_moment_sizes,
 )
 from matsim_agents.core.magnetic_labels import STARTING_MOMENTS_ARRAY
+from tests.helpers_graph import fake_graph_builder
 
 torch = pytest.importorskip("torch")
 neighborlist = pytest.importorskip("ase.neighborlist")
@@ -421,7 +422,6 @@ def test_epoch_terms_do_not_depend_on_the_batching(caplog):
 
 def test_calculator_returns_the_predicted_moments(monkeypatch):
     import matsim_agents.backends.mlip.calculator as calculator
-    import matsim_agents.backends.mlip.relaxation as relaxation
 
     class Graph(SimpleNamespace):
         def to(self, _device):
@@ -438,10 +438,10 @@ def test_calculator_returns_the_predicted_moments(monkeypatch):
             magmom=torch.tensor(magmom, dtype=torch.float64),
         )
 
-    monkeypatch.setattr(relaxation, "atoms_to_graph", graph)
     model = _model()
     calc = calculator._build_single_head_calculator(
         model,
+        graph_builder_cls=fake_graph_builder(graph),
         radius=RADIUS,
         max_neighbours=20,
         param_dtype=torch.float64,

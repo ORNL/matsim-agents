@@ -108,6 +108,7 @@ def _build_single_head_calculator(
     element_moments=None,
     moment_pattern="element",
     moment_seed=None,
+    graph_builder_cls=None,
 ):
     """ASE calculator for a single-branch HydraGNN whose only branch is (or derives from) branch-7.
 
@@ -133,7 +134,11 @@ def _build_single_head_calculator(
         requested_moments,
     )
     from matsim_agents.backends.mlip.hydragnn_precision import hydragnn_autocast
-    from matsim_agents.backends.mlip.relaxation import CachedGraphBuilder
+
+    if graph_builder_cls is None:
+        from matsim_agents.backends.mlip.relaxation import CachedGraphBuilder
+
+        graph_builder_cls = CachedGraphBuilder
 
     num_branches = getattr(model, "num_branches", 1)
     if num_branches != 1:
@@ -154,7 +159,7 @@ def _build_single_head_calculator(
             self.graph_attr = torch.tensor([charge, spin], dtype=torch.float32)
             # Rebuild the graph only after atoms move half the skin; 0 rebuilds every call.
             skin = float(os.environ.get("MATSIM_MLIP_NEIGHBOUR_SKIN_A", "1.0"))
-            self.graphs = CachedGraphBuilder(radius, max_neighbours, device, skin)
+            self.graphs = graph_builder_cls(radius, max_neighbours, device, skin)
 
         def starting_moments(self, atoms):
             """``(N, 3)`` moments ``atoms`` is evaluated at (only their directions with a
