@@ -118,10 +118,10 @@ def relax_structure(
     maxstep_A: float,
     relax_cell: bool,
 ) -> tuple[bool, int, float, float]:
-    """Relax one structure with FIRE; return (converged, steps, max force, energy)."""
+    """Relax one structure with LBFGS; return (converged, steps, max force, energy)."""
     from ase.filters import ExpCellFilter
     from ase.io import read, write
-    from ase.optimize import FIRE
+    from ase.optimize import LBFGS
 
     from matsim_agents.core.stress import NumericalStressCalculator
 
@@ -131,7 +131,7 @@ def relax_structure(
     if relax_cell and bool(np.all(atoms.pbc)):
         atoms.calc = NumericalStressCalculator(calculator)
         optimizable = ExpCellFilter(atoms)
-    optimizer = FIRE(optimizable, logfile=str(log_path), maxstep=maxstep_A)
+    optimizer = LBFGS(optimizable, logfile=str(log_path), maxstep=maxstep_A)
     converged = bool(optimizer.run(fmax=fmax_eV_per_A, steps=max_steps))
     forces = np.asarray(optimizable.get_forces(), dtype=float)
     max_force = float(np.linalg.norm(forces, axis=1).max())
