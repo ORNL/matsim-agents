@@ -213,6 +213,7 @@ def restore_hydragnn_total_energy(calculator, logdir: Path, checkpoint: str | No
     class TotalEnergyHydraGNNCalculator(Calculator):
         implemented_properties = calculator.implemented_properties
         energy_convention = "dft:native_total_energy"
+        elemental_baseline_eV = dict(energies)
 
         @property
         def directory(self) -> str:

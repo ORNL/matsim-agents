@@ -44,7 +44,11 @@ from matsim_agents.backends.mlip.config import (
 )
 from matsim_agents.backends.mlip.devices import default_torch_device
 from matsim_agents.backends.mlip.hydragnn_magnetic import check_element_moments
-from matsim_agents.backends.mlip.hydragnn_newhead import newhead_field, newhead_magnetic
+from matsim_agents.backends.mlip.hydragnn_newhead import (
+    newhead_field,
+    newhead_magnetic,
+    newhead_readout,
+)
 from matsim_agents.backends.mlip.uma_artifacts import (
     load_uma_predict_unit_from_bundle,
     resolve_uma_artifact_bundle,
@@ -160,6 +164,9 @@ def _build_single_head_calculator(
             # Rebuild the graph only after atoms move half the skin; 0 rebuilds every call.
             skin = float(os.environ.get("MATSIM_MLIP_NEIGHBOUR_SKIN_A", "1.0"))
             self.graphs = graph_builder_cls(radius, max_neighbours, device, skin)
+            self.radius, self.max_neighbours = radius, max_neighbours
+            self.param_dtype, self.torch_device = param_dtype, device
+            self.is_magnetic = magnetic is not None
 
         def starting_moments(self, atoms):
             """``(N, 3)`` moments ``atoms`` is evaluated at (only their directions with a
@@ -303,6 +310,7 @@ def _branch_7_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
     calculator.inference_head_index = HYDRAGNN_INFERENCE_HEAD_INDEX
     calculator.inference_head_name = HYDRAGNN_DATASET_HEADS[HYDRAGNN_INFERENCE_HEAD_INDEX]
     calculator.hydragnn_checkpoint_load_report = load_report
+    calculator.energy_readout = "graph"
     return restore_hydragnn_total_energy(calculator, logdir, cfg.checkpoint)
 
 
@@ -425,6 +433,7 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
         moment_pattern=cfg.moment_pattern,
         moment_seed=cfg.moment_pattern_seed,
     )
+    calculator.energy_readout = newhead_readout(newhead)
     return restore_hydragnn_total_energy(calculator, logdir, cfg.checkpoint)
 
 
