@@ -10,6 +10,7 @@ mlip:
   inference_head: OMat24
   hydragnn_root: ${HYDRAGNN_DIR}
   precision: fp32
+  max_neighbours: 60             # Zr in ZrO2 has 42-44 neighbours within 5 A; cap 20 is non-conservative
   device: cuda
 parent: parent.extxyz
 target_phase: tetragonal
