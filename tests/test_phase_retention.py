@@ -29,10 +29,7 @@ from matsim_agents.science.phases.diagnostics import (
     classify,
     signature,
 )
-from matsim_agents.science.phases.dynamics_checks import (
-    force_energy_consistency,
-    nve_energy_drift,
-)
+from matsim_agents.science.phases.dynamics_checks import nve_energy_drift
 from matsim_agents.science.phases.green_kubo import (
     EV_PER_A_PS_K_TO_W_PER_M_K,
     green_kubo_conductivity,
@@ -172,8 +169,10 @@ def test_m4_gate_and_m2_tolerance_and_m6_repeat():
 def test_emt_is_conservative_and_nve_drift_is_small():
     cu = bulk("Cu", "fcc", a=3.61, cubic=True).repeat(2)
     cu.rattle(0.05, seed=1)
-    result = force_energy_consistency(cu, EMT, n_components=6, seed=3)
-    assert result.passed
+    from matsim_agents.science.properties.consistency import finite_difference_check
+
+    report = finite_difference_check(EMT(), cu, stress=False)
+    assert report["forces_max_abs_err_eV_per_A"] < 1e-4
     drift = nve_energy_drift(
         cu, EMT, temperature_K=300, timesteps_fs=[1.0, 2.0], duration_fs=100, seed=4
     )
@@ -283,6 +282,7 @@ def test_retention_workflow_end_to_end(tmp_path):
         ),
         window_frames=2,
         min_classified=1,
+        require_smooth_extensive=False,
     )
     path = run_retention_screen(config, tmp_path / "out", calc_factory=EMT, model_id="emt")
     report = json.loads(path.read_text())
@@ -297,3 +297,27 @@ def test_retention_workflow_end_to_end(tmp_path):
         config, tmp_path / "out", resume=True, calc_factory=EMT, model_id="emt"
     )
     assert json.loads(again.read_text())["runs"] == report["runs"]
+
+
+def test_model_guard_refuses_a_split_shell_and_a_non_smooth_model():
+    from types import SimpleNamespace
+
+    from matsim_agents.science.phases.model_checks import (
+        ModelSuitabilityError,
+        check_model,
+    )
+
+    bcc = bulk("W", "bcc", a=3.17, cubic=True).repeat(3)
+    capped = SimpleNamespace(radius=5.0, max_neighbours=20)
+    with pytest.raises(ModelSuitabilityError, match="max_neighbours is 20"):
+        check_model(capped, [bcc], require_smooth_extensive=False)
+    ok = SimpleNamespace(
+        radius=5.0, max_neighbours=80, energy_readout="node_sum", activations=("silu", "silu")
+    )
+    assert check_model(ok, [bcc], require_smooth_extensive=True)["max_neighbour_count"] == 26
+    relu = SimpleNamespace(
+        radius=5.0, max_neighbours=80, energy_readout="graph", activations=("pretrained",) * 2
+    )
+    with pytest.raises(ModelSuitabilityError, match="not extensive"):
+        check_model(relu, [bcc], require_smooth_extensive=True)
+    assert check_model(relu, [bcc], require_smooth_extensive=False)["max_neighbours"] == 80

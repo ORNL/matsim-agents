@@ -10,7 +10,7 @@ mlip:
   inference_head: OMat24
   hydragnn_root: ${HYDRAGNN_DIR}
   precision: fp32
-  max_neighbours: 60             # Zr in ZrO2 has 42-44 neighbours within 5 A; cap 20 is non-conservative
+  max_neighbours: 80             # must cover the coordination shell (docs/hydragnn-stress-and-phonons.md)
   device: cuda
 parent: parent.extxyz
 target_phase: tetragonal
@@ -49,3 +49,4 @@ diagnostics:
   wavelength: CuKa
 window_frames: 20
 min_classified: 3
+require_smooth_extensive: true   # BEST6 (graph readout, ReLU) is refused; use a node_sum SiLU fine-tune

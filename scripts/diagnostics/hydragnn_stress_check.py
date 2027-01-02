@@ -30,57 +30,11 @@ from pathlib import Path
 
 import numpy as np
 
-VOIGT = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)]
-
-
-def _strained(atoms, eps):
-    a = atoms.copy()
-    a.set_cell(atoms.cell.array @ (np.eye(3) + eps), scale_atoms=True)
-    return a
-
-
-def _energy(calc, atoms):
-    atoms = atoms.copy()
-    atoms.calc = calc
-    return atoms.get_potential_energy()
+from matsim_agents.science.properties.consistency import finite_difference_check, strained
 
 
 def run(calc, atoms, h_strain: float, h_pos: float) -> dict:
-    atoms = atoms.copy()
-    atoms.calc = calc
-    stress = atoms.get_stress(voigt=True)
-    forces = atoms.get_forces()
-    vol = atoms.get_volume()
-    fd_stress = np.zeros(6)
-    for k, (i, j) in enumerate(VOIGT):
-        e = np.zeros((3, 3))
-        e[i, j] = e[j, i] = h_strain
-        if i != j:
-            e *= 0.5  # engineering → tensor shear: dE/dγ with γ = 2ε_ij
-        ep = _energy(calc, _strained(atoms, e))
-        em = _energy(calc, _strained(atoms, -e))
-        fd_stress[k] = (ep - em) / (2 * h_strain * vol)
-    fd_forces = []
-    an_forces = []
-    for idx in range(min(3, len(atoms))):
-        for c in range(3):
-            p = atoms.copy()
-            m = atoms.copy()
-            p.positions[idx, c] += h_pos
-            m.positions[idx, c] -= h_pos
-            fd_forces.append(-(_energy(calc, p) - _energy(calc, m)) / (2 * h_pos))
-            an_forces.append(forces[idx, c])
-    gpa = 160.21766208
-    return {
-        "stress_analytic_GPa": (stress * gpa).tolist(),
-        "stress_fd_GPa": (fd_stress * gpa).tolist(),
-        "stress_max_abs_err_GPa": float(np.max(np.abs(stress - fd_stress)) * gpa),
-        "forces_analytic": an_forces,
-        "forces_fd": fd_forces,
-        "forces_max_abs_err_eV_per_A": float(np.max(np.abs(np.subtract(an_forces, fd_forces)))),
-        "h_strain": h_strain,
-        "h_pos": h_pos,
-    }
+    return finite_difference_check(calc, atoms, h_strain=h_strain, h_pos=h_pos)
 
 
 def main(argv=None) -> int:
@@ -121,7 +75,7 @@ def main(argv=None) -> int:
     rng = np.random.default_rng(args.seed)
     atoms.positions += rng.normal(scale=args.rattle, size=atoms.positions.shape)
     pre = rng.normal(scale=args.prestrain, size=(3, 3))
-    atoms = _strained(atoms, 0.5 * (pre + pre.T))
+    atoms = strained(atoms, 0.5 * (pre + pre.T))
     report = {"logdir": str(args.logdir), "element": args.element, "natoms": len(atoms)}
     report.update(run(calc, atoms, args.h_strain, args.h_pos))
     text = json.dumps(report, indent=2)

@@ -38,6 +38,12 @@ def full_neighbour_list(atoms, cutoff: float):
     return neighbor_list("ijS", atoms, float(cutoff))
 
 
+def max_neighbour_count(atoms, cutoff: float) -> int:
+    """Largest number of neighbours any atom has within ``cutoff``."""
+    i = full_neighbour_list(atoms, cutoff)[0]
+    return int(np.bincount(i, minlength=len(atoms)).max()) if len(i) else 0
+
+
 class SkinNeighbourList:
     """Pairs within ``cutoff``, reusing a ``cutoff + skin`` candidate list."""
 

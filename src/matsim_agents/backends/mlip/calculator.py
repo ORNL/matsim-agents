@@ -45,6 +45,7 @@ from matsim_agents.backends.mlip.config import (
 from matsim_agents.backends.mlip.devices import default_torch_device
 from matsim_agents.backends.mlip.hydragnn_magnetic import check_element_moments
 from matsim_agents.backends.mlip.hydragnn_newhead import (
+    newhead_activations,
     newhead_field,
     newhead_magnetic,
     newhead_readout,
@@ -311,6 +312,7 @@ def _branch_7_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
     calculator.inference_head_name = HYDRAGNN_DATASET_HEADS[HYDRAGNN_INFERENCE_HEAD_INDEX]
     calculator.hydragnn_checkpoint_load_report = load_report
     calculator.energy_readout = "graph"
+    calculator.activations = ("pretrained", "pretrained")
     return restore_hydragnn_total_energy(calculator, logdir, cfg.checkpoint)
 
 
@@ -434,6 +436,7 @@ def _newhead_hydragnn_calculator(cfg: HydraGNNConfig, logdir: Path):
         moment_seed=cfg.moment_pattern_seed,
     )
     calculator.energy_readout = newhead_readout(newhead)
+    calculator.activations = newhead_activations(newhead)
     return restore_hydragnn_total_energy(calculator, logdir, cfg.checkpoint)
 
 

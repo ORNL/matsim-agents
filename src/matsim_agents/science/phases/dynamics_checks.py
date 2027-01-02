@@ -9,11 +9,10 @@
 # SPDX-License-Identifier: BSD-3-Clause                                      #
 ##############################################################################
 
-"""Is a potential fit to drive dynamics? Force-energy consistency and NVE drift.
+"""Is a potential fit to drive dynamics? NVE energy drift.
 
-``force_energy_consistency`` compares reported forces with central finite differences of the
-reported energy, ``F_i = -dE/dr_i``, on randomly chosen components. A force-only output head or a
-non-conservative shortcut fails it even when its static force error is small.
+Force and stress consistency with the energy is
+:func:`matsim_agents.science.properties.consistency.finite_difference_check`.
 
 ``nve_energy_drift`` runs short constant-energy trajectories at each timestep and reports the
 linear drift of the total energy per atom per picosecond and the RMS fluctuation.
@@ -32,55 +31,6 @@ from pydantic import BaseModel, Field
 from matsim_agents.core.seeding import numpy_rng
 
 CalcFactory = Callable[[], object]
-
-
-class ConsistencyResult(BaseModel):
-    n_components: int
-    displacement_A: float
-    max_abs_error_eV_A: float
-    rms_error_eV_A: float
-    rms_force_eV_A: float
-    relative_rms_error: float
-    passed: bool
-
-
-def force_energy_consistency(
-    atoms: Atoms,
-    calc_factory: CalcFactory,
-    *,
-    n_components: int,
-    seed: int,
-    displacement_A: float = 1e-3,
-    tolerance_eV_A: float = 0.01,
-) -> ConsistencyResult:
-    work = atoms.copy()
-    work.calc = calc_factory()
-    forces = work.get_forces().copy()
-    rng = numpy_rng(seed, "force-energy-consistency")
-    flat = rng.choice(forces.size, size=min(n_components, forces.size), replace=False)
-    errors = []
-    for k in flat:
-        i, c = divmod(int(k), 3)
-        energies = []
-        for sign in (1, -1):
-            pos = atoms.get_positions()
-            pos[i, c] += sign * displacement_A
-            work.set_positions(pos)
-            energies.append(work.get_potential_energy())
-        numeric = -(energies[0] - energies[1]) / (2 * displacement_A)
-        errors.append(forces[i, c] - numeric)
-    err = np.asarray(errors)
-    rms_force = float(np.sqrt((forces.ravel()[flat] ** 2).mean()))
-    rms = float(np.sqrt((err**2).mean()))
-    return ConsistencyResult(
-        n_components=len(flat),
-        displacement_A=displacement_A,
-        max_abs_error_eV_A=float(np.abs(err).max()),
-        rms_error_eV_A=rms,
-        rms_force_eV_A=rms_force,
-        relative_rms_error=rms / rms_force if rms_force > 0 else float("inf"),
-        passed=bool(np.abs(err).max() <= tolerance_eV_A),
-    )
 
 
 class DriftResult(BaseModel):
@@ -153,9 +103,7 @@ def nve_energy_drift(
 
 
 __all__ = [
-    "ConsistencyResult",
     "DriftReport",
     "DriftResult",
-    "force_energy_consistency",
     "nve_energy_drift",
 ]

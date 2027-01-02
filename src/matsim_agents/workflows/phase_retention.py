@@ -53,6 +53,7 @@ from matsim_agents.science.phases.diagnostics import (
     mean_signature,
     signature,
 )
+from matsim_agents.science.phases.model_checks import check_model
 from matsim_agents.science.phases.retention import rank_recipes, retention_record
 from matsim_agents.science.phases.thermal_cycle import (
     CycleTrajectory,
@@ -84,6 +85,9 @@ class RetentionScreenConfig(BaseModel):
     diagnostics: DiagnosticSettings
     window_frames: int = Field(default=10, ge=1)
     min_classified: int = Field(default=3, ge=1)
+    require_smooth_extensive: bool = Field(
+        default=True, description="Refuse a model without a node_sum SiLU head."
+    )
 
 
 def load_retention_config(path: str | Path) -> RetentionScreenConfig:
@@ -202,6 +206,12 @@ def run_retention_screen(
             log.save(key, done[key])
         return done[key]
 
+    parent = read(config.parent)
+    suitability = check_model(
+        calc_factory(),
+        [parent, *(read(p) for p in config.references.values())],
+        require_smooth_extensive=config.require_smooth_extensive,
+    )
     refs: dict[str, list[PhaseSignature]] = {}
     ref_schedule = config.schedule.model_copy(
         update={
@@ -228,7 +238,6 @@ def run_retention_screen(
         entry = done[key]
         refs[phase] = [PhaseSignature(**entry["signature"])]
 
-    parent = read(config.parent)
     arrangements = matched_arrangements(
         parent,
         config.recipes,
@@ -268,6 +277,7 @@ def run_retention_screen(
         "placement": config.placement,
         "arrangements": [a.index for a in arrangements],
         "simulated_ps_per_cycle": config.schedule.simulated_ps,
+        "model_suitability": suitability,
         "ranking": ranking.model_dump(),
         "runs": rows,
         "note": "MD samples picoseconds; it does not reproduce a furnace exposure or a lifetime.",
