@@ -1,0 +1,50 @@
+# Matched Ca/Mg recipes in zirconia: retention of a tetragonal-like structure on cooling.
+# Run: matsim-agents phases retention examples/stabilized_zirconia/retention.yaml --out runs/zr-ret-s1
+# Repeat sample (M6): copy this file, set first_arrangement: 6, use a new --out.
+# Inputs: parent.extxyz (tetragonal 200-Zr/400-O supercell) and relaxed reference phases,
+# all built and relaxed with the same model and cell constraints.
+mlip:
+  backend: hydragnn
+  logdir: ${HYDRAGNN_BEST6_LOGDIR}   # exported by deployments/common/hydragnn-env.sh
+  checkpoint: multidataset_hpo-BEST6-fp64_epoch_97.pk
+  inference_head: OMat24
+  hydragnn_root: ${HYDRAGNN_DIR}
+  precision: fp32
+  device: cuda
+parent: parent.extxyz
+target_phase: tetragonal
+references:
+  monoclinic: ref_monoclinic.extxyz
+  tetragonal: ref_tetragonal.extxyz
+  cubic: ref_cubic.extxyz
+recipes:
+  - {name: "A_10Ca10Mg", host_cation: Zr, anion: O, host_charge: 4, anion_charge: -2,
+     dopants: {Ca: 10, Mg: 10}, dopant_charges: {Ca: 2, Mg: 2}}
+  - {name: "B_12Ca8Mg", host_cation: Zr, anion: O, host_charge: 4, anion_charge: -2,
+     dopants: {Ca: 12, Mg: 8}, dopant_charges: {Ca: 2, Mg: 2}}
+n_arrangements: 6
+first_arrangement: 0
+placement: random            # also: near_dopant, far_from_dopant
+seed: 20270102
+schedule:
+  timestep_fs: 1.0             # set from the NVE drift check
+  pressure_GPa: 0.0
+  hydrostatic: false
+  sample_every: 100
+  reference_window: 20
+  seed: 20270102
+  segments:
+    - {label: start, start_K: 300, end_K: 300, steps: 20000}
+    - {label: heat, start_K: 300, end_K: 1373, steps: 50000}
+    - {label: hold, start_K: 1373, end_K: 1373, steps: 100000}
+    - {label: cool, start_K: 1373, end_K: 300, steps: 50000}
+    - {label: end, start_K: 300, end_K: 300, steps: 20000}
+diagnostics:
+  cation_species: [Zr, Ca, Mg]
+  anion_species: [O]
+  coordination_cutoff_A: 2.9   # first minimum of the Zr-O RDF; check the sensitivity output
+  cutoff_sensitivity_A: 0.1
+  repeats: [5, 5, 4]           # parent repeats of the conventional cell
+  wavelength: CuKa
+window_frames: 20
+min_classified: 3
